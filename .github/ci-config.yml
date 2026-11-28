@@ -28,8 +28,13 @@ parts:
     projects:
       - sdk-version: "10.0.x"
         project: tests/fixtures/dotnet_test/Greeting.Tests.csproj
+        configuration: Release
+      - sdk-version: "10.0.x"
+        project: tests/fixtures/dotnet_test/Greeting.Tests.csproj
+        configuration: FaultTests
       - sdk-version: "10.0.x"
         project: tests/fixtures/dotnet_console/Greeting.Checks.csproj
+        configuration: FaultTests
         console-runner: true
     paths:
       - tests/fixtures/dotnet_test/

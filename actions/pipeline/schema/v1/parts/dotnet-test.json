@@ -23,6 +23,12 @@
               "description": "The test project or the solution that is built and tested, as a path relative to the repository root; with console-runner, the project of the console test program.",
               "$ref": "#/$defs/relative-path"
             },
+            "configuration": {
+              "description": "The MSBuild configuration used to build the project and run its tests, such as Release or a configuration defined by the project. Without it, the project or SDK supplies the default.",
+              "type": "string",
+              "minLength": 1,
+              "pattern": "\\S"
+            },
             "runner-label": {
               "description": "The label of the GitHub-hosted runner of the item's job. Without it, ubuntu-26.04.",
               "$ref": "#/$defs/runner-label"
