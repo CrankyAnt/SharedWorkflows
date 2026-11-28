@@ -157,7 +157,8 @@ class PartJobTests(unittest.TestCase):
         label = "${{ matrix.project['runner-label'] && format(', {0}', matrix.project['runner-label']) || '' }}"
         for part, entry in PARTS.items():
             with self.subTest(part=part):
-                self.assertEqual(f"{part} ({entry.name}{label if entry.runner_label else ''})", self.jobs[part]["name"])
+                configuration = "${{ matrix.project['configuration'] && format(', configuration={0}', matrix.project['configuration']) || '' }}" if part == DOTNET_TEST else ""
+                self.assertEqual(f"{part} ({entry.name}{label if entry.runner_label else ''}{configuration})", self.jobs[part]["name"])
                 runner = f"${{{{ {value('runner-label')} || 'ubuntu-26.04' }}}}" if entry.runner_label else "ubuntu-26.04"
                 self.assertEqual(runner, self.jobs[part]["runs-on"], "a part that takes runner-label runs there, any other on ubuntu-26.04")
 
@@ -209,8 +210,9 @@ class PartJobTests(unittest.TestCase):
         self.assertEqual({"dotnet-version": f"${{{{ {value('sdk-version')} }}}}"}, setup["with"])
         self.assertRegex(cache["uses"], r"^actions/cache@[0-9a-f]{40}$")
         self.assertEqual("$/actions/dotnet-test", step["uses"])
-        self.assertEqual({"project": f"${{{{ {value('project')} }}}}", "console-runner": f"${{{{ {value('console-runner')} == true }}}}"}, step["with"],
-                         "each item's own console-runner reaches the step, false for an item that states none")
+        self.assertEqual({"project": f"${{{{ {value('project')} }}}}", "configuration": f"${{{{ {value('configuration')} }}}}",
+                          "console-runner": f"${{{{ {value('console-runner')} == true }}}}"}, step["with"])
+        self.assertIn(DOTNET_TEST, self.jobs["verdict"]["needs"], "the verdict takes the result of the entire matrix")
 
     def test_node_test_checks_the_project_installs_the_node_of_its_nvmrc_and_runs_the_npm_commands_on_the_configured_runner(self) -> None:
         job = self.jobs[NODE_TEST]
@@ -306,12 +308,13 @@ class DotnetTestStepTests(unittest.TestCase):
 
     def test_the_step_runs_its_script_on_the_job_s_python_with_the_project_and_with_the_console_runner_only_when_its_input_says_so(self) -> None:
         self.assertEqual("composite", self.action["runs"]["using"])
-        self.assertEqual(["project", "console-runner"], list(self.action["inputs"]))
+        self.assertEqual(["project", "configuration", "console-runner"], list(self.action["inputs"]))
         self.assertEqual("true", str(self.action["inputs"]["project"]["required"]))
+        self.assertEqual("false", str(self.action["inputs"]["configuration"]["required"]).lower())
         self.assertEqual(("false", "false"), (str(self.action["inputs"]["console-runner"]["required"]).lower(), self.action["inputs"]["console-runner"]["default"]),
                          "a caller that names no console-runner builds and tests as before")
         tests, console, unknown = self.action["runs"]["steps"]
-        command = 'PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" "$PYTHON" "$RESOURCE_PATH/dotnet_test.py" --project "$PROJECT"'
+        command = 'PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" "$PYTHON" "$RESOURCE_PATH/dotnet_test.py" --project "$PROJECT" --configuration="$CONFIGURATION"'
         self.assertEqual("inputs.console-runner != 'true' && inputs.console-runner != 'false'", unknown["if"], "another value fails the step")
         self.assertIn("exit 2", unknown["run"])
         self.assertNotIn("dotnet_test.py", unknown["run"])
@@ -320,6 +323,7 @@ class DotnetTestStepTests(unittest.TestCase):
                 self.assertEqual(condition, run["if"], "exactly one of the two steps runs")
                 self.assertEqual("bash", run["shell"])
                 self.assertEqual({"RESOURCE_PATH": "${{ github.action_path }}", "PROJECT": "${{ inputs.project }}",
+                                  "CONFIGURATION": "${{ inputs.configuration }}",
                                   "PYTHON": "${{ runner.os == 'Windows' && 'python' || 'python3' }}"}, run["env"])
                 self.assertEqual(line, run["run"])
 

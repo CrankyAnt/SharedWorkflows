@@ -63,7 +63,7 @@ PARTS = {
         runner_label=True, fixture="python_tests",
         paths=["tests/fixtures/python_tests/", "actions/python-language-step/", "actions/python-tests/"]),
     DOTNET_TEST: Part(
-        settings=["console-runner", "project", "runner-label", "sdk-version"], required=["project", "sdk-version"], smallest={"sdk-version": "10.0.x", "project": "Shop.sln"},
+        settings=["configuration", "console-runner", "project", "runner-label", "sdk-version"], required=["project", "sdk-version"], smallest={"sdk-version": "10.0.x", "project": "Shop.sln"},
         several=[{"sdk-version": "10.0.x", "project": "tests/Shop.Tests/Shop.Tests.csproj", "runner-label": "windows-2025"},
                  {"sdk-version": "10.0.x", "project": "tests/Shop.Checks/Shop.Checks.csproj", "console-runner": True},
                  {"sdk-version": "9.0.305", "project": "tests/Legacy.Tests/Legacy.Tests.csproj", "console-runner": False}],
@@ -268,7 +268,9 @@ class RejectedProjectTests(RealSchemaFixture):
             ({"sdk-version": "10.0.x", "project": ""}, "project: is empty"),
             ({"sdk-version": "10.0.x", "project": "../Shop.sln"}, "project: does not match the pattern"),
             ({"sdk-version": "10.0.x", "project": "--version"}, "project: does not match the pattern"),
-            ({"sdk-version": "10.0.x", "project": "Shop.sln", "configuration": "Release"}, "configuration: is not a setting here"),
+            ({"sdk-version": "10.0.x", "project": "Shop.sln", "configuration": 1}, "configuration: expected a string, found a whole number"),
+            ({"sdk-version": "10.0.x", "project": "Shop.sln", "configuration": ""}, "configuration: is empty"),
+            ({"sdk-version": "10.0.x", "project": "Shop.sln", "configuration": " \t"}, "configuration: does not match the pattern"),
             ({"sdk-version": "10.0.x", "project": "Shop.Checks.csproj", "console-runner": "true"}, "console-runner: expected true or false, found a string"),
             ({"sdk-version": "10.0.x", "project": "Shop.Checks.csproj", "console-runner": 1}, "console-runner: expected true or false, found a whole number"),
         ))
@@ -281,6 +283,14 @@ class RejectedProjectTests(RealSchemaFixture):
                 self.assertEqual([{**project, "console-runner": value}], outcome.plan["parts"][DOTNET_TEST]["config"]["projects"], "the value reaches the job")
         self.assert_rejected(configuration(DOTNET_TEST, project, **{"console-runner": True}),
                              f"parts.{DOTNET_TEST}.console-runner: is not a setting of the part {DOTNET_TEST}")
+
+    def test_the_same_dotnet_project_reaches_the_matrix_with_each_configuration(self) -> None:
+        project = PARTS[DOTNET_TEST].smallest
+        variants = [{**project, "configuration": name} for name in ("Release", "Fault Tests")]
+        outcome = self.assert_accepted(configuration(DOTNET_TEST, *variants))
+        self.assertEqual(variants, outcome.plan["parts"][DOTNET_TEST]["config"]["projects"])
+        self.assert_rejected(configuration(DOTNET_TEST, project, configuration="Release"),
+                             "parts.dotnet-test.configuration: is not a setting of the part dotnet-test")
 
     def test_a_node_test_project_that_the_job_cannot_run_with_is_rejected_with_the_place_of_the_value(self) -> None:
         self.assert_each_rejected(NODE_TEST, (
@@ -344,11 +354,14 @@ class OwnConfigurationTests(unittest.TestCase):
         self.assertEqual("dev", self.parts[PYTHON_TEST]["projects"][0]["install"], "the dev extra of the fixture holds pytest")
 
     def test_the_dotnet_part_runs_on_its_fixture_test_project_and_on_its_fixture_console_test_program(self) -> None:
-        tests, console = self.parts[DOTNET_TEST]["projects"]
+        tests, fault_tests, console = self.parts[DOTNET_TEST]["projects"]
         self.assertTrue(tests["project"].startswith("tests/fixtures/dotnet_test/"))
         self.assertNotIn("console-runner", tests)
+        self.assertEqual("Release", tests["configuration"])
+        self.assertEqual({**tests, "configuration": "FaultTests"}, fault_tests)
         self.assertTrue(console["project"].startswith("tests/fixtures/dotnet_console/"))
         self.assertIs(True, console["console-runner"])
+        self.assertEqual("FaultTests", console["configuration"])
         for project in (tests, console):
             self.assertTrue((REPOSITORY_ROOT / project["project"]).is_file())
         program = (REPOSITORY_ROOT / console["project"]).read_text(encoding="utf-8")
@@ -393,13 +406,13 @@ class InvocationTests(unittest.TestCase):
         for tokens in (invocations[0], invocations[1], invocations[3], invocations[4]):
             self.assertEqual("x", python_tests.parse_arguments(tokens).install, "the value reaches --install with an equals sign, so a leading - stays a value")
 
-    def test_the_dotnet_step_hands_the_project_to_its_script_and_the_console_runner_only_for_a_console_test_program(self) -> None:
+    def test_the_dotnet_step_hands_the_project_and_configuration_to_its_script_in_both_modes(self) -> None:
         action = REPOSITORY_ROOT / "actions" / "dotnet-test" / "action.yml"
         tests, console = script_invocations(action, "dotnet_test.py")
         for tokens, console_runner in ((tests, False), (console, True)):
             with self.subTest(console_runner=console_runner):
                 options = dotnet_test.build_parser().parse_args(tokens)
-                self.assertEqual(("x", console_runner), (options.project, options.console_runner))
+                self.assertEqual(("x", "x", console_runner), (options.project, options.configuration, options.console_runner))
 
     def test_the_node_step_hands_the_command_and_the_working_directory_to_its_script(self) -> None:
         action = REPOSITORY_ROOT / "actions" / "node-test" / "action.yml"

@@ -123,7 +123,7 @@
       "workflows": [],
       "steps": ["actions/dotnet-test"],
       "required_checks": [],
-      "needs": "The pipeline, a .NET test project or a solution that dotnet test runs, or a console test program that dotnet run runs and that exits with a non-zero code when a check fails, and parts.dotnet-test in .github/ci-config.yml with projects, a list of one or more items that each name sdk-version and project and optionally runner-label, the label of a GitHub-hosted runner, and console-runner, true for an item whose project is a console test program; paths for the whole part is optional, and the schema fragment actions/pipeline/schema/v1/parts/dotnet-test.json states every setting.",
+      "needs": "The pipeline and parts.dotnet-test in .github/ci-config.yml. Each projects item names sdk-version and the project or solution to test. It can set configuration to an MSBuild configuration such as Release or one defined by the project. The build and test commands use the same configuration. When omitted, the project or SDK supplies the default. An item can also set runner-label to a GitHub-hosted runner label or set console-runner to true for a console test program. The program must exit with a non-zero code when a check fails. The optional paths setting applies to the whole part. The schema fragment actions/pipeline/schema/v1/parts/dotnet-test.json states every setting.",
       "applies": "A repository with .NET tests that runs the pipeline.",
       "consumer_kit": null,
       "audience": "consumer"

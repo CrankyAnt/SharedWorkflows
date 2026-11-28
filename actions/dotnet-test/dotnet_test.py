@@ -2,7 +2,7 @@
 """Build a .NET test project or solution and run its tests, or its console test program, in the job that installed
 the .NET SDK.
 
-    python3 dotnet_test.py --project PATH [--console-runner] [--root DIR]
+    python3 dotnet_test.py --project PATH [--configuration NAME] [--console-runner] [--root DIR]
 
 ``--project`` is the test project or the solution, as a path relative to ``--root``, the repository root by default.
 The script runs ``dotnet build <project>`` and, after a build that passed, ``dotnet test <project> --no-build`` with
@@ -14,6 +14,8 @@ the project holds no test, is no test project, or its test runner writes no TRX 
 With ``--console-runner`` the project is a console test program, a project without a test framework whose exit code is
 the result of its tests. After a build that passed, the script runs ``dotnet run --project <project> --no-build`` in
 place of ``dotnet test``, asks for no report and makes no check that a test ran.
+
+With ``--configuration``, both the build and the command that runs the tests use that MSBuild configuration.
 
 The exit code is 0 when both commands passed and, without ``--console-runner``, a test ran, 1 when the build, the tests
 or the console test program failed or no test ran, and 2 when the project is no file under the root or ``dotnet`` is
@@ -56,9 +58,9 @@ def executed_tests(results: Path) -> tuple[int, list[str]]:
     return executed, unreadable
 
 
-def run_console_program(dotnet: str, root: Path, project: str) -> int:
+def run_console_program(dotnet: str, root: Path, project: str, configuration_args: list[str]) -> int:
     """Run the built console test program; its exit code is the result of its tests."""
-    code = run(dotnet, ["run", "--project", project, "--no-build"], root)
+    code = run(dotnet, ["run", "--project", project, "--no-build", *configuration_args], root)
     if code != 0:
         error(f"the console test program {project} failed: it ended with exit code {code}")
         return 1
@@ -66,7 +68,7 @@ def run_console_program(dotnet: str, root: Path, project: str) -> int:
     return 0
 
 
-def build_and_test(root: Path, project: str, console_runner: bool = False) -> int:
+def build_and_test(root: Path, project: str, console_runner: bool = False, configuration: str = "") -> int:
     path = (root / project).resolve()
     if not path.is_file() or not path.is_relative_to(root):
         error(f"the project {project} is no file of the repository")
@@ -75,14 +77,15 @@ def build_and_test(root: Path, project: str, console_runner: bool = False) -> in
     if dotnet is None:
         error("dotnet is not on PATH")
         return 2
-    if run(dotnet, ["build", project], root) != 0:
+    configuration_args = ["--configuration", configuration] if configuration else []
+    if run(dotnet, ["build", project, *configuration_args], root) != 0:
         error(f"the build of {project} failed")
         return 1
     if console_runner:
-        return run_console_program(dotnet, root, project)
+        return run_console_program(dotnet, root, project, configuration_args)
     results = Path(tempfile.mkdtemp(prefix="dotnet-test-results-", dir=os.environ.get("RUNNER_TEMP") or None))
     try:
-        if run(dotnet, ["test", project, "--no-build", "--logger", "trx", "--results-directory", str(results)], root) != 0:
+        if run(dotnet, ["test", project, "--no-build", "--logger", "trx", "--results-directory", str(results), *configuration_args], root) != 0:
             error(f"the tests of {project} failed")
             return 1
         executed, unreadable = executed_tests(results)
@@ -104,6 +107,7 @@ def build_parser() -> argparse.ArgumentParser:
     """The command line of this script; the part's tests parse the step's invocation with it."""
     parser = argparse.ArgumentParser(description="Build a .NET test project or solution and run its tests, or its console test program.")
     parser.add_argument("--project", required=True, help="the test project or the solution, relative to --root")
+    parser.add_argument("--configuration", default="", help="the MSBuild configuration to build and test")
     parser.add_argument("--console-runner", action="store_true",
                         help="the project is a console test program: run it with dotnet run, and take its exit code as the result")
     parser.add_argument("--root", type=Path, default=Path("."), help="the repository's checkout")
@@ -112,7 +116,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     options = build_parser().parse_args(argv)
-    return build_and_test(options.root.resolve(), options.project, options.console_runner)
+    return build_and_test(options.root.resolve(), options.project, options.console_runner, options.configuration)
 
 
 if __name__ == "__main__":

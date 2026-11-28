@@ -3,6 +3,7 @@
   <!-- The fixture project on which this repository's pipeline runs the part dotnet-test. -->
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
+    <Configurations>Debug;Release;FaultTests</Configurations>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <IsPackable>false</IsPackable>
