@@ -143,13 +143,11 @@
           }
         },
         "github-release": {
-          "description": "The release part: publishes a GitHub release with the named files for a pushed tag that matches a pattern of `tags` and carries a valid SSH signature of a key in the allowed-signers file on the default branch. The shared workflow release.yml runs it, which the fixed caller release.yml calls on a pushed tag; for any other tag, and without this part, that workflow publishes nothing and passes. Invented example: {\"tags\": [\"v*\"], \"allowed-signers\": \".github/allowed_signers\", \"files\": [\"dist/tool.zip\"], \"script\": \"ci/build-release.sh\", \"setups\": [\"dotnet-10\"]}.",
+          "description": "The shared workflow release.yml publishes a GitHub release with the declared files for a matching pushed tag. The tag must carry a valid SSH signature from a key in the allowed-signers file on the default branch and name a commit with a passing CI verdict. Configure a single release directly or use `release-kinds` to give each kind its own settings. The workflow passes without publishing when the part is absent or no pattern matches. It fails when a tag matches more than one kind.",
           "type": "object",
           "additionalProperties": false,
           "required": [
-            "tags",
-            "allowed-signers",
-            "files"
+            "allowed-signers"
           ],
           "properties": {
             "tags": {
@@ -193,7 +191,159 @@
             "runner-label": {
               "description": "The label of the GitHub-hosted runner of the job that runs `script`. Without it, ubuntu-26.04. It needs `script`, as `setups` does.",
               "$ref": "#/$defs/runner-label"
+            },
+            "release-kinds": {
+              "description": "The named release kinds, each with its own tag patterns and release settings. Keep `allowed-signers` alongside `release-kinds` and put the other settings inside each kind.",
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "name",
+                  "tags",
+                  "files"
+                ],
+                "properties": {
+                  "name": {
+                    "description": "The name of the release kind. Names are case-sensitive and unique within `release-kinds`.",
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "tags": {
+                    "$ref": "#/properties/parts/properties/github-release/properties/tags"
+                  },
+                  "files": {
+                    "$ref": "#/properties/parts/properties/github-release/properties/files"
+                  },
+                  "title": {
+                    "$ref": "#/properties/parts/properties/github-release/properties/title"
+                  },
+                  "notes": {
+                    "description": "The path of a tracked UTF-8 release-notes file at the verified tagged commit. GitHub accepts a body of up to 125000 characters. The workflow reserves space for the marker of a published release kind. Without a file, GitHub generates notes since the closest reachable tag with a published release of `notes-base` or this kind. A full release kind excludes prereleases when it is the base. Set a tracked notes file for a release that has no eligible base.",
+                    "$ref": "#/$defs/relative-path"
+                  },
+                  "script": {
+                    "$ref": "#/$defs/script"
+                  },
+                  "setups": {
+                    "$ref": "#/$defs/setups"
+                  },
+                  "runner-label": {
+                    "$ref": "#/properties/parts/properties/github-release/properties/runner-label"
+                  },
+                  "draft": {
+                    "description": "Leave the release as a draft after uploading its assets. If `prerelease` is true, GitHub stores that flag on the draft.",
+                    "type": "boolean",
+                    "default": false
+                  },
+                  "prerelease": {
+                    "description": "Mark the release as a prerelease.",
+                    "type": "boolean",
+                    "default": false
+                  },
+                  "latest": {
+                    "description": "Make this full release the latest release. Requires both `draft` and `prerelease` to be false.",
+                    "type": "boolean",
+                    "default": false
+                  },
+                  "notes-base": {
+                    "description": "The name of the kind whose published releases provide the previous tag for generated notes. Defaults to this kind.",
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "replace-previous": {
+                    "description": "After publishing this release with its assets, delete the previous published release of this kind that the shared workflow created. Both Git tags remain. Requires `draft` and `latest` to be false.",
+                    "type": "boolean",
+                    "default": false
+                  }
+                },
+                "if": {
+                  "required": [
+                    "draft"
+                  ],
+                  "properties": {
+                    "draft": {
+                      "const": true
+                    }
+                  }
+                },
+                "then": {
+                  "properties": {
+                    "latest": {
+                      "const": false
+                    },
+                    "replace-previous": {
+                      "const": false
+                    }
+                  }
+                },
+                "else": {
+                  "allOf": [
+                    {
+                      "if": {
+                        "required": [
+                          "prerelease"
+                        ],
+                        "properties": {
+                          "prerelease": {
+                            "const": true
+                          }
+                        }
+                      },
+                      "then": {
+                        "properties": {
+                          "latest": {
+                            "const": false
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "if": {
+                        "required": [
+                          "latest"
+                        ],
+                        "properties": {
+                          "latest": {
+                            "const": true
+                          }
+                        }
+                      },
+                      "then": {
+                        "properties": {
+                          "replace-previous": {
+                            "const": false
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
             }
+          },
+          "if": {
+            "required": [
+              "release-kinds"
+            ]
+          },
+          "then": {
+            "properties": {
+              "tags": false,
+              "files": false,
+              "title": false,
+              "notes": false,
+              "script": false,
+              "setups": false,
+              "runner-label": false
+            }
+          },
+          "else": {
+            "required": [
+              "tags",
+              "files"
+            ]
           }
         },
         "issue-title": {

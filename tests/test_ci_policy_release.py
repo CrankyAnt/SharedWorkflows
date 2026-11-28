@@ -20,6 +20,7 @@ PART = "github-release"
 PLAN, FILES = "plan", "github-release-files"
 PART_PLAN = f"fromJSON(needs.plan.outputs.plan).parts['{PART}']"
 RUNS = f"${{{{ {PART_PLAN}.run }}}}"
+PUBLISHES = f"${{{{ needs.{FILES}.result == 'success' && {PART_PLAN}.run }}}}"
 PUBLISHING_RIGHTS = {"attestations": "write", "checks": "read", "contents": "write", "id-token": "write"}
 LEVELS = {"none": 0, "read": 1, "write": 2}
 
@@ -86,8 +87,8 @@ class WorkflowTests(unittest.TestCase):
         self.assertNotIn("needs", self.jobs[PLAN])
         self.assertEqual({"plan": "${{ steps.plan.outputs.plan || steps.preflight.outputs.plan }}"}, self.jobs[PLAN]["outputs"])
         self.assertEqual(([PLAN], RUNS), (needed(self.jobs[FILES]), self.jobs[FILES]["if"]))
-        self.assertEqual(([PLAN, FILES], RUNS), (needed(self.jobs[PART]), self.jobs[PART]["if"]),
-                         "the publishing job runs on the plan's decision alone, so a failed or skipped earlier job skips it")
+        self.assertEqual(([PLAN, FILES], PUBLISHES), (needed(self.jobs[PART]), self.jobs[PART]["if"]),
+                         "the publishing job requires both a decision to publish and a successful files job")
         for name in (FILES, PART):
             self.assertNotRegex(self.jobs[name]["if"], r"always\(\)|cancelled\(\)|failure\(\)")
 
@@ -194,8 +195,10 @@ class FilesJobTests(unittest.TestCase):
         collect, upload = self.steps[-2], self.steps[-1]
         self.assertEqual({"FILES": f"${{{{ {PART_PLAN}.files }}}}", "COLLECTED": "${{ runner.temp }}/release-files"}, collect["env"])
         self.assertEqual("bash", collect["shell"])
+        self.assertIn('mkdir -- "$COLLECTED"\n', collect["run"], "a preexisting staging directory must stop collection")
         self.assertTrue(str(upload["uses"]).startswith("actions/upload-artifact@"))
-        self.assertEqual({"name": "release-files", "path": "${{ runner.temp }}/release-files/", "if-no-files-found": "error", "retention-days": "1"}, upload["with"])
+        self.assertEqual({"name": "release-files", "path": "${{ runner.temp }}/release-files/", "if-no-files-found": "error",
+                          "include-hidden-files": f"${{{{ {PART_PLAN}.kind != '' }}}}", "retention-days": "1"}, upload["with"])
 
 
 class PublishingJobTests(unittest.TestCase):
@@ -236,8 +239,9 @@ class PublishingJobTests(unittest.TestCase):
         self.assertIn("printf '%s' \"$PLAN\" > \"$RUNNER_TEMP/release-plan.json\"", publish["run"])
         self.assertIn('release.py" publish --plan "$RUNNER_TEMP/release-plan.json" --files "$RUNNER_TEMP/release-files" --summary "$GITHUB_STEP_SUMMARY"', publish["run"])
 
-    def test_two_runs_for_one_tag_publish_one_after_the_other(self) -> None:
-        self.assertEqual({"group": "github-release-${{ github.ref }}", "cancel-in-progress": "false"}, self.job["concurrency"])
+    def test_named_publications_share_one_group_and_legacy_publications_keep_their_ref_group(self) -> None:
+        group = f"${{{{ {PART_PLAN}.kind != '' && 'github-release-kinds' || format('github-release-{{0}}', github.ref) }}}}"
+        self.assertEqual({"group": group, "cancel-in-progress": "false"}, self.job["concurrency"])
 
 
 class CallerTests(unittest.TestCase):

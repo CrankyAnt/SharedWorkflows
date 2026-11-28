@@ -8,6 +8,7 @@ import os
 import shutil
 import subprocess
 import unittest
+from unittest import mock
 
 from tests.ci_policy_support import read_workflow
 from tests.pipeline_fixtures import REPOSITORY_ROOT, git
@@ -16,6 +17,15 @@ from tests.release_fixtures import (CHANGES, CONFIGURATION, CONSUMER, FULL_CHANG
 from tests.workflow_commands import script_invocations
 
 WORKFLOW = REPOSITORY_ROOT / ".github" / "workflows" / "release.yml"
+
+
+def kinds_configuration(*items: dict, **settings: object) -> str:
+    values = {"allowed-signers": SIGNERS, "release-kinds": items, **settings}
+    return f"version: 1\nparts:\n  {PART}: {json.dumps(values)}\n"
+
+
+def release_kind(name: str, tag_pattern: str, **settings: object) -> dict:
+    return {"name": name, "tags": [tag_pattern], "files": ["LICENSE.md"], **settings}
 
 
 class NothingToPublishTests(ReleaseFixture):
@@ -121,6 +131,43 @@ class PreflightTests(ReleaseFixture):
         outcome = self.preflight("refs/tags/v1.0.0")
         self.assertEqual(1, outcome.status)
         self.assertIn(f"parts.{PART}.tags: expected a list, found a string", outcome.summary)
+
+    def test_named_kinds_skip_unmatched_tags_and_report_every_overlapping_kind(self) -> None:
+        config = kinds_configuration(release_kind("stable", "v*"), release_kind("beta", "v*-beta*"),
+                                     release_kind("nightly", "nightly-*"))
+        self.github.contents[(self.SHA, CONFIGURATION)] = config.encode("utf-8")
+        skipped = self.preflight("refs/tags/local-test")
+        self.assertEqual(0, skipped.status, skipped.summary)
+        self.assertEqual("false", self.outputs_of()["match"])
+        self.assertIn("matches none", skipped.summary)
+        self.assertEqual(0, self.preflight("refs/tags/nightly-14").status)
+        self.assertEqual("true", self.outputs_of()["match"])
+        failed = self.preflight("refs/tags/v2-beta1")
+        self.assertEqual(1, failed.status, failed.summary)
+        self.assertIn("more than one", failed.summary)
+        self.assertIn("`stable` and `beta`", failed.summary)
+        self.assertNotIn("`nightly`", failed.summary)
+
+    def test_the_schema_rejects_invalid_release_kind_configurations(self) -> None:
+        stable = release_kind("stable", "v*")
+        cases = (
+            (kinds_configuration(), "at least 1 item"),
+            (kinds_configuration(stable, release_kind("stable", "stable-*")), "stable"),
+            (kinds_configuration(stable, tags=["v*"]), "tags"),
+            (kinds_configuration(stable, notes="NOTES.md"), "notes"),
+            (kinds_configuration(release_kind("beta", "beta-*", **{"notes-base": "missing"})), "missing"),
+            (kinds_configuration(release_kind("beta", "beta-*", prerelease=True, latest=True)), "latest"),
+            (kinds_configuration(release_kind("preview", "preview-*", draft=True, latest=True)), "latest"),
+            (kinds_configuration(release_kind("preview", "preview-*", draft=True, **{"replace-previous": True})), "replace-previous"),
+            (kinds_configuration(release_kind("stable", "v*", latest=True, **{"replace-previous": True})), "replace-previous"),
+        )
+        for content, reason in cases:
+            with self.subTest(reason=reason, content=content):
+                self.github.contents[(self.SHA, CONFIGURATION)] = content.encode("utf-8")
+                failed = self.preflight("refs/tags/v2")
+                self.assertEqual(1, failed.status, failed.summary)
+                self.assertIn(reason, failed.summary)
+        self.assertEqual({}, self.github.releases)
 
 
 @unittest.skipUnless(SSH_KEYGEN, "a signed fixture tag needs ssh-keygen")
@@ -375,6 +422,15 @@ class PublishTests(ReleaseFixture):
         path.write_text(json.dumps(document), encoding="utf-8")
         run = self.start_program if start else self.run_program
         return run("publish", "--plan", str(path), "--files", str(self.files), "--repository", CONSUMER, "--api-url", self.github.url)
+
+    def test_a_named_kind_without_a_previous_release_requires_tracked_notes(self) -> None:
+        outcome = self.publish({"kind": "stable", "notes-base": "stable", "prerelease": False})
+        self.assertEqual(1, outcome.status)
+        self.assertIn("`stable`", outcome.summary)
+        self.assertIn("`notes`", outcome.summary)
+        self.assertIn("tracked", outcome.summary)
+        self.assertEqual({}, self.github.releases)
+        self.assertEqual([], self.github.generate_requests())
 
     def test_a_started_publish_creates_the_release_of_the_tag_with_the_configured_files(self) -> None:
         outcome = self.publish(start=True)
@@ -809,7 +865,7 @@ class CollectCommandTests(ReleaseFixture):
 
 
 @unittest.skipUnless(SSH_KEYGEN and shutil.which("bash"), "a signed fixture tag needs ssh-keygen, and the job's commands run in Bash")
-class FixtureReleaseTests(ReleaseFixture):
+class FixtureRelease(ReleaseFixture):
     """A release of a fixture consumer from the pushed tag to the published files: the plan, then the commands of the
     job that collects the files, then the publishing, as the workflow chains them."""
 
@@ -818,27 +874,32 @@ class FixtureReleaseTests(ReleaseFixture):
         self.github = GitHubStandIn()
         self.addCleanup(self.github.close)
         self.maintainer, line = self.key()
+        self.builds = 0
         self.commit({SIGNERS: line, "ci/build-release.sh": "mkdir -p dist\nprintf 'built from %s\\n' \"$(cat VERSION)\" > dist/tool.txt\n", "VERSION": "1.4.0\n", "LICENSE.md": "A licence.\n",
                      CONFIGURATION: configuration('    script: ci/build-release.sh\n    title: "Tool {version}"\n', files="[dist/tool.txt, LICENSE.md]")})
         self.publish_main()
 
-    def release_run(self, tag: str) -> tuple[Outcome, Outcome | None]:
+    def release_run(self, tag: str, *, build_exit: int = 0, verdict: str = "success") -> tuple[Outcome, Outcome | None]:
         """The run of the release workflow for a pushed tag: the plan, and the publishing when the plan decides on it."""
         commit = git(self.repository, "rev-parse", f"refs/tags/{tag}^{{commit}}")
-        self.github.hold_verdict(commit)
+        self.github.hold_verdict(commit, conclusion=verdict, run_id=len(self.github.check_runs.get(commit, [])) + 1)
         planned = self.start_program("plan", "--ref", f"refs/tags/{tag}", "--repository", CONSUMER, "--api-url", self.github.url)
         if planned.status != 0 or not planned.part["run"]:
             return planned, None
         part = planned.part
         jobs = read_workflow(WORKFLOW)[1]["jobs"]
-        collected = self.directory / f"release-files-{tag}"
+        self.builds += 1
+        collected = self.directory / f"release-files-{self.builds}"
         git(self.repository, "checkout", "--quiet", "--detach", part["commit"])
         for step in jobs["github-release-files"]["steps"]:
             values = {"SCRIPT": part["script"], "FILES": part["files"], "COLLECTED": collected.as_posix()}
             if "run" in step and (step["name"].startswith("Collect") or part["script"]):
                 completed = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", step["run"]], cwd=self.repository, capture_output=True, text=True, encoding="utf-8",
                                            env={**os.environ, **{name: values[name] for name in step["env"]}})
-                self.assertEqual(0, completed.returncode, completed.stdout + completed.stderr)
+                if completed.returncode != 0:
+                    self.assertEqual(build_exit, completed.returncode, completed.stdout + completed.stderr)
+                    return planned, None
+        self.assertEqual(0, build_exit, "file collection and the package script both succeeded")
         path = self.directory / "release-plan.json"
         path.write_text(planned.outputs["plan"], encoding="utf-8")
         self.github.hold_tag(tag, commit, tag_object=part["tag-object"])
@@ -846,6 +907,9 @@ class FixtureReleaseTests(ReleaseFixture):
             shown = subprocess.run(["git", "-C", str(self.repository), "cat-file", "blob", f"{part['commit']}:{part['notes']}"], capture_output=True, check=True)
             self.github.contents[(part["commit"], part["notes"])] = shown.stdout
         return planned, self.start_program("publish", "--plan", str(path), "--files", str(collected), "--repository", CONSUMER, "--api-url", self.github.url)
+
+
+class FixtureReleaseTests(FixtureRelease):
 
     def test_a_matching_tag_with_a_valid_signature_publishes_the_built_and_the_tracked_file(self) -> None:
         self.tag("v1.4.0", key=self.maintainer)
@@ -915,6 +979,200 @@ class FixtureReleaseTests(ReleaseFixture):
                 planned, published = self.release_run(tag)
                 self.assertEqual((status, None), (planned.status, published))
         self.assertEqual([], self.github.requests)
+
+
+class NamedReleaseTests(FixtureRelease):
+    def use_kinds(self, *items: dict, **files: str) -> str:
+        return self.commit({CONFIGURATION: kinds_configuration(*items), "NOTES.md": "Notes from the tag.\n", **files})
+
+    def dated_tag(self, name: str, day: int, commit: str = "HEAD") -> None:
+        with mock.patch.dict(os.environ, {"GIT_COMMITTER_DATE": f"2025-05-{day:02d}T12:00:00+00:00"}):
+            self.tag(name, key=self.maintainer, commit=commit)
+
+    def successful_release(self, tag: str) -> tuple[dict, dict]:
+        planned, completed = self.release_run(tag)
+        self.assertEqual(0, planned.status, planned.summary + planned.stderr)
+        self.assertIsNotNone(completed)
+        self.assertEqual(0, completed.status, completed.summary + completed.stderr)
+        return planned.part, next(item for item in self.github.releases.values() if item["tag_name"] == tag)
+
+    def test_each_kind_applies_its_title_files_runner_and_publication_flags(self) -> None:
+        self.use_kinds(
+            release_kind("stable", "v*", title="Tool {version}", notes="NOTES.md", latest=True),
+            release_kind("beta", "beta-*", title="Preview {tag}", prerelease=True, notes="NOTES.md",
+                         files=["dist/tool.txt"], script="ci/build-release.sh", setups=["python-3.14", "dotnet-10"],
+                         **{"runner-label": "windows-2025"}),
+            release_kind("review", "review-*", title="Review {tag}", draft=True, notes="NOTES.md", files=[".tracked"]),
+            release_kind("full", "full-*", notes="NOTES.md"),
+            **{".tracked": "hidden asset\n"},
+        )
+        for tag in ("v1.4.0", "beta-1", "review-1", "full-1"):
+            self.tag(tag, key=self.maintainer)
+        self.commit({"LICENSE.md": "A later licence.\n", "VERSION": "2.0.0\n"})
+        _, stable = self.successful_release("v1.4.0")
+        self.assertEqual(("Tool 1.4.0", False, False), (stable["name"], stable["draft"], stable["prerelease"]))
+        self.assertEqual({"LICENSE.md": b"A licence.\n"}, self.github.assets[stable["id"]])
+        self.assertEqual(stable["id"], self.github.latest)
+        plan, beta = self.successful_release("beta-1")
+        self.assertEqual("windows-2025", plan["runner"])
+        self.assertEqual(["python", "dotnet"], [setup["tool"] for setup in plan["setups"]])
+        self.assertEqual(("Preview beta-1", False, True), (beta["name"], beta["draft"], beta["prerelease"]))
+        self.assertEqual({"tool.txt": b"built from 1.4.0\n"}, self.github.assets[beta["id"]])
+        self.assertEqual(stable["id"], self.github.latest)
+        _, draft = self.successful_release("review-1")
+        self.assertEqual(("Review review-1", True, False), (draft["name"], draft["draft"], draft["prerelease"]))
+        self.assertEqual({".tracked": b"hidden asset\n"}, self.github.assets[draft["id"]])
+        self.assertEqual("Notes from the tag.\n", draft["body"])
+        _, full = self.successful_release("full-1")
+        self.assertFalse(full["draft"] or full["prerelease"])
+        self.assertEqual(stable["id"], self.github.latest)
+
+    def test_generated_notes_use_the_nearest_published_release_of_the_base_kind(self) -> None:
+        self.use_kinds(release_kind("stable", "stable-*"),
+                       release_kind("beta", "beta-*", prerelease=True, **{"notes-base": "stable"}))
+        self.tag("stable-1", key=self.maintainer)
+        self.github.hold_release("stable-1")
+        self.commit({"VERSION": "1.1\n"})
+        self.tag("stable-2", key=self.maintainer)
+        self.github.hold_release("stable-2", prerelease=True)
+        self.commit({"VERSION": "1.2\n"})
+        self.tag("stable-3", key=self.maintainer)
+        self.github.hold_release("stable-3", draft=True)
+        self.tag("beta-1", key=self.maintainer)
+        self.github.hold_release("beta-1", prerelease=True)
+        self.commit({"VERSION": "1.3\n"})
+        self.tag("beta-2", key=self.maintainer)
+        self.tag("stable-4", key=self.maintainer)
+        for tag in ("beta-2", "stable-4"):
+            self.successful_release(tag)
+        self.assertEqual([("beta-2", "stable-1"), ("stable-4", "stable-1")],
+                         [(request["tag_name"], request["previous_tag_name"]) for request in self.github.generate_requests()])
+
+    def test_a_prerelease_notes_base_can_use_an_earlier_full_release_of_that_kind(self) -> None:
+        self.use_kinds(release_kind("beta", "beta-*", notes="NOTES.md"))
+        self.tag("beta-1", key=self.maintainer)
+        _, previous = self.successful_release("beta-1")
+        self.assertFalse(previous["prerelease"])
+        self.use_kinds(release_kind("beta", "beta-*", prerelease=True))
+        self.tag("beta-2", key=self.maintainer)
+        self.successful_release("beta-2")
+        self.assertEqual("beta-1", self.github.generate_requests()[0]["previous_tag_name"])
+
+    def test_a_missing_tracked_file_or_a_failed_package_script_preserves_the_previous_release(self) -> None:
+        self.use_kinds(release_kind("nightly", "nightly-*", notes="NOTES.md", **{"replace-previous": True}))
+        self.dated_tag("nightly-1", 1)
+        _, previous = self.successful_release("nightly-1")
+        self.use_kinds(release_kind("nightly", "nightly-*", notes="NOTES.md", files=["untracked.zip"], **{"replace-previous": True}))
+        self.dated_tag("nightly-2", 2)
+        (self.repository / "untracked.zip").write_bytes(b"not at the signed commit")
+        planned, result = self.release_run("nightly-2")
+        self.assertEqual((1, None), (planned.status, result))
+        self.assertIn("`untracked.zip` is not a tracked regular file", planned.summary)
+        (self.repository / "untracked.zip").unlink()
+        self.use_kinds(release_kind("nightly", "nightly-*", notes="NOTES.md", script="ci/build-release.sh",
+                                    files=["dist/tool.txt"], **{"replace-previous": True}), **{"ci/build-release.sh": "exit 23\n"})
+        self.dated_tag("nightly-3", 3)
+        planned, result = self.release_run("nightly-3", build_exit=23)
+        self.assertEqual((0, None), (planned.status, result))
+        self.assertEqual([previous], self.github.published)
+        self.assertEqual(b"A licence.\n", self.github.assets[previous["id"]]["LICENSE.md"])
+
+    def test_named_releases_need_the_allowed_signature_and_the_passed_verdict(self) -> None:
+        self.use_kinds(release_kind("beta", "beta-*", prerelease=True, notes="NOTES.md"))
+        stranger, _ = self.key("stranger")
+        self.tag("beta-1", key=stranger)
+        self.tag("beta-2", key=self.maintainer)
+        unsigned, _ = self.release_run("beta-1")
+        untested, _ = self.release_run("beta-2", verdict="failure")
+        self.assertIn("no valid signature", unsigned.summary)
+        self.assertIn("concluded `failure`", untested.summary)
+        self.assertEqual({}, self.github.releases)
+
+    def test_a_named_draft_rechecks_the_tag_before_creation_and_after_upload(self) -> None:
+        self.use_kinds(release_kind("review", "review-*", draft=True, notes="NOTES.md"))
+        self.tag("review-1", key=self.maintainer)
+        self.github.after_upload = lambda: self.github.hold_tag("review-1", self.repository_head(), annotated=False)
+        _, completed = self.release_run("review-1")
+        self.assertEqual(1, completed.status, completed.summary)
+        self.assertIn("moved after", completed.summary)
+        self.assertIn("The draft of the release was deleted", completed.summary)
+        self.assertEqual({}, self.github.releases)
+        updates = [(request.method, request.path) for request in self.github.requests if "/git/ref/tags/" in request.path
+                   or request.method in ("POST", "PATCH", "DELETE")]
+        self.assertEqual(["GET", "POST", "POST", "GET", "DELETE"], [method for method, _ in updates])
+
+    def test_replacement_removes_only_the_preceding_managed_release_and_preserves_both_tags(self) -> None:
+        base = self.use_kinds(release_kind("nightly", "nightly-*", prerelease=True, notes="NOTES.md", **{"replace-previous": True}),
+                              release_kind("beta", "beta-*", prerelease=True, notes="NOTES.md"))
+        self.dated_tag("nightly-old", 1)
+        self.dated_tag("nightly-1", 2)
+        self.dated_tag("nightly-manual", 3)
+        self.dated_tag("beta-1", 4)
+        self.dated_tag("nightly-2", 5)
+        _, previous = self.successful_release("nightly-1")
+        manual = self.github.hold_release("nightly-manual", prerelease=True)
+        manual["body"] = previous["body"]
+        _, different_kind = self.successful_release("beta-1")
+        _, successor = self.successful_release("nightly-2")
+        self.assertEqual([manual, different_kind, successor], self.github.published)
+        self.assertNotIn(previous["id"], self.github.assets)
+        self.assertEqual(b"A licence.\n", self.github.assets[successor["id"]]["LICENSE.md"])
+        writes = [(request.method, request.path) for request in self.github.requests if request.method in ("PATCH", "DELETE")]
+        release_path = f"/repos/{CONSUMER}/releases"
+        self.assertEqual([("PATCH", f"{release_path}/{successor['id']}"), ("DELETE", f"{release_path}/{previous['id']}")], writes[-2:])
+        for tag in ("nightly-1", "nightly-2"):
+            self.assertEqual(git(self.repository, "rev-parse", f"refs/tags/{tag}"), self.github.tags[tag]["sha"])
+
+        self.github.requests.clear()
+        _, retry = self.release_run("nightly-2")
+        self.assertEqual(1, retry.status)
+        self.assertIn("a release of the tag `nightly-2` exists", retry.summary)
+        self.successful_release("nightly-old")
+        # This later tag has a signed date newer than the successor but names a competing history.
+        git(self.repository, "checkout", "--quiet", "--detach", f"{base}^")
+        self.commit({CONFIGURATION: kinds_configuration(release_kind("nightly", "nightly-*", prerelease=True, notes="NOTES.md", **{"replace-previous": True})),
+                     "NOTES.md": "Notes on a competing history.\n"})
+        self.dated_tag("nightly-competing", 6)
+        self.successful_release("nightly-competing")
+        self.assertEqual([], [request.path for request in self.github.requests if request.method == "DELETE"])
+        self.assertIn(successor, self.github.published)
+
+    def test_upload_or_publish_failure_and_unconfirmed_assets_preserve_the_previous_release(self) -> None:
+        self.use_kinds(release_kind("nightly", "nightly-*", notes="NOTES.md", **{"replace-previous": True}))
+        self.dated_tag("nightly-1", 1)
+        _, previous = self.successful_release("nightly-1")
+        cases = (("upload", ("POST", "/upload/"), "uploading"),
+                 ("publish", ("PATCH", f"/repos/{CONSUMER}/releases/"), "publishing"),
+                 ("confirm", None, "did not confirm"))
+        for day, (name, refused, message) in enumerate(cases, start=2):
+            with self.subTest(failure=name):
+                tag = f"nightly-{day}"
+                self.dated_tag(tag, day)
+                self.github.requests.clear()
+                self.github.refuse = {refused: 503} if refused else {}
+                self.github.unconfirmed_assets = name == "confirm"
+                _, result = self.release_run(tag)
+                self.assertEqual(1, result.status, result.summary)
+                self.assertIn(message, result.summary)
+                self.assertIn(previous, self.github.published)
+                self.assertEqual(b"A licence.\n", self.github.assets[previous["id"]]["LICENSE.md"])
+                self.assertEqual([], [request for request in self.github.requests if request.method == "DELETE"])
+
+    def test_cleanup_failure_reports_the_two_releases_after_successful_publication(self) -> None:
+        self.use_kinds(release_kind("nightly", "nightly-*", notes="NOTES.md", **{"replace-previous": True}))
+        self.dated_tag("nightly-1", 1)
+        _, previous = self.successful_release("nightly-1")
+        self.commit({"LICENSE.md": "New package content.\n"})
+        self.dated_tag("nightly-2", 2)
+        self.github.refuse[("DELETE", f"/repos/{CONSUMER}/releases/{previous['id']}$")] = 503
+        _, result = self.release_run("nightly-2")
+        self.assertEqual(1, result.status, result.summary)
+        successor = next(item for item in self.github.published if item["tag_name"] == "nightly-2")
+        self.assertIn(f"`nightly-1` ({previous['id']})", result.summary)
+        self.assertIn(f"`nightly-2` ({successor['id']})", result.summary)
+        self.assertIn("HTTP 503", result.summary)
+        self.assertIn(previous, self.github.published)
+        self.assertEqual(b"New package content.\n", self.github.assets[successor["id"]]["LICENSE.md"])
 
 
 if __name__ == "__main__":

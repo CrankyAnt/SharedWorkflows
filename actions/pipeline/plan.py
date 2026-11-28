@@ -50,7 +50,7 @@ import urllib.request
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from time import monotonic, sleep
 
 PART_FOLDER = Path(__file__).resolve().parent
@@ -149,7 +149,7 @@ WORKFLOW_FILE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*\.yml$")
 # The schema keywords that say nothing about a value, and those the check reads; any other keyword fails the check.
 ANNOTATIONS = {"$schema", "$id", "$defs", "title", "description", "examples", "default"}
 KEYWORDS = {"type", "const", "enum", "pattern", "minLength", "minimum", "minItems", "maxItems", "uniqueItems", "items", "properties", "required",
-            "additionalProperties", "oneOf", "$ref"}
+            "additionalProperties", "oneOf", "allOf", "if", "then", "else", "$ref"}
 TYPES = {"object": dict, "array": list, "string": str, "integer": int, "boolean": bool, "null": type(None)}
 TYPE_NAMES = {"object": "a mapping", "array": "a list", "string": "a string", "integer": "a whole number", "boolean": "true or false", "null": "nothing"}
 
@@ -200,18 +200,24 @@ def read_json(path: Path) -> dict:
 
 def check_keywords(schema: object, source: str) -> None:
     """Fail on a keyword that the check of a configuration file does not read, so that no rule of a schema is skipped."""
+    if isinstance(schema, bool):
+        return
     if not isinstance(schema, dict):
-        raise SchemaError(f"{source}: a schema is a JSON object")
+        raise SchemaError(f"{source}: a schema is a JSON object or boolean")
     unknown = sorted(set(schema) - ANNOTATIONS - KEYWORDS)
     if unknown:
         raise SchemaError(f"{source}: the keyword {unknown[0]} is not supported")
     for key in ("properties", "$defs"):
         for name, inner in schema.get(key, {}).items():
             check_keywords(inner, f"{source}, {name}")
-    for inner in schema.get("oneOf", []):
-        check_keywords(inner, source)
+    for key in ("oneOf", "allOf"):
+        for inner in schema.get(key, []):
+            check_keywords(inner, source)
+    for key in ("if", "then", "else"):
+        if key in schema:
+            check_keywords(schema[key], source)
     for key in ("items", "additionalProperties"):
-        if isinstance(schema.get(key), dict):
+        if key in schema:
             check_keywords(schema[key], source)
 
 
@@ -258,7 +264,7 @@ def assemble(folder: Path, version: int) -> SchemaVersion:
                 continue
         configuration = fragment.get("configuration")
         check_keywords(configuration, str(path))
-        if configuration.get("type") != "object" or configuration.get("additionalProperties") is not False:
+        if not isinstance(configuration, dict) or configuration.get("type") != "object" or configuration.get("additionalProperties") is not False:
             raise SchemaError(f"{path}: the configuration of a part is an object without additional properties")
         parts[path.stem] = {"description": fragment["description"], **configuration}
     without_settings = sorted(always - set(parts))
@@ -302,8 +308,10 @@ def choice(values: list) -> str:
     return quoted[0] if len(quoted) == 1 else ", ".join(quoted[:-1]) + " or " + quoted[-1]
 
 
-def problems(value: object, schema: dict, root: dict, path: tuple = ()) -> list[Problem]:
+def problems(value: object, schema: dict | bool, root: dict, path: tuple = ()) -> list[Problem]:
     """Each way the value does not match the schema, with the place of the value in the file."""
+    if isinstance(schema, bool):
+        return [] if schema else [Problem(path, "cannot be used here", "structure")]
     if "$ref" in schema:
         target: object = root
         for step in schema["$ref"].removeprefix("#/").split("/"):
@@ -347,7 +355,7 @@ def problems(value: object, schema: dict, root: dict, path: tuple = ()) -> list[
                 if item in seen:
                     found.append(Problem(path, f"holds {choice([item])} twice"))
                 seen.append(item)
-        if isinstance(schema.get("items"), dict):
+        if "items" in schema:
             for index, item in enumerate(value):
                 found += problems(item, schema["items"], root, (*path, index))
     if isinstance(value, dict):
@@ -360,6 +368,12 @@ def problems(value: object, schema: dict, root: dict, path: tuple = ()) -> list[
                 found.append(Problem((*path, key), "", "structure"))
             elif isinstance(schema.get("additionalProperties"), dict):
                 found += problems(item, schema["additionalProperties"], root, (*path, key))
+    for alternative in schema.get("allOf", []):
+        found += problems(value, alternative, root, path)
+    if "if" in schema:
+        branch = "else" if problems(value, schema["if"], root, path) else "then"
+        if branch in schema:
+            found += problems(value, schema[branch], root, path)
     return found
 
 
@@ -409,6 +423,40 @@ def read_configuration(text: str) -> dict:
     return document
 
 
+def release_value_problems(values: dict, path: tuple, *, scope: str = "part") -> list[Problem]:
+    """Check the package-job settings and the file names used for assets."""
+    found = []
+    if "script" not in values:
+        found += [Problem((*path, key), f"names {what} `script`, which the {scope} does not state")
+                  for key, what in (("setups", "setups for"), ("runner-label", "the runner of")) if key in values]
+    names: dict[str, str] = {}
+    for file in values["files"]:
+        name = PurePosixPath(file).name
+        if any(ord(character) < 32 for character in file):
+            found.append(Problem((*path, "files"), "a path holds a control character"))
+        elif name in names:
+            found.append(Problem((*path, "files"), f"`{names[name]}` and `{file}` share the file name `{name}`"))
+        names.setdefault(name, file)
+    return found
+
+
+def release_kind_problems(kinds: list[dict]) -> list[Problem]:
+    """Check relationships between release settings after checking their schema."""
+    found = []
+    names = {kind["name"] for kind in kinds}
+    seen: set[str] = set()
+    for index, kind in enumerate(kinds):
+        path = ("parts", "github-release", "release-kinds", index)
+        name = kind["name"]
+        if name in seen:
+            found.append(Problem((*path, "name"), f"release kind {name!r} is already configured"))
+        seen.add(name)
+        if "notes-base" in kind and kind["notes-base"] not in names:
+            found.append(Problem((*path, "notes-base"), f"unknown release kind {kind['notes-base']!r}"))
+        found += release_value_problems(kind, path, scope="kind")
+    return found
+
+
 def checked_configuration(text: str, versions: dict[int, SchemaVersion]) -> tuple[dict, SchemaVersion]:
     """The configuration and the schema version it matches; a PlanError names every mismatch."""
     document = read_configuration(text)
@@ -419,6 +467,9 @@ def checked_configuration(text: str, versions: dict[int, SchemaVersion]) -> tupl
         raise PlanError(f"version: {stated} is not a version this pipeline reads; it reads {reads}")
     version = versions[stated] if "version" in document else current
     found = problems(document, version.schema, version.schema)
+    if not found:
+        kinds = document.get("parts", {}).get("github-release", {}).get("release-kinds", [])
+        found = release_kind_problems(kinds)
     if found:
         raise PlanError("\n".join(problem_text(problem, version) for problem in found))
     return document, version

@@ -78,6 +78,10 @@ class GitHubStandIn:
         self.check_runs: dict[str, list[dict]] = {}  # commit -> check_runs list
         self.contents: dict[tuple[str, str], object] = {}  # (commit, path) -> the bytes of the file there, or the document that answers
         self.assets: dict[int, dict[str, bytes]] = {}
+        self.asset_ids: dict[tuple[int, str], int] = {}
+        self.next_release_id = 1
+        self.latest: int | None = None
+        self.unconfirmed_assets = False
         self.requests: list[Request] = []
         self.refuse: dict[tuple[str, str], int] = {}  # (method, start of the path, or the whole path followed by $) -> status
         self.after_upload: Callable[[], None] | None = None  # what happens in the repository once a file of a draft is uploaded
@@ -87,6 +91,11 @@ class GitHubStandIn:
         stand_in = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
+            def release_document(self, item: dict) -> dict:
+                attached = [{"id": stand_in.asset_ids[item["id"], name], "name": name, "state": "uploaded"}
+                            for name in stand_in.assets[item["id"]] if (item["id"], name) in stand_in.asset_ids]
+                return {**item, "assets": [] if stand_in.unconfirmed_assets else attached}
+
             def answer(self, code: int, document: object) -> None:
                 payload = json.dumps(document).encode()
                 self.send_response(code)
@@ -135,10 +144,17 @@ class GitHubStandIn:
                 if self.command == "GET" and address.path.startswith(prefix + "/tags/"):
                     tag = address.path.removeprefix(prefix + "/tags/")
                     found = [item for item in stand_in.releases.values() if item["tag_name"] == tag and not item["draft"]]
-                    return self.answer(200, found[0]) if found else self.answer(404, {"message": "Not Found"})
+                    return self.answer(200, self.release_document(found[0])) if found else self.answer(404, {"message": "Not Found"})
+                if self.command == "GET" and address.path.startswith(prefix + "/"):
+                    number = int(address.path.removeprefix(prefix + "/"))
+                    item = stand_in.releases.get(number)
+                    return self.answer(200, self.release_document(item)) if item else self.answer(404, {"message": "Not Found"})
                 if self.command == "POST" and address.path == prefix:
-                    number = max(stand_in.releases, default=0) + 1
-                    stand_in.releases[number] = {"id": number, **request.document, "html_url": f"https://github.invalid/{CONSUMER}/releases/{number}",
+                    number = stand_in.next_release_id
+                    stand_in.next_release_id += 1
+                    stand_in.releases[number] = {"id": number, "prerelease": False, **request.document,
+                                                 "author": {"login": "github-actions[bot]", "type": "Bot"},
+                                                 "html_url": f"https://github.invalid/{CONSUMER}/releases/{number}",
                                                  "upload_url": f"{stand_in.url}{upload}{number}/assets{{?name,label}}"}
                     stand_in.assets[number] = {}
                     return self.answer(201, stand_in.releases[number])
@@ -146,13 +162,18 @@ class GitHubStandIn:
                     number = int(address.path.removeprefix(upload).split("/")[0])
                     name = request.query["name"][0]
                     stand_in.assets[number][name] = body
+                    asset_id = len(stand_in.asset_ids) + 1
+                    stand_in.asset_ids[number, name] = asset_id
                     if stand_in.after_upload is not None:
                         stand_in.after_upload()
-                    return self.answer(201, {"name": name, "size": len(body)})
+                    return self.answer(201, {"id": asset_id, "name": name, "state": "uploaded", "size": len(body)})
                 if self.command == "PATCH" and address.path.startswith(prefix + "/"):
                     number = int(address.path.removeprefix(prefix + "/"))
                     stand_in.releases[number].update(request.document)
-                    return self.answer(200, stand_in.releases[number])
+                    updated = stand_in.releases[number]
+                    if not updated["draft"] and not updated["prerelease"] and request.document.get("make_latest", "true") == "true":
+                        stand_in.latest = number
+                    return self.answer(200, self.release_document(updated))
                 if self.command == "DELETE" and address.path.startswith(prefix + "/"):
                     number = int(address.path.removeprefix(prefix + "/"))
                     if stand_in.releases.pop(number, None) is None:
@@ -177,11 +198,16 @@ class GitHubStandIn:
         self.server.shutdown()
         self.server.server_close()
 
-    def hold_release(self, tag: str, draft: bool = False) -> None:
+    def hold_release(self, tag: str, draft: bool = False, *, prerelease: bool = False, latest: bool = False) -> dict:
         """Let the repository hold a release of the tag: published, or a draft."""
-        number = max(self.releases, default=0) + 1
-        self.releases[number] = {"id": number, "tag_name": tag, "name": tag, "body": "", "draft": draft, "html_url": f"https://github.invalid/{CONSUMER}/releases/{number}"}
+        number = self.next_release_id
+        self.next_release_id += 1
+        self.releases[number] = {"id": number, "tag_name": tag, "name": tag, "body": "", "draft": draft, "prerelease": prerelease,
+                                 "author": {"login": OWNER, "type": "User"}, "html_url": f"https://github.invalid/{CONSUMER}/releases/{number}"}
         self.assets[number] = {}
+        if latest:
+            self.latest = number
+        return self.releases[number]
 
     def generate_requests(self) -> list[dict]:
         """The documents of the requests to releases/generate-notes."""

@@ -124,7 +124,7 @@ jobs:
           FILES: ${{ fromJSON(needs.plan.outputs.plan).parts['github-release'].files }}
           COLLECTED: ${{ runner.temp }}/release-files
         run: |
-          mkdir -p "$COLLECTED"
+          mkdir -- "$COLLECTED"
           while IFS= read -r file; do
             if [ ! -f "$file" ]; then
               echo "::error::The file $file of the release does not exist."
@@ -137,11 +137,12 @@ jobs:
           name: release-files
           path: ${{ runner.temp }}/release-files/
           if-no-files-found: error
+          include-hidden-files: ${{ fromJSON(needs.plan.outputs.plan).parts['github-release'].kind != '' }}
           retention-days: 1
 
   github-release:
     needs: [plan, github-release-files]
-    if: ${{ fromJSON(needs.plan.outputs.plan).parts['github-release'].run }}
+    if: ${{ needs.github-release-files.result == 'success' && fromJSON(needs.plan.outputs.plan).parts['github-release'].run }}
     runs-on: ubuntu-26.04
     permissions:
       attestations: write
@@ -149,7 +150,7 @@ jobs:
       contents: write
       id-token: write
     concurrency:
-      group: github-release-${{ github.ref }}
+      group: ${{ fromJSON(needs.plan.outputs.plan).parts['github-release'].kind != '' && 'github-release-kinds' || format('github-release-{0}', github.ref) }}
       cancel-in-progress: false
     steps:
       - name: Load the release program from this workflow revision

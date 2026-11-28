@@ -202,12 +202,12 @@
     },
     {
       "name": "github-release",
-      "purpose": "Publishes a GitHub release with the files that the configuration file names, attested with build provenance in a public repository, for a pushed tag that matches a configured pattern and carries a valid SSH signature of a key that the default branch allows, and publishes nothing for any other tag or without release configuration.",
+      "purpose": "Creates a draft or publishes a full release or prerelease with the configured files. The pushed tag must match a configured pattern, carry a valid SSH signature from a key the default branch allows and name a commit with a passing CI verdict. The workflow attests the files with build provenance in public repositories.",
       "configuration": "actions/pipeline/schema/v1/parts/github-release.json",
       "workflows": [".github/workflows/release.yml"],
       "steps": ["actions/pipeline"],
       "required_checks": [],
-      "needs": "The fixed caller release.yml, parts.github-release in .github/ci-config.yml with tags, the patterns of the tags that are released, allowed-signers, the path of the file with the SSH keys that may sign a release tag, which is read from the default branch, and files, the files to publish, and optionally title, notes, the tracked file whose content becomes the release notes, script, setups and runner-label; the schema fragment actions/pipeline/schema/v1/parts/github-release.json states every setting.",
+      "needs": "The fixed caller release.yml and parts.github-release in .github/ci-config.yml with allowed-signers, the path of the SSH allowed signers file on the default branch. Set parts.github-release.release-kinds for named kinds with their own tag patterns, titles, files, package inputs, notes and publication flags. The single-release form takes tags and files directly under parts.github-release, with optional title, notes, script, setups and runner-label. The schema fragment actions/pipeline/schema/v1/parts/github-release.json describes every setting.",
       "applies": "A repository that publishes files as a GitHub release from signed tags.",
       "consumer_kit": "actions/pipeline/consumer-kit",
       "audience": "consumer"
