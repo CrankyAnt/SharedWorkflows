@@ -163,6 +163,17 @@ class RequestTests(CatalogueFixture):
         self.assertIn("waits-for equal to", requests["triage"])
         self.assertIn("<part>.<setting>", requests["content"])
 
+    def test_triage_can_ask_for_a_missing_fact_and_link_equivalent_requests_to_one_issue(self) -> None:
+        triage = self.catalogue["requests"]["triage"]
+        for text in ("cannot establish it from its own investigation", "asks the consumer for that specific fact",
+                     "in a comment on the request and leaves it open", "Equivalent requests can link to the same public issue"):
+            with self.subTest(text=text):
+                self.assertIn(text, triage)
+
+    def test_the_consumer_agent_closes_a_fault_request_without_switch_over_after_verifying_the_fix(self) -> None:
+        self.assertIn("For a fault that needs no switch-over, the consumer agent verifies the fix at v1 and closes the request.",
+                      self.catalogue["requests"]["closing"])
+
     def test_the_triage_closes_a_declined_request_as_not_planned_with_the_decline_in_a_comment(self) -> None:
         closing = self.catalogue["requests"]["closing"]
         for text in ("triage of CrankyAnt/SharedWorkflows", "closes", "not planned", "comment", "permanent entry"):
@@ -270,8 +281,10 @@ class LinkTests(CatalogueFixture):
 class IntakeRuleTests(unittest.TestCase):
     def test_this_repository_s_triage_collects_the_requests_of_the_owner_s_other_repositories(self) -> None:
         section = ISSUE_TRACKER.read_text(encoding="utf-8").split("\n## Repository vocabularies and intake rules\n", 1)[1].split("\n## ", 1)[0]
-        for text in ("`shared-ci`", "open", "the owner's other repositories", "the owner's own login", "general terms", "final name",
-                     "closes the request as not planned", "comment that states the decline", "`<part>.<setting>`"):
+        for text in ("`shared-ci`", "open", "the owner's other repositories", "the owner's own login",
+                     "is:issue is:open label:shared-ci user:CrankyAnt",
+                     "gh search issues --owner CrankyAnt --label shared-ci --state open", "general terms", "final part name",
+                     "close it as not planned", "ground and the applicable next step", "`waits-for`"):
             with self.subTest(text=text):
                 self.assertIn(text, section)
         self.assertNotIn("None.", section)

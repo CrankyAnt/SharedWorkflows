@@ -243,7 +243,7 @@ This label belongs only to requests for shared CI, which the triage of Shared Wo
 | `shared-ci` | `bfd4f2` | Request for shared CI: a shared part, a missing input or a shared part's fault |
 ```
 
-The triage of Shared Workflows collects the open requests and answers each in a comment on the request. For a request that it takes up, the comment links a public issue in general terms and states the final name of the part, and of the setting for a missing input: keep `waits-for` equal to them. A request that it declines it closes as not planned, with the decline in the comment. When the part exists at `v1`, the switch-over check fails the next pull request: the agent that switches the part on removes the temporary workflow with its entry and closes the request. A workflow stays in the repository for good only with a permanent entry, which names a closed request that was declined.
+For how triage responds and when to close a request, see `requests` in the [catalogue](../../../catalogue.json).
 
 ## A corrected title
 

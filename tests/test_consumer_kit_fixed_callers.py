@@ -165,8 +165,9 @@ class RequestReadmeTest(unittest.TestCase):
         self.assertIn("never carry a Type, Triage, Ready, Status or Resolution label", entry)
         self.assertRegex(entry, r"(?m)^## ")
 
-    def test_the_readme_says_where_a_request_goes_and_who_closes_it(self) -> None:
-        for text in ("an issue in the repository itself", "`shared-ci`", "general terms", "closes the request", "(../../../catalogue.json)"):
+    def test_the_readme_says_where_a_request_goes_and_points_to_the_catalogue_for_response_and_closing(self) -> None:
+        for text in ("an issue in the repository itself", "`shared-ci`",
+                     "For how triage responds and when to close a request, see `requests` in the [catalogue](../../../catalogue.json)."):
             with self.subTest(text=text):
                 self.assertIn(text, self.section)
 
