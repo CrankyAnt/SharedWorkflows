@@ -997,6 +997,9 @@ class NamedReleaseTests(FixtureRelease):
         return planned.part, next(item for item in self.github.releases.values() if item["tag_name"] == tag)
 
     def test_each_kind_applies_its_title_files_runner_and_publication_flags(self) -> None:
+        package_script = ('mkdir -p dist\n'
+                          'printf "built from %s\\n" "$(cat VERSION)" > dist/tool.txt\n'
+                          'echo overwritten > NOTES.md\n')
         self.use_kinds(
             release_kind("stable", "v*", title="Tool {version}", notes="NOTES.md", latest=True),
             release_kind("beta", "beta-*", title="Preview {tag}", prerelease=True, notes="NOTES.md",
@@ -1004,20 +1007,21 @@ class NamedReleaseTests(FixtureRelease):
                          **{"runner-label": "windows-2025"}),
             release_kind("review", "review-*", title="Review {tag}", draft=True, notes="NOTES.md", files=[".tracked"]),
             release_kind("full", "full-*", notes="NOTES.md"),
-            **{".tracked": "hidden asset\n"},
+            **{".tracked": "hidden asset\n", "ci/build-release.sh": package_script},
         )
         for tag in ("v1.4.0", "beta-1", "review-1", "full-1"):
             self.tag(tag, key=self.maintainer)
-        self.commit({"LICENSE.md": "A later licence.\n", "VERSION": "2.0.0\n"})
+        self.commit({"LICENSE.md": "A later licence.\n", "VERSION": "2.0.0\n", "NOTES.md": "Notes from a later commit.\n"})
         _, stable = self.successful_release("v1.4.0")
         self.assertEqual(("Tool 1.4.0", False, False), (stable["name"], stable["draft"], stable["prerelease"]))
         self.assertEqual({"LICENSE.md": b"A licence.\n"}, self.github.assets[stable["id"]])
         self.assertEqual(stable["id"], self.github.latest)
         plan, beta = self.successful_release("beta-1")
         self.assertEqual("windows-2025", plan["runner"])
-        self.assertEqual(["python", "dotnet"], [setup["tool"] for setup in plan["setups"]])
+        self.assertEqual([{"tool": "python", "version": "3.14"}, {"tool": "dotnet", "version": "10.0.x"}], plan["setups"])
         self.assertEqual(("Preview beta-1", False, True), (beta["name"], beta["draft"], beta["prerelease"]))
         self.assertEqual({"tool.txt": b"built from 1.4.0\n"}, self.github.assets[beta["id"]])
+        self.assertEqual("Notes from the tag.\n", beta["body"].split("\n\n<!--", 1)[0])
         self.assertEqual(stable["id"], self.github.latest)
         _, draft = self.successful_release("review-1")
         self.assertEqual(("Review review-1", True, False), (draft["name"], draft["draft"], draft["prerelease"]))
@@ -1050,13 +1054,14 @@ class NamedReleaseTests(FixtureRelease):
 
     def test_a_prerelease_notes_base_can_use_an_earlier_full_release_of_that_kind(self) -> None:
         self.use_kinds(release_kind("beta", "beta-*", notes="NOTES.md"))
-        self.tag("beta-1", key=self.maintainer)
+        self.dated_tag("beta-1", 1)
         _, previous = self.successful_release("beta-1")
         self.assertFalse(previous["prerelease"])
         self.use_kinds(release_kind("beta", "beta-*", prerelease=True))
-        self.tag("beta-2", key=self.maintainer)
+        self.dated_tag("beta-2", 2)
         self.successful_release("beta-2")
         self.assertEqual("beta-1", self.github.generate_requests()[0]["previous_tag_name"])
+        self.assertIn(previous, self.github.published, "replacing published releases requires explicit opt-in")
 
     def test_a_missing_tracked_file_or_a_failed_package_script_preserves_the_previous_release(self) -> None:
         self.use_kinds(release_kind("nightly", "nightly-*", notes="NOTES.md", **{"replace-previous": True}))

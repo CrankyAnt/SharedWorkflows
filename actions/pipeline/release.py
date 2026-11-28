@@ -72,7 +72,7 @@ import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from typing import Iterator
+from typing import Iterator, TypeGuard
 
 PART_FOLDER = Path(__file__).resolve().parent
 sys.path.insert(0, str(PART_FOLDER))
@@ -710,7 +710,7 @@ def release_marker(kind: str, release_id: int, tag: dict) -> str:
     return RELEASE_MARKER.format(hashlib.sha256(identity.encode("utf-8")).hexdigest())
 
 
-def owned_release(item: object, kind: str, tag: dict) -> bool:
+def owned_release(item: object, kind: str, tag: dict) -> TypeGuard[dict]:
     if not isinstance(item, dict) or item.get("draft") is not False or item.get("tag_name") != tag["tag"]:
         return False
     author, release_id, body = item.get("author"), item.get("id"), item.get("body")
@@ -831,7 +831,7 @@ def publish(part: dict, files: Path, repository: str, api_url: str, token: str |
     names = [held.name for held in collected.values()]
     if draft_only:
         return str(draft.get("html_url") or ""), names, source
-    publication = {"draft": False}
+    publication: dict[str, bool | str] = {"draft": False}
     if kind:
         publication.update(make_latest="true" if part.get("latest") else "false",
                            body=body + "\n\n" + release_marker(kind, draft_id, part))

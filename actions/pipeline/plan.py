@@ -465,7 +465,7 @@ def checked_configuration(text: str, versions: dict[int, SchemaVersion]) -> tupl
     if "version" in document and not (has_type(stated, "integer") and stated in versions):
         reads = f"the version{'s' if len(versions) > 1 else ''} {and_list([str(number) for number in sorted(versions, reverse=True)])}"
         raise PlanError(f"version: {stated} is not a version this pipeline reads; it reads {reads}")
-    version = versions[stated] if "version" in document else current
+    version = versions[document["version"]] if "version" in document else current
     found = problems(document, version.schema, version.schema)
     if not found:
         kinds = document.get("parts", {}).get("github-release", {}).get("release-kinds", [])
