@@ -191,6 +191,22 @@ class MeasurementPlanMetricsTests(MeasurementFixture):
         self.assertAlmostEqual(50.0, metrics["no_tests_median_seconds"], places=2)
         self.assertIn("50.0s", outcome.summary)
 
+    def test_only_a_skipped_powershell_test_job_counts_as_a_run_without_tests(self) -> None:
+        consumer = self.stand_in.repository(CONSUMER)
+        for date, run, finished in (("20", True, "10:02:30Z"), ("21", False, "10:00:50Z")):
+            consumer.add_run(
+                f"2026-03-{date}T10:00:00Z", verdict_completed_at=f"2026-03-{date}T{finished}",
+                plan={"version": 1, "parts": {"powershell-test": {"run": run}}},
+            )
+
+        outcome = self.run_measurement("measure", "--own-repository", MANAGEMENT)
+        self.assertEqual(0, outcome.status, outcome.stderr)
+        assert outcome.report is not None
+        metrics = outcome.report["repositories"][CONSUMER]
+        self.assertEqual(2, metrics["verdict_runs"])
+        self.assertEqual(1, metrics["no_tests_runs"])
+        self.assertEqual(50.0, metrics["no_tests_median_seconds"])
+
     def test_a_suite_selection_that_runs_only_the_language_step_selects_no_tests(self) -> None:
         consumer = self.stand_in.repository(CONSUMER)
         language_step_only = {

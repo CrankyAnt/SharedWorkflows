@@ -12,7 +12,7 @@ import unittest
 import zipfile
 from unittest import mock
 
-from tests.pipeline_fixtures import CONFIGURATION, FIXTURE_PARTS, SCHEMAS, PipelineFixture, git
+from tests.pipeline_fixtures import CONFIGURATION, FIXTURE_PARTS, SCHEMAS, Outcome, PipelineFixture, git
 
 
 class ConfigurationTests(PipelineFixture):
@@ -194,6 +194,90 @@ class PartDecisionTests(PipelineFixture):
         outcome = self.plan()
         self.assertEqual({"fixture-test": {"level": "high"}, "fixture-build": {}, "fixture-floor": {}},
                          {name: part["config"] for name, part in outcome.plan["parts"].items()})
+
+
+class PowerShellPlanTests(PipelineFixture):
+    CONFIG = """\
+        version: 1
+        parts:
+          powershell-test:
+            scripts:
+              - script: checks/second.ps1
+                paths: [shared/, data/**/input?.json]
+              - script: checks/first.ps1
+                paths: [shared/]
+              - script: checks/standalone.ps1
+                paths: []
+        """
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.schemas = SCHEMAS
+        self.base = self.commit({CONFIGURATION: self.CONFIG, "checks/first.ps1": "", "checks/second.ps1": "",
+                                 "checks/standalone.ps1": "", "shared/helper.ps1": "", "data/input1.json": "{}"})
+
+    def plan_for(self, head: str, *options: str) -> Outcome:
+        outcome = self.plan("--base", self.base, "--head", head, *options)
+        self.assertEqual(0, outcome.status, outcome.stdout)
+        return outcome
+
+    def test_each_script_runs_on_its_own_path_or_declared_inputs_in_configuration_order(self) -> None:
+        for change, selected in (
+            ({"checks/standalone.ps1": "# changed"}, ["checks/standalone.ps1"]),
+            ({"data/more/input2.json": "{}"}, ["checks/second.ps1"]),
+            ({"data/input1.json": None}, ["checks/second.ps1"]),
+            ({"data/input1.json": None, "other/moved.json": "{}"}, ["checks/second.ps1"]),
+            ({"shared/helper.ps1": "# changed"}, ["checks/second.ps1", "checks/first.ps1"]),
+            ({"README.md": "changed"}, []),
+        ):
+            with self.subTest(change=change):
+                git(self.repository, "reset", "--quiet", "--hard", self.base)
+                outcome = self.plan_for(self.commit(change))
+                part = outcome.plan["parts"]["powershell-test"]
+                self.assertEqual(selected, part["selected-scripts"])
+                self.assertIs(bool(selected), part["run"])
+                self.assertEqual(["checks/second.ps1", "checks/first.ps1", "checks/standalone.ps1"], list(part["scripts"]))
+                for script, decision in part["scripts"].items():
+                    self.assertIn(f"| `{script}` | {'yes' if script in selected else 'no'} | {decision['reason']} |", outcome.summary)
+                    if script not in selected:
+                        self.assertEqual("no changed path matches its inputs", decision["reason"])
+
+    def test_only_changed_entries_and_entries_with_unknown_inputs_run_on_an_unrelated_change(self) -> None:
+        config = self.CONFIG.replace("paths: [shared/, data/**/input?.json]", "paths: [shared/, other/]")
+        config = config.replace("                paths: [shared/]\n", "")
+        outcome = self.plan_for(self.commit({CONFIGURATION: config, "README.md": "changed"}))
+        part = outcome.plan["parts"]["powershell-test"]
+        self.assertEqual(["checks/second.ps1", "checks/first.ps1"], part["selected-scripts"])
+        self.assertEqual("its configuration changed", part["scripts"]["checks/second.ps1"]["reason"])
+        self.assertEqual("inputs unknown", part["scripts"]["checks/first.ps1"]["reason"])
+        self.assertIn("`checks/first.ps1`: inputs unknown", outcome.summary)
+        self.assertEqual(1, outcome.plan["fallbacks"]["inputs-unknown"])
+
+    def test_unknown_changed_paths_select_all_entries(self) -> None:
+        outcome = self.plan()
+        self.assertEqual(0, outcome.status, outcome.stdout)
+        part = outcome.plan["parts"]["powershell-test"]
+        self.assertEqual(list(part["scripts"]), part["selected-scripts"])
+        self.assertEqual({"the changed files are unknown"}, {row["reason"] for row in part["scripts"].values()})
+
+    def test_duplicate_script_paths_are_rejected_even_with_different_inputs(self) -> None:
+        self.commit({CONFIGURATION: self.CONFIG.replace("checks/standalone.ps1", "checks/first.ps1")})
+        outcome = self.plan()
+        self.assertEqual(1, outcome.status)
+        self.assertIn("parts.powershell-test.scripts[2].script: names checks/first.ps1 more than once", outcome.summary)
+
+    def test_the_array_is_nonempty_and_script_paths_are_canonical_relative_ps1_paths(self) -> None:
+        for yaml, field in (
+            ("scripts: []", "scripts"),
+            *[(f"scripts: [{{script: {json.dumps(script)}}}]", "scripts[0].script")
+              for script in ("/checks/test.ps1", "C:/test.ps1", "checks/../test.ps1", "./test.ps1",
+                             "checks//test.ps1", "checks/test.sh")],
+        ):
+            with self.subTest(yaml=yaml):
+                self.commit({CONFIGURATION: f"version: 1\nparts:\n  powershell-test:\n    {yaml}\n"})
+                outcome = self.plan()
+                self.assertEqual(1, outcome.status)
+                self.assertIn(f"parts.powershell-test.{field}:", outcome.summary)
 
 
 class SharedWorkflowPlanTests(PipelineFixture):
@@ -1079,7 +1163,7 @@ class TimeLimitTests(PipelineFixture):
         self.assertEqual(0, outcome.status, outcome.summary)
         timeouts = outcome.plan["timeouts"]
         expected_jobs = {
-            "plan", "custom", "dotnet-test", "node-test", "python-test", "python-verify",
+            "plan", "custom", "dotnet-test", "node-test", "powershell-test", "python-test", "python-verify",
             "repository-hygiene", "suite-selection-linux", "suite-selection-windows",
             "suite-selection-results", "verdict",
         }

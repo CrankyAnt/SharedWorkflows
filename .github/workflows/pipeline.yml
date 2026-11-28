@@ -468,6 +468,34 @@ jobs:
           command: test
           working-directory: ${{ matrix.project['working-directory'] }}
 
+  powershell-test:
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.outputs.plan != '' && fromJSON(needs.plan.outputs.plan).parts['powershell-test'].run }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: ${{ fromJSON(needs.plan.outputs.plan).timeouts['powershell-test'] }}
+    permissions:
+      contents: read
+    steps:
+      - name: Load the PowerShell runner from this workflow revision
+        id: resources
+        uses: $/actions/powershell-test
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event_name == 'repository_dispatch' && github.event.client_payload.sha || '' }}
+          persist-credentials: false
+      - name: Run the selected PowerShell scripts in a read-only checkout
+        shell: bash
+        working-directory: ${{ runner.temp }}
+        env:
+          RESOURCE_PATH: ${{ steps.resources.outputs.path }}
+          SCRIPTS: ${{ toJSON(fromJSON(needs.plan.outputs.plan).parts['powershell-test']['selected-scripts']) }}
+        run: |
+          sudo mount --bind "$GITHUB_WORKSPACE" "$GITHUB_WORKSPACE"
+          trap 'sudo umount -- "$GITHUB_WORKSPACE"' EXIT
+          sudo mount -o remount,bind,ro -- "$GITHUB_WORKSPACE"
+          PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" setpriv --no-new-privs \
+            python3 "$RESOURCE_PATH/run.py" --root "$GITHUB_WORKSPACE" --scripts "$SCRIPTS"
+
   python-test:
     needs: plan
     if: ${{ !cancelled() && needs.plan.outputs.plan != '' && fromJSON(needs.plan.outputs.plan).parts['python-test'].run }}
@@ -892,7 +920,7 @@ jobs:
           PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" python3 "$RESOURCE_PATH/plan.py" wait-for-code --head "$HEAD" --pull-request "$PULL_REQUEST" --workflow-ref "$WORKFLOW_REF" --run-id "$RUN_ID" --github-output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY"
 
   verdict:
-    needs: [plan, custom, dotnet-test, node-test, python-test, python-verify, repository-hygiene, suite-selection-jobs, suite-selection-results, wait-for-code]
+    needs: [plan, custom, dotnet-test, node-test, powershell-test, python-test, python-verify, repository-hygiene, suite-selection-jobs, suite-selection-results, wait-for-code]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-slim
     timeout-minutes: ${{ fromJSON(needs.plan.outputs.plan || '{}').timeouts['verdict'] || 5 }}

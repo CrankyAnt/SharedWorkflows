@@ -1,0 +1,33 @@
+{
+  "description": "Runs standalone PowerShell scripts in one Linux job, one process per selected script in configuration order.",
+  "configuration": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["scripts"],
+    "properties": {
+      "scripts": {
+        "description": "The ordered list of scripts. Each script path may appear once.",
+        "type": "array",
+        "minItems": 1,
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["script"],
+          "properties": {
+            "script": {
+              "description": "A .ps1 path relative to the repository root, using / separators and no empty, . or .. segments.",
+              "type": "string",
+              "pattern": "^(?![-/])(?!(?:.*/)?\\.{1,2}(?:/|$))(?:[^/\\\\:\\x00-\\x1f]+/)*[^/\\\\:\\x00-\\x1f]*\\.ps1(?![\\s\\S])"
+            },
+            "paths": {
+              "description": "Additional repository inputs using the pipeline's path patterns. An empty list means no additional inputs. If omitted, the inputs are unknown and the script runs conservatively.",
+              "type": "array",
+              "uniqueItems": true,
+              "items": {"$ref": "#/$defs/paths/items"}
+            }
+          }
+        }
+      }
+    }
+  }
+}

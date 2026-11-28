@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import unittest
 
-from tests.pipeline_fixtures import CONFIGURATION, PipelineFixture
+from tests.pipeline_fixtures import CONFIGURATION, SCHEMAS, PipelineFixture
 
 
 def plan_output(switched_off: tuple[str, ...] = (), added: tuple[str, ...] = (), compared: bool = True,
@@ -24,6 +24,23 @@ def needs(plan: str = "success", outputs: dict | None = None, **jobs: str) -> di
 
 
 class VerdictTests(PipelineFixture):
+    def test_a_failed_or_missing_powershell_job_fails_the_real_plan_s_verdict(self) -> None:
+        self.schemas = SCHEMAS
+        self.commit({CONFIGURATION: "version: 1\nparts:\n  powershell-test:\n    scripts: [{script: check.ps1, paths: []}]\n",
+                     "check.ps1": "exit 0\n"})
+        planned = self.plan()
+        self.assertEqual(0, planned.status, planned.stdout)
+        self.assertTrue(planned.plan["parts"]["powershell-test"]["run"])
+        for job, status, diagnostic in (
+            ({}, 1, "`powershell-test` never started"),
+            ({"powershell_test": "failure"}, 1, "`powershell-test` ended failure"),
+            ({"powershell_test": "success"}, 0, "| `powershell-test` | ran | success |"),
+        ):
+            with self.subTest(job=job):
+                outcome = self.verdict(needs(outputs=planned.outputs, repository_hygiene="success", **job))
+                self.assertEqual(status, outcome.status, outcome.stdout)
+                self.assertIn(diagnostic, outcome.summary)
+
     def test_a_started_verdict_passes_when_the_plan_succeeded_and_every_started_part_succeeded(self) -> None:
         path = self.directory / "needs.json"
         path.write_text(json.dumps(needs(fixture_floor="success", fixture_test="skipped")), encoding="utf-8")

@@ -4360,6 +4360,7 @@ PART_DIGEST_FOLDERS: dict[str, tuple[Path, ...]] = {
     "custom": (),
     "dotnet-test": (SHARED_FOLDER / "dotnet-test",),
     "node-test": (SHARED_FOLDER / "node-test",),
+    "powershell-test": (SHARED_FOLDER / "powershell-test",),
     "python-test": (SHARED_FOLDER / "python-tests",),
     "python-verify": (SHARED_FOLDER / "python-tests",),
 }

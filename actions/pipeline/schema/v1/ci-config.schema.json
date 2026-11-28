@@ -245,6 +245,43 @@
             }
           }
         },
+        "powershell-test": {
+          "description": "Runs standalone PowerShell scripts in one Linux job, one process per selected script in configuration order.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "scripts"
+          ],
+          "properties": {
+            "scripts": {
+              "description": "The ordered list of scripts. Each script path may appear once.",
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "script"
+                ],
+                "properties": {
+                  "script": {
+                    "description": "A .ps1 path relative to the repository root, using / separators and no empty, . or .. segments.",
+                    "type": "string",
+                    "pattern": "^(?![-/])(?!(?:.*/)?\\.{1,2}(?:/|$))(?:[^/\\\\:\\x00-\\x1f]+/)*[^/\\\\:\\x00-\\x1f]*\\.ps1(?![\\s\\S])"
+                  },
+                  "paths": {
+                    "description": "Additional repository inputs using the pipeline's path patterns. An empty list means no additional inputs. If omitted, the inputs are unknown and the script runs conservatively.",
+                    "type": "array",
+                    "uniqueItems": true,
+                    "items": {
+                      "$ref": "#/$defs/paths/items"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
         "python-test": {
           "description": "The Python tests of one or more projects, each project in a job of its own: pytest where the project configures it, otherwise unittest discover, on the Python version the project names; a job fails when the runner finds no tests. Invented example: {\"projects\": [{\"python-version\": \"3.13\", \"working-directory\": \"backend\", \"install\": \"requirements-dev.txt\"}], \"paths\": [\"backend/\"]}.",
           "type": "object",
