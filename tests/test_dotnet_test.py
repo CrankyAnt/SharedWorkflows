@@ -28,6 +28,7 @@ import os, sys
 
 arguments = sys.argv[1:]
 shown = ["<results>" if index and arguments[index - 1] == "--results-directory" else item for index, item in enumerate(arguments)]
+shown = [repr(item) if " " in item else item for item in shown]
 with open(os.environ["STAND_IN_LOG"], "a", encoding="utf-8") as log:
     log.write(os.getcwd() + "|" + " ".join(shown) + "|" + os.environ.get("DOTNET_NOLOGO", "") + os.environ.get("DOTNET_CLI_TELEMETRY_OPTOUT", "") + "\\n")
 print("stand-in output of dotnet " + arguments[0])
@@ -100,6 +101,14 @@ class DotnetTestTests(DotnetTestFixture):
         self.assertIn(f"+ dotnet test {PROJECT} --no-build --logger trx --results-directory ", completed.stdout)
         self.assertIn("stand-in output of dotnet test", completed.stdout, "the output of the commands reaches the job's log")
         self.assertIn("1 test ran", completed.stdout)
+
+    def test_it_builds_and_runs_tests_with_the_configured_build_configuration(self) -> None:
+        completed = self.run_script("--project", PROJECT, "--configuration", "Fault Tests")
+        self.assertEqual(0, completed.returncode, completed.stdout + completed.stderr)
+        self.assertEqual([
+            f"{self.repository}|build {PROJECT} --configuration 'Fault Tests'|11",
+            f"{self.repository}|test {PROJECT} --no-build --logger trx --results-directory <results> --configuration 'Fault Tests'|11",
+        ], self.commands())
 
     def test_the_test_reports_go_to_the_runner_s_temporary_directory_and_are_removed_afterwards(self) -> None:
         completed = self.run_script("--project", PROJECT)
@@ -193,6 +202,14 @@ class NoTestRanTests(DotnetTestFixture):
 
 class ConsoleRunnerTests(DotnetTestFixture):
     """A console test program: the script builds it and runs it with ``dotnet run``, and its exit code is the result."""
+
+    def test_it_builds_and_runs_the_console_program_with_the_configured_build_configuration(self) -> None:
+        completed = self.run_script("--project", PROJECT, "--console-runner", "--configuration", "Release")
+        self.assertEqual(0, completed.returncode, completed.stdout + completed.stderr)
+        self.assertEqual([
+            f"{self.repository}|build {PROJECT} --configuration Release|11",
+            f"{self.repository}|run --project {PROJECT} --no-build --configuration Release|11",
+        ], self.commands())
 
     def test_it_builds_the_project_and_then_runs_the_program_from_the_repository_root_and_runs_no_dotnet_test(self) -> None:
         completed = self.run_script("--project", PROJECT, "--console-runner")

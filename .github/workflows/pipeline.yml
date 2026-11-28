@@ -395,7 +395,7 @@ jobs:
   dotnet-test:
     needs: plan
     if: ${{ !cancelled() && needs.plan.outputs.plan != '' && fromJSON(needs.plan.outputs.plan).parts['dotnet-test'].run }}
-    name: dotnet-test (${{ matrix.project['project'] }}${{ matrix.project['runner-label'] && format(', {0}', matrix.project['runner-label']) || '' }})
+    name: dotnet-test (${{ matrix.project['project'] }}${{ matrix.project['runner-label'] && format(', {0}', matrix.project['runner-label']) || '' }}${{ matrix.project['configuration'] && format(', configuration={0}', matrix.project['configuration']) || '' }})
     strategy:
       fail-fast: false
       matrix:
@@ -425,6 +425,7 @@ jobs:
           NUGET_PACKAGES: ${{ runner.temp }}/nuget-packages
         with:
           project: ${{ matrix.project['project'] }}
+          configuration: ${{ matrix.project['configuration'] }}
           console-runner: ${{ matrix.project['console-runner'] == true }}
 
   node-test:

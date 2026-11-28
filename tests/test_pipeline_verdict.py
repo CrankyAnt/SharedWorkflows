@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import unittest
 
-from tests.pipeline_fixtures import CONFIGURATION, PipelineFixture
+from tests.pipeline_fixtures import CONFIGURATION, SCHEMAS, PipelineFixture
 
 
 def plan_output(switched_off: tuple[str, ...] = (), added: tuple[str, ...] = (), compared: bool = True,
@@ -35,6 +35,24 @@ class VerdictTests(PipelineFixture):
 
     def test_a_part_that_did_not_run_leaves_the_verdict_green(self) -> None:
         self.assertEqual(0, self.verdict(needs(fixture_floor="success", fixture_test="skipped", fixture_build="skipped")).status)
+
+    def test_the_verdict_counts_the_dotnet_matrix_result_when_the_same_project_runs_in_two_configurations(self) -> None:
+        self.schemas = SCHEMAS
+        self.commit({CONFIGURATION: """\
+            version: 1
+            parts:
+              dotnet-test:
+                projects:
+                  - {sdk-version: "10.0.x", project: Shop.Tests.csproj, configuration: Release}
+                  - {sdk-version: "10.0.x", project: Shop.Tests.csproj, configuration: FaultTests}
+            """})
+        planned = self.plan()
+        self.assertEqual(0, planned.status, planned.summary)
+        passed = self.verdict(needs(outputs=planned.outputs, repository_hygiene="success", dotnet_test="success"))
+        self.assertEqual(0, passed.status, passed.summary)
+        failed = self.verdict(needs(outputs=planned.outputs, repository_hygiene="success", dotnet_test="failure"))
+        self.assertEqual(1, failed.status)
+        self.assertIn("`dotnet-test` ended failure", failed.summary)
 
     def test_a_failed_or_skipped_plan_fails_the_verdict(self) -> None:
         for result in ("failure", "skipped", "cancelled"):
