@@ -62,21 +62,21 @@
         "python"
       ],
       "entry_durations": {
-        "tests/test_ci_policy_action_pins.py": 0.62,
+        "tests/test_ci_policy_action_pins.py": 0.7,
         "tests/test_ci_policy_additions.py": 0.54,
         "tests/test_ci_policy_auto_merge_caller.py": 0.43,
         "tests/test_ci_policy_automation.py": 0.83,
         "tests/test_ci_policy_catalogue.py": 0.77,
         "tests/test_ci_policy_entry_files.py": 0.79,
         "tests/test_ci_policy_etw_consumer.py": 0.67,
-        "tests/test_ci_policy_fixed_callers.py": 0.46,
+        "tests/test_ci_policy_fixed_callers.py": 0.49,
         "tests/test_ci_policy_full_recording.py": 0.79,
         "tests/test_ci_policy_hygiene_caller.py": 0.86,
         "tests/test_ci_policy_hygiene_promotion.py": 0.62,
         "tests/test_ci_policy_hygiene_promotion_surface.py": 0.54,
         "tests/test_ci_policy_hygiene_updater.py": 0.55,
         "tests/test_ci_policy_hygiene_validate.py": 0.84,
-        "tests/test_ci_policy_measurement.py": 1.03,
+        "tests/test_ci_policy_measurement.py": 1.12,
         "tests/test_ci_policy_off_path_runners.py": 0.45,
         "tests/test_ci_policy_pipeline.py": 2.21,
         "tests/test_ci_policy_pipeline_parts.py": 0.66,
@@ -89,9 +89,9 @@
         "tests/test_ci_policy_reuse.py": 0.6,
         "tests/test_ci_policy_shared_surface.py": 1.6,
         "tests/test_ci_policy_suite_jobs.py": 0.98,
-        "tests/test_ci_policy_sync.py": 0.8,
-        "tests/test_ci_policy_temporary_files.py": 2.03,
-        "tests/test_ci_policy_tool_pins.py": 0.68,
+        "tests/test_ci_policy_sync.py": 1.02,
+        "tests/test_ci_policy_temporary_files.py": 2.24,
+        "tests/test_ci_policy_tool_pins.py": 0.73,
         "tests/test_ci_policy_zizmor.py": 0.54
       },
       "entry_selection": true,
@@ -5776,7 +5776,7 @@
         "tests/test_consumer_kit_automation_additions.py": 50.36,
         "tests/test_consumer_kit_automation_full_recording.py": 6.95,
         "tests/test_consumer_kit_fixed_callers.py": 0.49,
-        "tests/test_consumer_kit_install_by_need.py": 0.61,
+        "tests/test_consumer_kit_install_by_need.py": 0.85,
         "tests/test_consumer_kit_own_dependabot.py": 0.64,
         "tests/test_consumer_kit_publication.py": 0.61,
         "tests/test_consumer_kit_templates.py": 0.53,
@@ -7437,7 +7437,7 @@
         "tests/test_suite_selection_recording_classification.py": 12.49,
         "tests/test_suite_selection_recording_etw.py": 27.12,
         "tests/test_suite_selection_recording_full.py": 48.84,
-        "tests/test_suite_selection_recording_full_close.py": 8.72,
+        "tests/test_suite_selection_recording_full_close.py": 11.06,
         "tests/test_suite_selection_recording_lookups.py": 1.87,
         "tests/test_suite_selection_recording_pathspecs.py": 17.58,
         "tests/test_suite_selection_recording_setups.py": 32.95,
@@ -17116,7 +17116,7 @@
         "mypy"
       ],
       "entry_durations": {
-        "tests/test_python_language_step.py": 12.97
+        "tests/test_python_language_step.py": 17.13
       },
       "paths": [
         ".github/workflows/pipeline.yml",
@@ -17696,19 +17696,19 @@
         "python"
       ],
       "entry_durations": {
-        "tests/test_pipeline_automation_invocations.py": 2.32,
+        "tests/test_pipeline_automation_invocations.py": 2.19,
         "tests/test_pipeline_callers.py": 25.83,
         "tests/test_pipeline_custom.py": 5.73,
         "tests/test_pipeline_dependabot.py": 8.13,
         "tests/test_pipeline_issue_title.py": 11.87,
         "tests/test_pipeline_parts.py": 9.37,
-        "tests/test_pipeline_plan.py": 22.75,
+        "tests/test_pipeline_plan.py": 29.72,
         "tests/test_pipeline_powershell_test_job.py": 17.12,
         "tests/test_pipeline_register.py": 27.99,
         "tests/test_pipeline_release.py": 61.15,
-        "tests/test_pipeline_schema.py": 3.45,
+        "tests/test_pipeline_schema.py": 4.05,
         "tests/test_pipeline_steps_shell.py": 13.29,
-        "tests/test_pipeline_verdict.py": 2.89,
+        "tests/test_pipeline_verdict.py": 3.46,
         "tests/test_pipeline_workflow.py": 14.79
       },
       "entry_selection": true,
