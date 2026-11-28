@@ -53,7 +53,10 @@ class Fixture:
         self.origin = root / "origin.git"
         self.repo = root / "clone"
         subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(self.origin)], check=True, capture_output=True)
-        subprocess.run(["git", "clone", "-q", str(self.origin), str(self.repo)], check=True, capture_output=True)
+        # from_template copies both repositories as files, so neither may start background maintenance.
+        git(self.origin, "config", "--local", "receive.autogc", "false")
+        subprocess.run(["git", "clone", "-q", "-c", "maintenance.auto=false", str(self.origin), str(self.repo)],
+                       check=True, capture_output=True)
         git(self.repo, "switch", "-q", "-c", "main")
         self.write({"README.md": "fixture\n", "ci/pins.json": '{"version": "1"}\n', ".github/workflows/hygiene.yml": "name: hygiene\n", "ci/checks/check.cjs": "// 1\n", "src/app.py": "print(1)\n"})
         self.v1 = self.commit("feat: baseline")
