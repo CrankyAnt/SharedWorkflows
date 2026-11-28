@@ -62,16 +62,16 @@
         "python"
       ],
       "entry_durations": {
-        "tests/test_ci_policy_action_pins.py": 0.48,
+        "tests/test_ci_policy_action_pins.py": 0.62,
         "tests/test_ci_policy_additions.py": 0.54,
-        "tests/test_ci_policy_auto_merge_caller.py": 0.61,
+        "tests/test_ci_policy_auto_merge_caller.py": 0.43,
         "tests/test_ci_policy_automation.py": 0.83,
         "tests/test_ci_policy_catalogue.py": 0.77,
-        "tests/test_ci_policy_entry_files.py": 0.58,
+        "tests/test_ci_policy_entry_files.py": 0.79,
         "tests/test_ci_policy_etw_consumer.py": 0.67,
-        "tests/test_ci_policy_fixed_callers.py": 0.77,
+        "tests/test_ci_policy_fixed_callers.py": 0.46,
         "tests/test_ci_policy_full_recording.py": 0.79,
-        "tests/test_ci_policy_hygiene_caller.py": 0.69,
+        "tests/test_ci_policy_hygiene_caller.py": 0.86,
         "tests/test_ci_policy_hygiene_promotion.py": 0.62,
         "tests/test_ci_policy_hygiene_promotion_surface.py": 0.54,
         "tests/test_ci_policy_hygiene_updater.py": 0.55,
@@ -88,10 +88,10 @@
         "tests/test_ci_policy_release.py": 0.49,
         "tests/test_ci_policy_reuse.py": 0.6,
         "tests/test_ci_policy_shared_surface.py": 1.6,
-        "tests/test_ci_policy_suite_jobs.py": 1.34,
+        "tests/test_ci_policy_suite_jobs.py": 0.98,
         "tests/test_ci_policy_sync.py": 0.8,
-        "tests/test_ci_policy_temporary_files.py": 1.61,
-        "tests/test_ci_policy_tool_pins.py": 0.54,
+        "tests/test_ci_policy_temporary_files.py": 2.03,
+        "tests/test_ci_policy_tool_pins.py": 0.68,
         "tests/test_ci_policy_zizmor.py": 0.54
       },
       "entry_selection": true,
@@ -150,12 +150,15 @@
         "actions/pipeline/schema/v1/parts/github-release.json",
         "actions/pipeline/schema/v1/parts/issue-title.json",
         "actions/pipeline/schema/v1/parts/node-test.json",
+        "actions/pipeline/schema/v1/parts/powershell-test.json",
         "actions/pipeline/schema/v1/parts/python-test.json",
         "actions/pipeline/schema/v1/parts/python-verify.json",
         "actions/pipeline/schema/v1/parts/repository-hygiene.json",
         "actions/pipeline/schema/v1/parts/suite-selection.json",
         "actions/pipeline/schema/v1/setups.json",
         "actions/pipeline/timeouts.json",
+        "actions/powershell-test/action.yml",
+        "actions/powershell-test/run.py",
         "actions/publication-checks/action.yml",
         "actions/publication-checks/package-lock.json",
         "actions/publication-checks/package.json",
@@ -316,6 +319,7 @@
         "tests/test_pipeline_issue_title.py",
         "tests/test_pipeline_parts.py",
         "tests/test_pipeline_plan.py",
+        "tests/test_pipeline_powershell_test_job.py",
         "tests/test_pipeline_register.py",
         "tests/test_pipeline_release.py",
         "tests/test_pipeline_schema.py",
@@ -425,6 +429,7 @@
           "actions/pipeline/schema/v1/parts/github-release.json",
           "actions/pipeline/schema/v1/parts/issue-title.json",
           "actions/pipeline/schema/v1/parts/node-test.json",
+          "actions/pipeline/schema/v1/parts/powershell-test.json",
           "actions/pipeline/schema/v1/parts/python-test.json",
           "actions/pipeline/schema/v1/parts/python-verify.json",
           "actions/pipeline/schema/v1/parts/repository-hygiene.json",
@@ -444,6 +449,7 @@
           "actions/pipeline/schema/v1/parts/github-release.json",
           "actions/pipeline/schema/v1/parts/issue-title.json",
           "actions/pipeline/schema/v1/parts/node-test.json",
+          "actions/pipeline/schema/v1/parts/powershell-test.json",
           "actions/pipeline/schema/v1/parts/python-test.json",
           "actions/pipeline/schema/v1/parts/python-verify.json",
           "actions/pipeline/schema/v1/parts/repository-hygiene.json",
@@ -587,6 +593,7 @@
           "actions/pipeline/schema/v1/parts/github-release.json",
           "actions/pipeline/schema/v1/parts/issue-title.json",
           "actions/pipeline/schema/v1/parts/node-test.json",
+          "actions/pipeline/schema/v1/parts/powershell-test.json",
           "actions/pipeline/schema/v1/parts/python-test.json",
           "actions/pipeline/schema/v1/parts/python-verify.json",
           "actions/pipeline/schema/v1/parts/repository-hygiene.json",
@@ -661,6 +668,8 @@
           "actions/pipeline/consumer_checks.py",
           "actions/pipeline/plan.py",
           "actions/pipeline/release.py",
+          "actions/powershell-test/action.yml",
+          "actions/powershell-test/run.py",
           "actions/publication-checks/action.yml",
           "actions/publication-checks/update_spec.py",
           "actions/python-language-step/action.yml",
@@ -938,6 +947,7 @@
           "tests/test_pipeline_issue_title.py",
           "tests/test_pipeline_parts.py",
           "tests/test_pipeline_plan.py",
+          "tests/test_pipeline_powershell_test_job.py",
           "tests/test_pipeline_register.py",
           "tests/test_pipeline_release.py",
           "tests/test_pipeline_schema.py",
@@ -1069,11 +1079,14 @@
         "actions/pipeline/schema/v1/parts/github-release.json/**",
         "actions/pipeline/schema/v1/parts/issue-title.json/**",
         "actions/pipeline/schema/v1/parts/node-test.json/**",
+        "actions/pipeline/schema/v1/parts/powershell-test.json/**",
         "actions/pipeline/schema/v1/parts/python-test.json/**",
         "actions/pipeline/schema/v1/parts/python-verify.json/**",
         "actions/pipeline/schema/v1/parts/repository-hygiene.json/**",
         "actions/pipeline/schema/v1/parts/suite-selection.json/**",
         "actions/pipeline/schema/v1/setups.json/**",
+        "actions/powershell-test",
+        "actions/powershell-test/**",
         "actions/publication-checks",
         "actions/publication-checks/**",
         "actions/python-language-step",
@@ -1178,11 +1191,13 @@
           "actions/pipeline/schema/v1/parts/github-release.json/**",
           "actions/pipeline/schema/v1/parts/issue-title.json/**",
           "actions/pipeline/schema/v1/parts/node-test.json/**",
+          "actions/pipeline/schema/v1/parts/powershell-test.json/**",
           "actions/pipeline/schema/v1/parts/python-test.json/**",
           "actions/pipeline/schema/v1/parts/python-verify.json/**",
           "actions/pipeline/schema/v1/parts/repository-hygiene.json/**",
           "actions/pipeline/schema/v1/parts/suite-selection.json/**",
           "actions/pipeline/schema/v1/setups.json/**",
+          "actions/powershell-test/**",
           "actions/publication-checks/**",
           "actions/python-language-step/**",
           "actions/python-language-step/consumer-kit/**",
@@ -1237,6 +1252,7 @@
           "actions/pipeline/schema",
           "actions/pipeline/schema/v1",
           "actions/pipeline/schema/v1/parts",
+          "actions/powershell-test",
           "actions/publication-checks",
           "actions/python-language-step",
           "actions/python-language-step/consumer-kit",
@@ -1279,6 +1295,7 @@
           "actions/node-test/**",
           "actions/pipeline/**",
           "actions/pipeline/consumer-kit/**",
+          "actions/powershell-test/**",
           "actions/publication-checks/**",
           "actions/python-language-step/**",
           "actions/python-language-step/consumer-kit/**",
@@ -1618,6 +1635,14 @@
         },
         {
           "path": "actions/pipeline/schema/v1/setups.json",
+          "kind": "any"
+        },
+        {
+          "path": "actions/powershell-test",
+          "kind": "any"
+        },
+        {
+          "path": "actions/powershell-test/consumer-kit",
           "kind": "any"
         },
         {
@@ -2793,6 +2818,10 @@
           },
           {
             "path": "actions/pipeline/schema/v1/setups.json",
+            "kind": "any"
+          },
+          {
+            "path": "actions/powershell-test",
             "kind": "any"
           },
           {
@@ -4406,6 +4435,10 @@
             "kind": "any"
           },
           {
+            "path": "actions/powershell-test",
+            "kind": "any"
+          },
+          {
             "path": "actions/publication-checks",
             "kind": "any"
           },
@@ -5049,6 +5082,10 @@
           },
           {
             "path": "actions/node-test/consumer-kit",
+            "kind": "any"
+          },
+          {
+            "path": "actions/powershell-test/consumer-kit",
             "kind": "any"
           },
           {
@@ -5738,7 +5775,7 @@
       "entry_durations": {
         "tests/test_consumer_kit_automation_additions.py": 50.36,
         "tests/test_consumer_kit_automation_full_recording.py": 6.95,
-        "tests/test_consumer_kit_fixed_callers.py": 0.71,
+        "tests/test_consumer_kit_fixed_callers.py": 0.49,
         "tests/test_consumer_kit_install_by_need.py": 0.61,
         "tests/test_consumer_kit_own_dependabot.py": 0.64,
         "tests/test_consumer_kit_publication.py": 0.61,
@@ -6025,6 +6062,14 @@
         },
         {
           "path": "actions/pipeline/schema/v1/ci-config.schema.json",
+          "kind": "any"
+        },
+        {
+          "path": "actions/powershell-test/consumer-kit",
+          "kind": "any"
+        },
+        {
+          "path": "actions/powershell-test/consumer-kit/publication-checks.yml",
           "kind": "any"
         },
         {
@@ -6937,6 +6982,14 @@
             "kind": "any"
           },
           {
+            "path": "actions/powershell-test/consumer-kit",
+            "kind": "any"
+          },
+          {
+            "path": "actions/powershell-test/consumer-kit/publication-checks.yml",
+            "kind": "any"
+          },
+          {
             "path": "actions/publication-checks/consumer-kit",
             "kind": "any"
           },
@@ -7377,25 +7430,25 @@
         "tests/test_suite_selection.py": 4.63,
         "tests/test_suite_selection_caller_entries.py": 17.73,
         "tests/test_suite_selection_ci_step_precision.py": 5.48,
-        "tests/test_suite_selection_code_boundary.py": 0.48,
+        "tests/test_suite_selection_code_boundary.py": 0.63,
         "tests/test_suite_selection_part_boundary.py": 0.49,
-        "tests/test_suite_selection_recording_apply.py": 88.7,
+        "tests/test_suite_selection_recording_apply.py": 62.6,
         "tests/test_suite_selection_recording_check.py": 57.77,
-        "tests/test_suite_selection_recording_classification.py": 7.73,
-        "tests/test_suite_selection_recording_etw.py": 14.69,
+        "tests/test_suite_selection_recording_classification.py": 12.49,
+        "tests/test_suite_selection_recording_etw.py": 27.12,
         "tests/test_suite_selection_recording_full.py": 48.84,
         "tests/test_suite_selection_recording_full_close.py": 8.72,
         "tests/test_suite_selection_recording_lookups.py": 1.87,
-        "tests/test_suite_selection_recording_pathspecs.py": 33.73,
-        "tests/test_suite_selection_recording_setups.py": 23.43,
+        "tests/test_suite_selection_recording_pathspecs.py": 17.58,
+        "tests/test_suite_selection_recording_setups.py": 32.95,
         "tests/test_suite_selection_reuse.py": 55.44,
-        "tests/test_suite_selection_reuse_decisions.py": 32.11,
-        "tests/test_suite_selection_reuse_lookup.py": 24.99,
+        "tests/test_suite_selection_reuse_decisions.py": 53.41,
+        "tests/test_suite_selection_reuse_lookup.py": 34.23,
         "tests/test_suite_selection_rules.py": 28.88,
-        "tests/test_suite_selection_setups.py": 10.68,
-        "tests/test_suite_selection_shards.py": 10.6,
+        "tests/test_suite_selection_setups.py": 4.81,
+        "tests/test_suite_selection_shards.py": 14.06,
         "tests/test_suite_selection_unrecorded.py": 112.87,
-        "tests/test_suite_selection_workflow.py": 4.16,
+        "tests/test_suite_selection_workflow.py": 3.09,
         "tests/test_suite_selection_workflow_reader.py": 0.64
       },
       "entry_selection": true,
@@ -7432,12 +7485,15 @@
         "actions/pipeline/schema/v1/parts/github-release.json",
         "actions/pipeline/schema/v1/parts/issue-title.json",
         "actions/pipeline/schema/v1/parts/node-test.json",
+        "actions/pipeline/schema/v1/parts/powershell-test.json",
         "actions/pipeline/schema/v1/parts/python-test.json",
         "actions/pipeline/schema/v1/parts/python-verify.json",
         "actions/pipeline/schema/v1/parts/repository-hygiene.json",
         "actions/pipeline/schema/v1/parts/suite-selection.json",
         "actions/pipeline/schema/v1/setups.json",
         "actions/pipeline/timeouts.json",
+        "actions/powershell-test/action.yml",
+        "actions/powershell-test/run.py",
         "actions/publication-checks/action.yml",
         "actions/python-language-step/action.yml",
         "actions/python-language-step/consumer-kit/README.md",
@@ -8331,6 +8387,7 @@
           "actions/pipeline/schema/v1/parts/github-release.json",
           "actions/pipeline/schema/v1/parts/issue-title.json",
           "actions/pipeline/schema/v1/parts/node-test.json",
+          "actions/pipeline/schema/v1/parts/powershell-test.json",
           "actions/pipeline/schema/v1/parts/python-test.json",
           "actions/pipeline/schema/v1/parts/python-verify.json",
           "actions/pipeline/schema/v1/parts/repository-hygiene.json",
@@ -8420,12 +8477,15 @@
           "actions/pipeline/schema/v1/parts/github-release.json",
           "actions/pipeline/schema/v1/parts/issue-title.json",
           "actions/pipeline/schema/v1/parts/node-test.json",
+          "actions/pipeline/schema/v1/parts/powershell-test.json",
           "actions/pipeline/schema/v1/parts/python-test.json",
           "actions/pipeline/schema/v1/parts/python-verify.json",
           "actions/pipeline/schema/v1/parts/repository-hygiene.json",
           "actions/pipeline/schema/v1/parts/suite-selection.json",
           "actions/pipeline/schema/v1/setups.json",
           "actions/pipeline/timeouts.json",
+          "actions/powershell-test/action.yml",
+          "actions/powershell-test/run.py",
           "actions/python-language-step/action.yml",
           "actions/python-language-step/consumer-kit/README.md",
           "actions/python-language-step/consumer-kit/python-language-step.yml",
@@ -8556,6 +8616,8 @@
           "actions/node-test/node_test.py",
           "actions/pipeline/schema/v1/setups.json",
           "actions/pipeline/timeouts.json",
+          "actions/powershell-test/action.yml",
+          "actions/powershell-test/run.py",
           "actions/python-language-step/action.yml",
           "actions/python-language-step/python_language_step.py",
           "actions/python-tests/action.yml",
@@ -8663,6 +8725,7 @@
         "actions/pipeline/schema",
         "actions/pipeline/schema/v1",
         "actions/pipeline/schema/v1/parts",
+        "actions/powershell-test",
         "actions/publication-checks/action.yml/**",
         "actions/python-language-step",
         "actions/python-language-step/action.yml/**",
@@ -9037,6 +9100,7 @@
           "actions/pipeline/schema",
           "actions/pipeline/schema/v1",
           "actions/pipeline/schema/v1/parts",
+          "actions/powershell-test",
           "actions/python-language-step",
           "actions/python-language-step/consumer-kit",
           "actions/python-tests",
@@ -9050,6 +9114,7 @@
         "tests/test_suite_selection_unrecorded.py": [
           "actions/dotnet-test",
           "actions/node-test",
+          "actions/powershell-test",
           "actions/python-language-step",
           "actions/python-language-step/consumer-kit",
           "actions/python-tests",
@@ -14250,12 +14315,12 @@
         "tests/test_hygiene_gitleaks.py": 19.56,
         "tests/test_hygiene_installer.py": 19.39,
         "tests/test_hygiene_link_check.py": 7.52,
-        "tests/test_hygiene_pin_updater.py": 1.39,
+        "tests/test_hygiene_pin_updater.py": 2.19,
         "tests/test_hygiene_pins_schema.py": 0.63,
         "tests/test_hygiene_push_and_reuse.py": 19.0,
-        "tests/test_hygiene_repository_hygiene.py": 0.49,
+        "tests/test_hygiene_repository_hygiene.py": 0.63,
         "tests/test_hygiene_reuse.py": 5.44,
-        "tests/test_hygiene_v1_promotion.py": 28.39,
+        "tests/test_hygiene_v1_promotion.py": 14.8,
         "tests/test_hygiene_v1_promotion_manual.py": 32.05,
         "tests/test_hygiene_zizmor.py": 2.15,
         "tests/test_hygiene_zizmor_configuration.py": 2.55,
@@ -14505,6 +14570,10 @@
         ]
       },
       "existence_reads": [
+        {
+          "path": "<unknown>",
+          "kind": "any"
+        },
         {
           "path": "actions",
           "kind": "directory"
@@ -16277,6 +16346,10 @@
         ],
         "tests/test_hygiene_v1_promotion_manual.py": [
           {
+            "path": "<unknown>",
+            "kind": "any"
+          },
+          {
             "path": "actions",
             "kind": "directory"
           },
@@ -17054,6 +17127,8 @@
         "actions/node-test/node_test.py",
         "actions/pipeline/schema/v1/setups.json",
         "actions/pipeline/timeouts.json",
+        "actions/powershell-test/action.yml",
+        "actions/powershell-test/run.py",
         "actions/python-language-step/action.yml",
         "actions/python-language-step/python_language_step.py",
         "actions/python-tests/action.yml",
@@ -17098,6 +17173,7 @@
         ".",
         "actions/dotnet-test",
         "actions/node-test",
+        "actions/powershell-test",
         "actions/python-language-step",
         "actions/python-language-step/consumer-kit",
         "actions/python-tests",
@@ -17625,14 +17701,15 @@
         "tests/test_pipeline_custom.py": 5.73,
         "tests/test_pipeline_dependabot.py": 8.13,
         "tests/test_pipeline_issue_title.py": 11.87,
-        "tests/test_pipeline_parts.py": 18.41,
-        "tests/test_pipeline_plan.py": 44.17,
+        "tests/test_pipeline_parts.py": 9.37,
+        "tests/test_pipeline_plan.py": 22.75,
+        "tests/test_pipeline_powershell_test_job.py": 17.12,
         "tests/test_pipeline_register.py": 27.99,
         "tests/test_pipeline_release.py": 61.15,
-        "tests/test_pipeline_schema.py": 5.76,
+        "tests/test_pipeline_schema.py": 3.45,
         "tests/test_pipeline_steps_shell.py": 13.29,
-        "tests/test_pipeline_verdict.py": 1.59,
-        "tests/test_pipeline_workflow.py": 10.7
+        "tests/test_pipeline_verdict.py": 2.89,
+        "tests/test_pipeline_workflow.py": 14.79
       },
       "entry_selection": true,
       "paths": [
@@ -17666,12 +17743,14 @@
         "actions/pipeline/schema/v1/parts/github-release.json",
         "actions/pipeline/schema/v1/parts/issue-title.json",
         "actions/pipeline/schema/v1/parts/node-test.json",
+        "actions/pipeline/schema/v1/parts/powershell-test.json",
         "actions/pipeline/schema/v1/parts/python-test.json",
         "actions/pipeline/schema/v1/parts/python-verify.json",
         "actions/pipeline/schema/v1/parts/repository-hygiene.json",
         "actions/pipeline/schema/v1/parts/suite-selection.json",
         "actions/pipeline/schema/v1/setups.json",
         "actions/pipeline/timeouts.json",
+        "actions/powershell-test/run.py",
         "actions/python-tests/action.yml",
         "actions/python-tests/python_tests.py",
         "actions/repository-hygiene/action.yml",
@@ -17701,6 +17780,10 @@
         "tests/fixtures/node_test/.nvmrc",
         "tests/fixtures/node_test/package-lock.json",
         "tests/fixtures/node_test/package.json",
+        "tests/fixtures/powershell_test/exit 7.ps1",
+        "tests/fixtures/powershell_test/pass.ps1",
+        "tests/fixtures/powershell_test/read-only.ps1",
+        "tests/fixtures/powershell_test/throw.ps1",
         "tests/pipeline_fixtures.py",
         "tests/release_fixtures.py",
         "tests/temporary_support.py",
@@ -17711,6 +17794,7 @@
         "tests/test_pipeline_issue_title.py",
         "tests/test_pipeline_parts.py",
         "tests/test_pipeline_plan.py",
+        "tests/test_pipeline_powershell_test_job.py",
         "tests/test_pipeline_register.py",
         "tests/test_pipeline_release.py",
         "tests/test_pipeline_schema.py",
@@ -17735,6 +17819,7 @@
           "actions/pipeline/schema/v1/parts/github-release.json",
           "actions/pipeline/schema/v1/parts/issue-title.json",
           "actions/pipeline/schema/v1/parts/node-test.json",
+          "actions/pipeline/schema/v1/parts/powershell-test.json",
           "actions/pipeline/schema/v1/parts/python-test.json",
           "actions/pipeline/schema/v1/parts/python-verify.json",
           "actions/pipeline/schema/v1/parts/repository-hygiene.json",
@@ -17780,6 +17865,7 @@
           "actions/pipeline/schema/v1/parts/github-release.json",
           "actions/pipeline/schema/v1/parts/issue-title.json",
           "actions/pipeline/schema/v1/parts/node-test.json",
+          "actions/pipeline/schema/v1/parts/powershell-test.json",
           "actions/pipeline/schema/v1/parts/python-test.json",
           "actions/pipeline/schema/v1/parts/python-verify.json",
           "actions/pipeline/schema/v1/parts/repository-hygiene.json",
@@ -17806,6 +17892,7 @@
           "actions/pipeline/schema/v1/parts/github-release.json",
           "actions/pipeline/schema/v1/parts/issue-title.json",
           "actions/pipeline/schema/v1/parts/node-test.json",
+          "actions/pipeline/schema/v1/parts/powershell-test.json",
           "actions/pipeline/schema/v1/parts/python-test.json",
           "actions/pipeline/schema/v1/parts/python-verify.json",
           "actions/pipeline/schema/v1/parts/repository-hygiene.json",
@@ -17846,6 +17933,7 @@
           "actions/pipeline/schema/v1/parts/github-release.json",
           "actions/pipeline/schema/v1/parts/issue-title.json",
           "actions/pipeline/schema/v1/parts/node-test.json",
+          "actions/pipeline/schema/v1/parts/powershell-test.json",
           "actions/pipeline/schema/v1/parts/python-test.json",
           "actions/pipeline/schema/v1/parts/python-verify.json",
           "actions/pipeline/schema/v1/parts/repository-hygiene.json",
@@ -17874,6 +17962,7 @@
           "actions/pipeline/schema/v1/parts/github-release.json",
           "actions/pipeline/schema/v1/parts/issue-title.json",
           "actions/pipeline/schema/v1/parts/node-test.json",
+          "actions/pipeline/schema/v1/parts/powershell-test.json",
           "actions/pipeline/schema/v1/parts/python-test.json",
           "actions/pipeline/schema/v1/parts/python-verify.json",
           "actions/pipeline/schema/v1/parts/repository-hygiene.json",
@@ -17890,6 +17979,17 @@
           "tests/temporary_support.py",
           "tests/test_pipeline_plan.py"
         ],
+        "tests/test_pipeline_powershell_test_job.py": [
+          ".github/workflows/pipeline.yml",
+          "actions/powershell-test/run.py",
+          "tests/fixtures/powershell_test/exit 7.ps1",
+          "tests/fixtures/powershell_test/pass.ps1",
+          "tests/fixtures/powershell_test/read-only.ps1",
+          "tests/fixtures/powershell_test/throw.ps1",
+          "tests/temporary_support.py",
+          "tests/test_pipeline_powershell_test_job.py",
+          "tests/workflow_commands.py"
+        ],
         "tests/test_pipeline_register.py": [
           "actions/pipeline/consumer_checks.py",
           "actions/pipeline/plan.py",
@@ -17902,6 +18002,7 @@
           "actions/pipeline/schema/v1/parts/github-release.json",
           "actions/pipeline/schema/v1/parts/issue-title.json",
           "actions/pipeline/schema/v1/parts/node-test.json",
+          "actions/pipeline/schema/v1/parts/powershell-test.json",
           "actions/pipeline/schema/v1/parts/python-test.json",
           "actions/pipeline/schema/v1/parts/python-verify.json",
           "actions/pipeline/schema/v1/parts/repository-hygiene.json",
@@ -17928,6 +18029,7 @@
           "actions/pipeline/schema/v1/parts/github-release.json",
           "actions/pipeline/schema/v1/parts/issue-title.json",
           "actions/pipeline/schema/v1/parts/node-test.json",
+          "actions/pipeline/schema/v1/parts/powershell-test.json",
           "actions/pipeline/schema/v1/parts/python-test.json",
           "actions/pipeline/schema/v1/parts/python-verify.json",
           "actions/pipeline/schema/v1/parts/repository-hygiene.json",
@@ -17956,6 +18058,7 @@
           "actions/pipeline/schema/v1/parts/github-release.json",
           "actions/pipeline/schema/v1/parts/issue-title.json",
           "actions/pipeline/schema/v1/parts/node-test.json",
+          "actions/pipeline/schema/v1/parts/powershell-test.json",
           "actions/pipeline/schema/v1/parts/python-test.json",
           "actions/pipeline/schema/v1/parts/python-verify.json",
           "actions/pipeline/schema/v1/parts/repository-hygiene.json",
@@ -17983,6 +18086,7 @@
           "actions/pipeline/schema/v1/parts/github-release.json",
           "actions/pipeline/schema/v1/parts/issue-title.json",
           "actions/pipeline/schema/v1/parts/node-test.json",
+          "actions/pipeline/schema/v1/parts/powershell-test.json",
           "actions/pipeline/schema/v1/parts/python-test.json",
           "actions/pipeline/schema/v1/parts/python-verify.json",
           "actions/pipeline/schema/v1/parts/repository-hygiene.json",
@@ -18013,6 +18117,19 @@
         "tests/test_pipeline_verdict.py": [
           "actions/pipeline/plan.py",
           "actions/pipeline/schema/v1/base.json",
+          "actions/pipeline/schema/v1/parts/additions.json",
+          "actions/pipeline/schema/v1/parts/custom.json",
+          "actions/pipeline/schema/v1/parts/dependabot-auto-merge.json",
+          "actions/pipeline/schema/v1/parts/dotnet-test.json",
+          "actions/pipeline/schema/v1/parts/full-recording.json",
+          "actions/pipeline/schema/v1/parts/github-release.json",
+          "actions/pipeline/schema/v1/parts/issue-title.json",
+          "actions/pipeline/schema/v1/parts/node-test.json",
+          "actions/pipeline/schema/v1/parts/powershell-test.json",
+          "actions/pipeline/schema/v1/parts/python-test.json",
+          "actions/pipeline/schema/v1/parts/python-verify.json",
+          "actions/pipeline/schema/v1/parts/repository-hygiene.json",
+          "actions/pipeline/schema/v1/parts/suite-selection.json",
           "actions/pipeline/schema/v1/setups.json",
           "actions/pipeline/timeouts.json",
           "actions/repository-hygiene/dependabot_coverage.py",
@@ -18033,6 +18150,7 @@
           "actions/pipeline/schema/v1/parts/github-release.json",
           "actions/pipeline/schema/v1/parts/issue-title.json",
           "actions/pipeline/schema/v1/parts/node-test.json",
+          "actions/pipeline/schema/v1/parts/powershell-test.json",
           "actions/pipeline/schema/v1/parts/python-test.json",
           "actions/pipeline/schema/v1/parts/python-verify.json",
           "actions/pipeline/schema/v1/parts/repository-hygiene.json",
@@ -18059,7 +18177,8 @@
         "actions/pipeline/schema/v1",
         "actions/pipeline/schema/v1/parts",
         "actions/python-tests",
-        "actions/repository-hygiene"
+        "actions/repository-hygiene",
+        "tests/fixtures/powershell_test"
       ],
       "entry_directory_memberships": {
         "tests/test_pipeline_automation_invocations.py": [
@@ -18083,6 +18202,9 @@
           "actions/pipeline/schema",
           "actions/pipeline/schema/v1/parts"
         ],
+        "tests/test_pipeline_powershell_test_job.py": [
+          "tests/fixtures/powershell_test"
+        ],
         "tests/test_pipeline_register.py": [
           "actions/pipeline/schema",
           "actions/pipeline/schema/v1/parts"
@@ -18103,6 +18225,10 @@
           "actions/pipeline/schema/v1/parts",
           "actions/python-tests",
           "actions/repository-hygiene"
+        ],
+        "tests/test_pipeline_verdict.py": [
+          "actions/pipeline/schema",
+          "actions/pipeline/schema/v1/parts"
         ],
         "tests/test_pipeline_workflow.py": [
           "actions/pipeline/schema",
@@ -18228,6 +18354,10 @@
         },
         {
           "path": "actions/pipeline/schema/v1",
+          "kind": "directory"
+        },
+        {
+          "path": "actions/powershell-test",
           "kind": "directory"
         },
         {
@@ -18680,6 +18810,22 @@
         },
         {
           "path": "tests/test_pipeline_plan.so",
+          "kind": "any"
+        },
+        {
+          "path": "tests/test_pipeline_powershell_test_job",
+          "kind": "directory"
+        },
+        {
+          "path": "tests/test_pipeline_powershell_test_job.abi3.so",
+          "kind": "any"
+        },
+        {
+          "path": "tests/test_pipeline_powershell_test_job.cpython-313-x86_64-linux-gnu.so",
+          "kind": "any"
+        },
+        {
+          "path": "tests/test_pipeline_powershell_test_job.so",
           "kind": "any"
         },
         {
@@ -19938,6 +20084,84 @@
             "kind": "any"
           }
         ],
+        "tests/test_pipeline_powershell_test_job.py": [
+          {
+            "path": "actions",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/powershell-test",
+            "kind": "directory"
+          },
+          {
+            "path": "tests",
+            "kind": "directory"
+          },
+          {
+            "path": "tests/__init__.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/__init__.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/__init__.py",
+            "kind": "any"
+          },
+          {
+            "path": "tests/__init__.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/temporary_support",
+            "kind": "directory"
+          },
+          {
+            "path": "tests/temporary_support.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/temporary_support.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/temporary_support.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/test_pipeline_powershell_test_job",
+            "kind": "directory"
+          },
+          {
+            "path": "tests/test_pipeline_powershell_test_job.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/test_pipeline_powershell_test_job.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/test_pipeline_powershell_test_job.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/workflow_commands",
+            "kind": "directory"
+          },
+          {
+            "path": "tests/workflow_commands.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/workflow_commands.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/workflow_commands.so",
+            "kind": "any"
+          }
+        ],
         "tests/test_pipeline_register.py": [
           {
             "path": "actions",
@@ -20528,6 +20752,10 @@
             "kind": "any"
           },
           {
+            "path": "actions/pipeline/schema/v1",
+            "kind": "directory"
+          },
+          {
             "path": "actions/repository-hygiene",
             "kind": "directory"
           },
@@ -20873,6 +21101,7 @@
         "actions/issue-title",
         "actions/node-test",
         "actions/pipeline",
+        "actions/powershell-test",
         "actions/python-tests",
         "actions/repository-hygiene",
         "actions/suite-selection",
@@ -20924,6 +21153,11 @@
           "actions/pipeline",
           "actions/repository-hygiene",
           "actions/suite-selection",
+          "tests"
+        ],
+        "tests/test_pipeline_powershell_test_job.py": [
+          ".",
+          "actions/powershell-test",
           "tests"
         ],
         "tests/test_pipeline_register.py": [
@@ -21073,6 +21307,11 @@
             "tests"
           ]
         },
+        "tests/test_pipeline_powershell_test_job.py": {
+          ".": [
+            "tests"
+          ]
+        },
         "tests/test_pipeline_register.py": {
           ".": [
             "tests"
@@ -21164,6 +21403,7 @@
         "actions/pipeline/schema/v1/parts/github-release.json",
         "actions/pipeline/schema/v1/parts/issue-title.json",
         "actions/pipeline/schema/v1/parts/node-test.json",
+        "actions/pipeline/schema/v1/parts/powershell-test.json",
         "actions/pipeline/schema/v1/parts/python-test.json",
         "actions/pipeline/schema/v1/parts/python-verify.json",
         "actions/pipeline/schema/v1/parts/repository-hygiene.json",
@@ -21200,6 +21440,7 @@
           "actions/pipeline/schema/v1/parts/github-release.json",
           "actions/pipeline/schema/v1/parts/issue-title.json",
           "actions/pipeline/schema/v1/parts/node-test.json",
+          "actions/pipeline/schema/v1/parts/powershell-test.json",
           "actions/pipeline/schema/v1/parts/python-test.json",
           "actions/pipeline/schema/v1/parts/python-verify.json",
           "actions/pipeline/schema/v1/parts/repository-hygiene.json",
@@ -22343,7 +22584,7 @@
         "python"
       ],
       "entry_durations": {
-        "tests/test_dotnet_test.py": 3.72
+        "tests/test_dotnet_test.py": 2.41
       },
       "paths": [
         "actions/dotnet-test/dotnet_test.py",
@@ -22534,7 +22775,7 @@
         "mypy"
       ],
       "entry_durations": {
-        "tests/test_python_floor.py": 10.22
+        "tests/test_python_floor.py": 7.6
       },
       "paths": [
         "actions/dependabot-auto-merge/auto_merge.py",
@@ -22547,6 +22788,7 @@
         "actions/pipeline/consumer_checks.py",
         "actions/pipeline/plan.py",
         "actions/pipeline/release.py",
+        "actions/powershell-test/run.py",
         "actions/publication-checks/update_spec.py",
         "actions/python-language-step/python_language_step.py",
         "actions/python-tests/python_tests.py",
@@ -22595,6 +22837,7 @@
         "actions/pipeline/schema",
         "actions/pipeline/schema/v1",
         "actions/pipeline/schema/v1/parts",
+        "actions/powershell-test",
         "actions/publication-checks",
         "actions/python-language-step",
         "actions/python-language-step/consumer-kit",
@@ -22794,7 +23037,7 @@
         "tests/test_publication_author.py": 1.15,
         "tests/test_publication_branch.py": 2.21,
         "tests/test_publication_checks.py": 0.89,
-        "tests/test_publication_commits.py": 8.77,
+        "tests/test_publication_commits.py": 4.63,
         "tests/test_publication_references.py": 30.36,
         "tests/test_publication_spec_fixture.py": 0.98,
         "tests/test_publication_spec_update.py": 1.91,
