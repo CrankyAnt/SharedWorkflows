@@ -10,6 +10,8 @@ rules:
         CrankyAnt/SharedWorkflows/.github/workflows/pipeline.yml: ref-pin
         CrankyAnt/SharedWorkflows/.github/workflows/automation.yml: ref-pin
         CrankyAnt/SharedWorkflows/.github/workflows/release.yml: ref-pin
+        CrankyAnt/SharedWorkflows/.github/workflows/release-stage.yml: ref-pin
+        CrankyAnt/SharedWorkflows/.github/workflows/release-verifier.yml: ref-pin
         CrankyAnt/SharedWorkflows/.github/workflows/sync.yml: ref-pin
         CrankyAnt/SharedWorkflows/.github/workflows/measurement.yml: ref-pin
         CrankyAnt/SharedWorkflows/actions/python-language-step: ref-pin
