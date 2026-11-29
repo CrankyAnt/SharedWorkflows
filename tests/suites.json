@@ -64,12 +64,12 @@
       "entry_durations": {
         "tests/test_ci_policy_action_pins.py": 0.7,
         "tests/test_ci_policy_additions.py": 0.54,
-        "tests/test_ci_policy_auto_merge_caller.py": 0.43,
+        "tests/test_ci_policy_auto_merge_caller.py": 0.65,
         "tests/test_ci_policy_automation.py": 0.83,
-        "tests/test_ci_policy_catalogue.py": 0.77,
+        "tests/test_ci_policy_catalogue.py": 1.58,
         "tests/test_ci_policy_entry_files.py": 0.79,
         "tests/test_ci_policy_etw_consumer.py": 0.67,
-        "tests/test_ci_policy_fixed_callers.py": 0.49,
+        "tests/test_ci_policy_fixed_callers.py": 0.8,
         "tests/test_ci_policy_full_recording.py": 0.79,
         "tests/test_ci_policy_hygiene_caller.py": 0.86,
         "tests/test_ci_policy_hygiene_promotion.py": 0.62,
@@ -78,17 +78,17 @@
         "tests/test_ci_policy_hygiene_validate.py": 0.84,
         "tests/test_ci_policy_measurement.py": 1.12,
         "tests/test_ci_policy_off_path_runners.py": 0.45,
-        "tests/test_ci_policy_pipeline.py": 2.21,
+        "tests/test_ci_policy_pipeline.py": 3.0,
         "tests/test_ci_policy_pipeline_parts.py": 0.66,
         "tests/test_ci_policy_publication.py": 0.67,
-        "tests/test_ci_policy_publication_document.py": 0.55,
+        "tests/test_ci_policy_publication_document.py": 0.71,
         "tests/test_ci_policy_python_language_step.py": 0.86,
         "tests/test_ci_policy_python_tests_caller.py": 0.72,
         "tests/test_ci_policy_recording_action.py": 0.54,
-        "tests/test_ci_policy_release.py": 0.49,
+        "tests/test_ci_policy_release.py": 0.73,
         "tests/test_ci_policy_reuse.py": 0.6,
-        "tests/test_ci_policy_shared_surface.py": 1.6,
-        "tests/test_ci_policy_suite_jobs.py": 0.98,
+        "tests/test_ci_policy_shared_surface.py": 2.67,
+        "tests/test_ci_policy_suite_jobs.py": 1.46,
         "tests/test_ci_policy_sync.py": 1.02,
         "tests/test_ci_policy_temporary_files.py": 2.24,
         "tests/test_ci_policy_tool_pins.py": 0.73,
@@ -439,6 +439,9 @@
           "tests/test_ci_policy_automation.py"
         ],
         "tests/test_ci_policy_catalogue.py": [
+          ".github/workflows/pipeline.yml",
+          "actions/dotnet-test/dotnet_test.py",
+          "actions/node-test/node_test.py",
           "actions/pipeline/consumer-kit/README.md",
           "actions/pipeline/schema/v1/base.json",
           "actions/pipeline/schema/v1/parts/additions.json",
@@ -454,9 +457,17 @@
           "actions/pipeline/schema/v1/parts/python-verify.json",
           "actions/pipeline/schema/v1/parts/repository-hygiene.json",
           "actions/pipeline/schema/v1/parts/suite-selection.json",
+          "actions/powershell-test/run.py",
+          "actions/python-language-step/action.yml",
+          "actions/python-language-step/python_language_step.py",
+          "actions/python-tests/python_tests.py",
+          "actions/repository-hygiene/install_tools.py",
+          "actions/repository-hygiene/pins.py",
+          "actions/suite-selection/ci_definition.py",
           "catalogue.json",
           "docs/agents/issue-tracker.md",
           "tests/ci_policy_support.py",
+          "tests/temporary_support.py",
           "tests/test_ci_policy_catalogue.py"
         ],
         "tests/test_ci_policy_entry_files.py": [
@@ -1726,7 +1737,39 @@
           "kind": "any"
         },
         {
+          "path": "actions/repository-hygiene/install_tools",
+          "kind": "directory"
+        },
+        {
+          "path": "actions/repository-hygiene/install_tools.abi3.so",
+          "kind": "any"
+        },
+        {
+          "path": "actions/repository-hygiene/install_tools.cpython-313-x86_64-linux-gnu.so",
+          "kind": "any"
+        },
+        {
+          "path": "actions/repository-hygiene/install_tools.so",
+          "kind": "any"
+        },
+        {
+          "path": "actions/repository-hygiene/pins",
+          "kind": "directory"
+        },
+        {
+          "path": "actions/repository-hygiene/pins.abi3.so",
+          "kind": "any"
+        },
+        {
+          "path": "actions/repository-hygiene/pins.cpython-313-x86_64-linux-gnu.so",
+          "kind": "any"
+        },
+        {
           "path": "actions/repository-hygiene/pins.json",
+          "kind": "any"
+        },
+        {
+          "path": "actions/repository-hygiene/pins.so",
           "kind": "any"
         },
         {
@@ -1947,6 +1990,22 @@
         },
         {
           "path": "tests/setups",
+          "kind": "any"
+        },
+        {
+          "path": "tests/temporary_support",
+          "kind": "directory"
+        },
+        {
+          "path": "tests/temporary_support.abi3.so",
+          "kind": "any"
+        },
+        {
+          "path": "tests/temporary_support.cpython-313-x86_64-linux-gnu.so",
+          "kind": "any"
+        },
+        {
+          "path": "tests/temporary_support.so",
           "kind": "any"
         },
         {
@@ -2765,6 +2824,10 @@
             "kind": "any"
           },
           {
+            "path": "actions",
+            "kind": "directory"
+          },
+          {
             "path": "actions/dependabot-auto-merge",
             "kind": "any"
           },
@@ -2849,6 +2912,38 @@
             "kind": "any"
           },
           {
+            "path": "actions/repository-hygiene/install_tools",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/repository-hygiene/install_tools.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/repository-hygiene/install_tools.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/repository-hygiene/install_tools.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/repository-hygiene/pins",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/repository-hygiene/pins.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/repository-hygiene/pins.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/repository-hygiene/pins.so",
+            "kind": "any"
+          },
+          {
             "path": "actions/repository-ruleset",
             "kind": "any"
           },
@@ -2906,6 +3001,22 @@
           },
           {
             "path": "tests/ci_policy_support.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/temporary_support",
+            "kind": "directory"
+          },
+          {
+            "path": "tests/temporary_support.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/temporary_support.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/temporary_support.so",
             "kind": "any"
           },
           {
@@ -5198,6 +5309,7 @@
         ],
         "tests/test_ci_policy_catalogue.py": [
           ".",
+          "actions/repository-hygiene",
           "tests"
         ],
         "tests/test_ci_policy_entry_files.py": [
@@ -5775,11 +5887,11 @@
       "entry_durations": {
         "tests/test_consumer_kit_automation_additions.py": 50.36,
         "tests/test_consumer_kit_automation_full_recording.py": 6.95,
-        "tests/test_consumer_kit_fixed_callers.py": 0.49,
+        "tests/test_consumer_kit_fixed_callers.py": 0.68,
         "tests/test_consumer_kit_install_by_need.py": 0.85,
         "tests/test_consumer_kit_own_dependabot.py": 0.64,
         "tests/test_consumer_kit_publication.py": 0.61,
-        "tests/test_consumer_kit_templates.py": 0.53,
+        "tests/test_consumer_kit_templates.py": 0.71,
         "tests/test_consumer_kit_validation_workflow.py": 1.68
       },
       "entry_selection": true,
@@ -7447,8 +7559,8 @@
         "tests/test_suite_selection_rules.py": 28.88,
         "tests/test_suite_selection_setups.py": 4.81,
         "tests/test_suite_selection_shards.py": 14.06,
-        "tests/test_suite_selection_unrecorded.py": 112.87,
-        "tests/test_suite_selection_workflow.py": 3.09,
+        "tests/test_suite_selection_unrecorded.py": 78.36,
+        "tests/test_suite_selection_workflow.py": 4.34,
         "tests/test_suite_selection_workflow_reader.py": 0.64
       },
       "entry_selection": true,
@@ -14320,7 +14432,7 @@
         "tests/test_hygiene_push_and_reuse.py": 19.0,
         "tests/test_hygiene_repository_hygiene.py": 0.63,
         "tests/test_hygiene_reuse.py": 5.44,
-        "tests/test_hygiene_v1_promotion.py": 14.8,
+        "tests/test_hygiene_v1_promotion.py": 26.48,
         "tests/test_hygiene_v1_promotion_manual.py": 32.05,
         "tests/test_hygiene_zizmor.py": 2.15,
         "tests/test_hygiene_zizmor_configuration.py": 2.55,
@@ -17701,12 +17813,12 @@
         "tests/test_pipeline_custom.py": 5.73,
         "tests/test_pipeline_dependabot.py": 8.13,
         "tests/test_pipeline_issue_title.py": 11.87,
-        "tests/test_pipeline_parts.py": 9.37,
-        "tests/test_pipeline_plan.py": 29.72,
+        "tests/test_pipeline_parts.py": 21.37,
+        "tests/test_pipeline_plan.py": 45.81,
         "tests/test_pipeline_powershell_test_job.py": 17.12,
-        "tests/test_pipeline_register.py": 27.99,
-        "tests/test_pipeline_release.py": 61.15,
-        "tests/test_pipeline_schema.py": 4.05,
+        "tests/test_pipeline_register.py": 35.94,
+        "tests/test_pipeline_release.py": 99.25,
+        "tests/test_pipeline_schema.py": 8.17,
         "tests/test_pipeline_steps_shell.py": 13.29,
         "tests/test_pipeline_verdict.py": 3.46,
         "tests/test_pipeline_workflow.py": 14.79
@@ -22775,7 +22887,7 @@
         "mypy"
       ],
       "entry_durations": {
-        "tests/test_python_floor.py": 7.6
+        "tests/test_python_floor.py": 12.7
       },
       "paths": [
         "actions/dependabot-auto-merge/auto_merge.py",

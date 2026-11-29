@@ -4,17 +4,28 @@ repository's issue tracker configuration records the intake rule for the request
 
 from __future__ import annotations
 
+import ast
+import importlib.util
+import io
 import json
+import os
 import re
+import runpy
+import subprocess
+import sys
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from unittest import mock
 
-from tests.ci_policy_support import REPOSITORY_ROOT, is_tracked, tracked_files
+from tests import temporary_support
+from tests.ci_policy_support import REPOSITORY_ROOT, is_tracked, read_workflow, tracked_files
 
 CATALOGUE = REPOSITORY_ROOT / "catalogue.json"
 SCHEMAS = REPOSITORY_ROOT / "actions" / "pipeline" / "schema"
 ISSUE_TRACKER = REPOSITORY_ROOT / "docs" / "agents" / "issue-tracker.md"
 # The keys of every entry of parts, so that a reader finds the same things in each.
-ENTRY_KEYS = {"name", "purpose", "configuration", "workflows", "steps", "required_checks", "needs", "applies", "consumer_kit", "audience"}
+ENTRY_KEYS = {"name", "purpose", "runs", "configuration", "workflows", "steps", "required_checks", "needs", "applies", "consumer_kit", "audience"}
 AUDIENCES = {"consumer", "management repository"}
 PATH = re.compile(r"(?<![\w./-])(?:actions|docs)/[A-Za-z0-9_./-]*[A-Za-z0-9_-]")
 
@@ -87,6 +98,15 @@ class DecisionRuleTests(CatalogueFixture):
         about = self.catalogue["decision_rule"]["about"]
         self.assertIn("first step whose condition holds", about)
         self.assertIn("another repository", about)
+
+    def test_a_temporary_project_or_script_for_a_missing_setting_belongs_to_step_two(self) -> None:
+        about = self.catalogue["decision_rule"]["about"]
+        self.assertIn("inputs suffice when the settings in its schema fragment can state what the repository needs", about)
+        self.assertIn("A temporary project or script that compensates for a missing setting belongs to step 2", about)
+        action = self.steps[1]["then"]
+        self.assertIn("open shared-ci request", action)
+        self.assertIn("register it under workarounds", action)
+        self.assertIn("<part>.<setting>", action)
 
     def test_a_part_without_a_language_is_named_after_the_platform_it_serves(self) -> None:
         about = self.catalogue["decision_rule"]["about"]
@@ -256,6 +276,192 @@ class PageTests(CatalogueFixture):
             with self.subTest(entry=name):
                 management = any(wf in entry["workflows"] for wf in (".github/workflows/sync.yml", ".github/workflows/measurement.yml"))
                 self.assertEqual("management repository" if management else "consumer", entry["audience"])
+
+
+class RunsTests(CatalogueFixture):
+    def test_every_part_describes_what_it_runs(self) -> None:
+        for name, entry in self.entries.items():
+            with self.subTest(part=name):
+                self.assertTrue(entry.get("runs", "").strip())
+
+    def test_described_static_commands_match_the_implementation(self) -> None:
+        # Read command arrays from the implementation, not a second copy of their arguments.
+        cases = (
+            ("actions/python-language-step/python_language_step.py", "main", "Python language step", "ruff", ("check", "format")),
+            ("actions/python-tests/python_tests.py", "test", "python-test", "python", ("pytest", "unittest")),
+            ("actions/node-test/node_test.py", "install_build_and_test", "node-test", "npm", ("ci", "run", "test")),
+            ("actions/powershell-test/run.py", "run_scripts", "powershell-test", "pwsh", ("-NoProfile",)),
+        )
+        for path, function, name, executable, markers in cases:
+            tree = ast.parse((REPOSITORY_ROOT / path).read_text(encoding="utf-8"))
+            body = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == function)
+            arrays = [node.elts for node in ast.walk(body) if isinstance(node, ast.List)]
+            for marker in markers:
+                with self.subTest(part=name, command=marker):
+                    matches = []
+                    for elements in arrays:
+                        literals = [element.value for element in elements if isinstance(element, ast.Constant) and isinstance(element.value, str)]
+                        if marker in literals:
+                            start = literals.index(marker)
+                            if executable == "python" and start and literals[start - 1] == "-m":
+                                start -= 1
+                            if executable == "pwsh" and start and literals[start - 1] == "pwsh":
+                                start -= 1
+                            command = literals[start:]
+                            if executable == "pwsh":
+                                command.append("<script>")
+                            elif executable == "ruff":
+                                command.insert(0, executable)
+                            elif executable in ("npm", "python"):
+                                command.insert(0, executable)
+                            matches.append(" ".join(command))
+                    described = self.entries[name]["runs"]
+                    self.assertEqual(1, len(matches), (name, marker, matches))
+                    self.assertIn(f"`{matches[0]}`", described)
+                    if name == "Python language step":
+                        self.assertIn(f"`{matches[0]}`", self.entries["python-verify"]["runs"])
+
+    def test_the_free_job_command_matches_the_workflow(self) -> None:
+        _, workflow = read_workflow(REPOSITORY_ROOT / ".github/workflows/pipeline.yml")
+        job = workflow["jobs"]["custom"]
+        command = job["steps"][-1]["run"].replace('"$SCRIPT"', "<script>")
+        self.assertIn(f"`{command}`", self.entries["custom"]["runs"])
+        fallback = re.search(r"\['runner-label'\] \|\| '([^']+)'", job["runs-on"])
+        self.assertIsNotNone(fallback)
+        self.assertIn("runner defaults to " + fallback.group(1), self.entries["custom"]["runs"])
+
+    def test_python_workflow_project_defaults_match_descriptions(self) -> None:
+        _, workflow = read_workflow(REPOSITORY_ROOT / ".github/workflows/pipeline.yml")
+        for name in ("python-test", "python-verify"):
+            steps = {step["name"]: step for step in workflow["jobs"][name]["steps"] if "name" in step}
+            language = steps["Run the Python language step"]["with"]
+            directories = [steps["Install the dependencies"]["env"]["WORKING_DIRECTORY"], language["root"]]
+            if name == "python-test":
+                directories.append(steps["Run the tests"]["env"]["WORKING_DIRECTORY"])
+            for directory in directories:
+                fallback = re.fullmatch(r"\$\{\{ matrix.project\['working-directory'\] \|\| '([^']+)' \}\}", directory)
+                self.assertIsNotNone(fallback, (name, directory))
+                self.assertIn(f"project directory, `{fallback.group(1)}` by default", self.entries[name]["runs"])
+            self.assertEqual("${{ matrix.project['format-check'] == true }}", language["format-check"])
+        self.assertIn("off by default", self.entries["python-verify"]["runs"])
+        _, action = read_workflow(REPOSITORY_ROOT / "actions/python-language-step/action.yml")
+        self.assertEqual(".", action["inputs"]["root"]["default"])
+        self.assertEqual("false", action["inputs"]["format-check"]["default"])
+
+    def test_python_dependency_commands_and_defaults_match_both_descriptions(self) -> None:
+        module = runpy.run_path(str(REPOSITORY_ROOT / "actions/python-tests/python_tests.py"))
+        install = module["install_command"]
+        self.assertIsNone(install("", Path("python")))
+        for value, replacement in (("requirements.txt", "<requirements.txt>"), ("dev", "<extra>")):
+            actual = " ".join(install(value, Path("python"))).replace(value, replacement)
+            for name in ("python-test", "python-verify"):
+                self.assertIn(f"`{actual}`", self.entries[name]["runs"])
+        for name in ("python-test", "python-verify"):
+            self.assertIn("Without install, nothing is installed", self.entries[name]["runs"])
+
+    def test_mypy_commands_match_both_descriptions_for_both_targets(self) -> None:
+        module = runpy.run_path(str(REPOSITORY_ROOT / "actions/python-language-step/python_language_step.py"))
+        defaults = module["build_parser"]().parse_args([])
+        self.assertEqual(Path("."), defaults.root)
+        self.assertFalse(defaults.format_check)
+        self.assertIn("`.` by default", self.entries["Python language step"]["runs"])
+        self.assertIn("false by default", self.entries["Python language step"]["runs"])
+        main = module["main"]
+        for config, suffix in (("[mypy]\n", " ."), ("[mypy]\nfiles = src\n", "")):
+            calls = []
+            directory = temporary_support.Directory()
+            self.addCleanup(directory.cleanup)
+            root = Path(directory.name)
+            (root / "mypy.ini").write_text(config, encoding="utf-8")
+            with mock.patch("shutil.which", side_effect=lambda name: name), mock.patch("subprocess.run", side_effect=lambda command, **kwargs: calls.append(command) or subprocess.CompletedProcess(command, 0)), redirect_stdout(io.StringIO()):
+                self.assertEqual(0, main(["--root", str(root)]))
+            self.assertEqual(2, len(calls))
+            command = " ".join(calls[1]).replace(sys.executable, "<python>")
+            self.assertEqual("mypy --python-executable <python>" + suffix, command)
+            for name in ("Python language step", "python-verify"):
+                self.assertIn(f"`{command}`", self.entries[name]["runs"])
+
+
+class NodeRunsTests(CatalogueFixture):
+    def test_version_install_and_default_match_the_description(self) -> None:
+        spec = importlib.util.spec_from_file_location("catalogue_node_test", REPOSITORY_ROOT / "actions/node-test/node_test.py")
+        module = importlib.util.module_from_spec(spec)
+        with mock.patch.dict(sys.modules, {spec.name: module}):
+            spec.loader.exec_module(module)
+        description = self.entries["node-test"]["runs"]
+        for wanted in ("11.6.2", None):
+            calls = []
+            versions = iter(("24.0.0", "10.0.0", "11.6.2"))
+            def command(arguments, **kwargs):
+                calls.append(arguments)
+                return subprocess.CompletedProcess(arguments, 0, stdout=next(versions) if "--version" in arguments else "")
+            project = module.Project(Path("."), None, wanted, None, True)
+            with mock.patch("shutil.which", side_effect=lambda name: name), mock.patch("subprocess.run", side_effect=command), redirect_stdout(io.StringIO()):
+                self.assertEqual(0, module.install_build_and_test(project, "."))
+            expected = [["node", "--version"], ["npm", "--version"]]
+            if wanted:
+                expected += [["npm", "install", "--global", "npm@11.6.2"], ["npm", "--version"]]
+            expected += [["npm", "ci"], ["npm", "run", "build"], ["npm", "test"]]
+            self.assertEqual(expected, calls)
+            for call in calls:
+                shown = " ".join(call).replace("11.6.2", "<version>")
+                self.assertIn(f"`{shown}`", description)
+        self.assertIn("otherwise keeps the installed npm", description)
+
+
+class DotnetRunsTests(CatalogueFixture):
+    def setUp(self) -> None:
+        super().setUp()
+        self.description = self.entries["dotnet-test"]["runs"]
+        self.module = runpy.run_path(str(REPOSITORY_ROOT / "actions/dotnet-test/dotnet_test.py"))
+        directory = temporary_support.Directory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name).resolve()
+        (self.root / "test.csproj").write_text("<Project />", encoding="utf-8")
+
+    def invoke(self, mode: tuple[str, ...] = (), options: tuple[str, ...] = (), *, executed: str = "1", failure: str = "") -> tuple[int, list[list[str]]]:
+        calls = []
+        report = f'<TestRun><Counters executed="{executed}" /></TestRun>' if executed != "bad XML" else executed
+
+        def command(arguments, **kwargs):
+            calls.append(arguments)
+            if arguments[1] == "test":
+                results = Path(arguments[arguments.index("--results-directory") + 1])
+                (results / "test.trx").write_text(report, encoding="utf-8")
+            return subprocess.CompletedProcess(arguments, int(arguments[1] == failure))
+
+        with (mock.patch.dict(os.environ, {"RUNNER_TEMP": str(self.root)}),
+              mock.patch("shutil.which", return_value="dotnet"),
+              mock.patch("subprocess.run", side_effect=command),
+              redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO())):
+            code = self.module["main"](["--root", str(self.root), "--project", "test.csproj", *mode, *options])
+        return code, calls
+
+    def test_commands_defaults_and_options_match_both_described_paths(self) -> None:
+        for mode in ((), ("--console-runner",)):
+            for options in ((), ("--configuration", "Release", "--msbuild-properties", '{"Variant": "Fault"}')):
+                code, calls = self.invoke(mode, options)
+                self.assertEqual(0, code)
+                self.assertEqual(["build", "run" if mode else "test"], [call[1] for call in calls])
+                for call in calls:
+                    arguments = call[:]
+                    if "--results-directory" in arguments:
+                        arguments[arguments.index("--results-directory") + 1] = "<results>"
+                    if options:
+                        self.assertEqual(["--configuration", "Release", "--property:Variant=Fault"], arguments[-3:])
+                        arguments = arguments[:-3]
+                    self.assertIn("`" + " ".join(arguments).replace("test.csproj", "<project>") + "`", self.description)
+        for text in ("Without configuration no configuration argument is passed", "Without msbuild-properties no property arguments are passed", "`--configuration <configuration>`", "`--property:<name>=<value>`"):
+            self.assertIn(text, self.description)
+
+    def test_success_conditions_match_both_described_paths(self) -> None:
+        self.assertIn("the TRX reports must be readable and count at least one executed test", self.description)
+        self.assertIn("The build and program must exit zero and no test count is checked.", self.description)
+        for mode, executed, failure, expected in (((), "0", "", 1), ((), "bad XML", "", 1), ((), "1", "test", 1),
+                                                   (("--console-runner",), "0", "", 0), (("--console-runner",), "1", "run", 1),
+                                                   (("--console-runner",), "1", "build", 1)):
+            with self.subTest(mode=mode, executed=executed, failure=failure):
+                self.assertEqual(expected, self.invoke(mode, executed=executed, failure=failure)[0])
 
 
 class LinkTests(CatalogueFixture):

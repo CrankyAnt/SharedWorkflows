@@ -283,13 +283,19 @@ jobs:
         run: node "$CONVENTIONS_PATH/check-references.cjs" --pull-request-text
       - name: Consumer checks
         id: consumer-checks
-        if: ${{ !cancelled() && steps.resources.outcome == 'success' && steps.checkout.outcome == 'success' && github.event_name == 'pull_request' && github.event.action != 'edited' && github.event.pull_request.user.login != 'dependabot[bot]' }}
+        if: ${{ !cancelled() && steps.resources.outcome == 'success' && steps.checkout.outcome == 'success' && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.action != 'edited')) }}
         env:
           RESOURCE_PATH: ${{ steps.resources.outputs.path }}
           GITHUB_TOKEN: ${{ github.token }}
           EVENT: ${{ github.event_name }}
           PR_AUTHOR: ${{ github.event.pull_request.user.login }}
-        run: PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" python3 "$RESOURCE_PATH/consumer_checks.py" all --event "$EVENT" --author "$PR_AUTHOR" --summary "$GITHUB_STEP_SUMMARY"
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [[ "$EVENT" == pull_request && "$PR_AUTHOR" != 'dependabot[bot]' ]]; then
+            PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" python3 "$RESOURCE_PATH/consumer_checks.py" all --base "$PR_BASE" --event "$EVENT" --author "$PR_AUTHOR" --summary "$GITHUB_STEP_SUMMARY"
+          else
+            PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" python3 "$RESOURCE_PATH/consumer_checks.py" register --workarounds-only --base "$PR_BASE" --event "$EVENT" --author "$PR_AUTHOR" --summary "$GITHUB_STEP_SUMMARY"
+          fi
       - name: Dependabot coverage of tracked package files
         id: coverage
         if: ${{ !cancelled() && steps.resources.outcome == 'success' && steps.hygiene.outcome == 'success' && steps.checkout.outcome == 'success' && steps.changes.outputs.packages == 'true' }}

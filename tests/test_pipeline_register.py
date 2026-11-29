@@ -1,18 +1,102 @@
-"""The register check of the pipeline's hygiene job: each entry of the local workflow register names an issue of the
-consumer, a permanent entry a closed one, read from a stand-in for the GitHub API, and a temporary entry whose part
-exists by now tells the consumer to switch."""
+"""The register command checks consumer requests against a GitHub API stand-in, switch-over against the running
+schema and removed workaround registrations against the pull request's base commit."""
 
 from __future__ import annotations
 
 import unittest
 
 from tests.consumer_checks_fixtures import CONSUMER, SHARED, WORKFLOWS, ConsumerFixture
-from tests.pipeline_fixtures import CONFIGURATION, FIXTURE_PARTS, SCHEMAS
+from tests.pipeline_fixtures import CONFIGURATION, FIXTURE_PARTS, SCHEMAS, git
 
 TEMPORARY = f"{WORKFLOWS}/nightly-report.yml"
 PERMANENT = f"{WORKFLOWS}/weekly-monitor.yml"
+WORKAROUND = "tests/FaultBuild.csproj"
 REGISTER = (f"version: 1\nlocal-workflows:\n  - workflow: {TEMPORARY}\n    request: 12\n    waits-for: python-release\n"
             f"  - workflow: {PERMANENT}\n    declined-request: 15\n")
+
+
+class WorkaroundTests(ConsumerFixture):
+    WAITING = (f"version: 1\nworkarounds:\n  - path: {WORKAROUND}\n"
+               "    request: 12\n    waits-for: fixture-test.depth\n")
+
+    def test_a_workaround_waits_for_a_missing_setting_with_an_open_shared_ci_request(self) -> None:
+        self.consumer({CONFIGURATION: self.WAITING, WORKAROUND: "<Project />\n"})
+        self.api.issue(12, "open", labels=("shared-ci",))
+        checked = self.start("register")
+        self.assertEqual(0, checked.status, checked.stdout + checked.stderr + checked.summary)
+        self.assertIn("Every workaround names an open `shared-ci` request", checked.summary)
+        self.assertEqual([f"/repos/{CONSUMER}/issues/12"], [path for path, _ in self.api.requests])
+
+    def test_a_workaround_request_must_be_an_open_issue_with_the_shared_ci_label(self) -> None:
+        self.consumer({CONFIGURATION: self.WAITING, WORKAROUND: "<Project />\n"})
+        for state, labels, pull_request, reason in (
+            (None, (), False, "is no issue of this repository"),
+            ("open", ("shared-ci",), True, "is a pull request and no issue"),
+            ("closed", ("shared-ci",), False, "is closed"),
+            ("open", ("unrelated",), False, "has no `shared-ci` label"),
+        ):
+            with self.subTest(state=state, labels=labels, pull_request=pull_request):
+                if state is not None:
+                    self.api.issue(12, state, pull_request=pull_request, labels=labels)
+                checked = self.check("register")
+                self.assertEqual(1, checked.status, checked.stdout + checked.stderr + checked.summary)
+                self.assertIn(f"The workaround `{WORKAROUND}` names the request #12, which {reason}", checked.summary)
+
+    def test_a_workaround_must_switch_to_the_available_dotnet_setting(self) -> None:
+        self.schemas = SCHEMAS
+        self.consumer({CONFIGURATION: self.WAITING.replace("fixture-test.depth", "dotnet-test.msbuild-properties"),
+                       WORKAROUND: "<Project />\n"})
+        self.api.issue(12, "open", labels=("shared-ci",))
+        for event, author, status, annotation in (("pull_request", "example-author", 1, "error"),
+                                                  ("pull_request", "dependabot[bot]", 0, "notice"),
+                                                  ("push", "", 0, "notice")):
+            with self.subTest(event=event, author=author):
+                checked = self.check("register", event=event, author=author)
+                self.assertEqual(status, checked.status, checked.stdout + checked.stderr + checked.summary)
+                self.assertIn(f"::{annotation} file={CONFIGURATION}::", checked.stdout)
+                self.assertIn(f"The workaround `{WORKAROUND}` waits for the setting `msbuild-properties` of the part `dotnet-test`",
+                              checked.summary)
+                self.assertIn("remove the workaround file and its entry, and close the request #12", checked.summary)
+
+    def test_removing_only_the_entry_fails_and_removing_the_workaround_with_it_passes(self) -> None:
+        self.schemas = SCHEMAS
+        adopted = ("version: 1\nparts:\n  dotnet-test:\n    projects:\n"
+                   "      - project: tests/MainTests.csproj\n        sdk-version: '10.0.x'\n"
+                   "        msbuild-properties: {SceneFaults: 'true'}\n")
+        workaround_part = f"parts:\n  dotnet-test:\n    projects:\n      - project: {WORKAROUND}\n        sdk-version: '10.0.x'\n"
+        old = self.WAITING.replace("fixture-test.depth", "dotnet-test.msbuild-properties") + workaround_part
+        base = self.commit({CONFIGURATION: old, WORKAROUND: "<Project />\n"})
+        self.commit({CONFIGURATION: "version: 1\n" + workaround_part})
+        self.commit({"README.md": "# Fixture consumer\n"})
+        checked = self.start("register", "--base", base)
+        self.assertEqual(1, checked.status, checked.stdout + checked.stderr + checked.summary)
+        self.assertIn(f"`{WORKAROUND}` is still present", checked.summary)
+        self.assertIn("`dotnet-test.msbuild-properties`", checked.summary)
+
+        self.commit({CONFIGURATION: adopted, WORKAROUND: None, "tests/MainTests.csproj": "<Project />\n"})
+        checked = self.check("register", "--base", base)
+        self.assertEqual(0, checked.status, checked.stdout + checked.stderr + checked.summary)
+        self.assertEqual([], self.api.requests)
+
+    def test_a_shallow_checkout_without_the_pull_request_base_fails_the_comparison(self) -> None:
+        base = self.commit({CONFIGURATION: self.WAITING, WORKAROUND: "<Project />\n"})
+        self.commit({CONFIGURATION: "version: 1\n"})
+        shallow = self.directory / "shallow"
+        git(self.repository, "clone", "--quiet", "--depth", "1", self.repository.as_uri(), str(shallow))
+        self.repository = shallow
+        checked = self.check("register", "--base", base)
+        self.assertEqual(1, checked.status, checked.stdout + checked.stderr + checked.summary)
+        self.assertIn("Could not compare `.github/ci-config.yml` with the pull request's base commit", checked.summary)
+
+    def test_the_workaround_notice_route_checks_only_workarounds(self) -> None:
+        configuration = self.WAITING.replace("fixture-test.depth", "fixture-test.level") + REGISTER.removeprefix("version: 1\n")
+        self.consumer({CONFIGURATION: configuration, WORKAROUND: "<Project />\n"})
+        self.api.issue(12, "open", labels=("shared-ci",))
+        checked = self.check("register", "--workarounds-only", event="push", author="")
+        self.assertEqual(0, checked.status, checked.stdout + checked.stderr + checked.summary)
+        self.assertIn(f"The workaround `{WORKAROUND}` waits for the setting `level`", checked.summary)
+        self.assertNotIn(PERMANENT, checked.summary)
+        self.assertEqual([f"/repos/{CONSUMER}/issues/12"], [path for path, _ in self.api.requests])
 
 
 class RegisterCheckTests(ConsumerFixture):
