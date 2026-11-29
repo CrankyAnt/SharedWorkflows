@@ -107,6 +107,7 @@ PART_DIGEST_FOLDERS: dict[str, tuple[str, ...]] = {
     "custom": (),
     "dotnet-test": ("actions/dotnet-test",),
     "node-test": ("actions/node-test",),
+    "powershell-test": ("actions/powershell-test",),
     "python-test": ("actions/python-tests",),
     "python-verify": ("actions/python-tests",),
 }
@@ -536,6 +537,13 @@ def commit_digest_entries(root: Path, commit: str, pins_path: str = "actions/rep
             raise DigestScopeError(f"{PIPELINE_WORKFLOW} is missing in {commit}; part digests cannot be taken")
         timeouts = _load_timeouts_blob(root, commit, blobs, require_complete=require_complete)
         for name, folders in sorted(PART_DIGEST_FOLDERS.items()):
+            job = part_job_text(workflow, name)
+            extra_files = PART_DIGEST_FILES.get(name, ())
+            if (not require_complete and job is None and name not in timeouts
+                    and not any(path.startswith(f"{folder}/") for folder in folders for path in blobs)
+                    and not any(path in blobs for path in extra_files)):
+                # This commit predates the part. A partially present part still fails below.
+                continue
             part_files: dict[str, str] = {}
             for folder in folders:
                 folder_files = {path: blob for path, blob in blobs.items()
@@ -544,10 +552,9 @@ def commit_digest_entries(root: Path, commit: str, pins_path: str = "actions/rep
                     raise DigestScopeError(f"the part folder {folder} for part {name} is missing or empty in {commit}; "
                                            f"its part digest cannot be taken")
                 part_files.update(folder_files)
-            for path in PART_DIGEST_FILES.get(name, ()):
+            for path in extra_files:
                 if path in blobs:
                     part_files[path] = blobs[path]
-            job = part_job_text(workflow, name)
             if job is None:
                 raise DigestScopeError(f"the job of the part {name} cannot be found in {PIPELINE_WORKFLOW} of {commit} as a line "
                                        f"`  {name}:` under `jobs:`; its part digest cannot be taken")
@@ -945,7 +952,8 @@ def prepare(root: Path, remote: str, commit: str, surface: dict, *, ci: Callable
     if caller_changes and not management:
         refusals.append(f"the move changes the sync caller, {CALLER_PATH}, and this checkout names no management repository, whose caller would stay "
                         f"behind: name it with {MANAGEMENT_SETTING} and run prepare again.")
-    digests = moved_digests(root, v1, target, surface["pins"]) if (not v1 or has_commit(root, v1)) else []
+    digest_base, digest_head = (target, v1) if kind == ROLLBACK else (v1, target)
+    digests = moved_digests(root, digest_base, digest_head, surface["pins"]) if (not v1 or has_commit(root, v1)) else []
     return Preparation(v1, v1_object, target, kind, surface_files, commits, verdict, scanned, refusals, surface["classes"], management, caller_changes, digests)
 
 

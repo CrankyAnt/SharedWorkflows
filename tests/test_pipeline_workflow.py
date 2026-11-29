@@ -73,6 +73,28 @@ class PipelineInvocationTests(unittest.TestCase):
         options = plan_program.parser().parse_args(self.invocations[-1])
         self.assertEqual(("x/needs.json", "x", "x"), (options.needs, options.summary, options.github_output))
 
+    def test_powershell_has_one_secret_free_job_only_when_scripts_are_selected(self) -> None:
+        _, workflow = read_workflow(WORKFLOW)
+        job = workflow["jobs"]["powershell-test"]
+        self.assertEqual("plan", job["needs"])
+        self.assertEqual("ubuntu-26.04", job["runs-on"])
+        self.assertNotIn("strategy", job)
+        self.assertEqual({"contents": "read"}, job["permissions"])
+        resources, checkout, run = job["steps"]
+        self.assertEqual("$/actions/powershell-test", resources["uses"])
+        self.assertTrue(checkout["uses"].startswith("actions/checkout@"))
+        self.assertEqual("false", checkout["with"]["persist-credentials"])
+        self.assertNotRegex(json.dumps(job), r"secrets\.|github\.token|continue-on-error")
+        self.assertEqual(
+            "${{ !cancelled() && needs.plan.outputs.plan != '' && fromJSON(needs.plan.outputs.plan).parts['powershell-test'].run }}",
+            job["if"],
+        )
+        self.assertEqual(
+            "${{ toJSON(fromJSON(needs.plan.outputs.plan).parts['powershell-test']['selected-scripts']) }}",
+            run["env"]["SCRIPTS"],
+        )
+        self.assertIn("powershell-test", workflow["jobs"]["verdict"]["needs"])
+
     def test_an_edited_pull_request_runs_only_title_and_description_checks(self) -> None:
         _, workflow = read_workflow(WORKFLOW)
         plan_steps = {step["name"]: step for step in workflow["jobs"]["plan"]["steps"] if "name" in step}

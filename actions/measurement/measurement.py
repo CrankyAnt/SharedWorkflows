@@ -96,7 +96,7 @@ THREE_MINUTE_TARGET = 0.99
 ONE_MINUTE_SECONDS = 60.0
 PLAN_ARTIFACT_NAME = "ci-plan"
 INPUTS_UNKNOWN_REASON = "inputs unknown"
-TEST_PARTS = frozenset({"python-test", "dotnet-test", "node-test"})
+TEST_PARTS = frozenset({"python-test", "dotnet-test", "node-test", "powershell-test"})
 # The part whose tests are its units: it runs for a language step alone too, so its test units decide.
 SUITE_SELECTION_PART = "suite-selection"
 VERDICT_CONCLUSIONS = frozenset({"success", "failure"})

@@ -405,29 +405,32 @@ class SharedDigestTests(unittest.TestCase):
                 "  custom:\n    needs: plan\n    steps:\n      - run: bash -- \"$SCRIPT\"\n\n"
                 "  dotnet-test:\n    needs: plan\n    steps:\n      - uses: $/actions/dotnet-test\n\n"
                 "  node-test:\n    needs: plan\n    steps:\n      - uses: $/actions/node-test\n\n"
+                "  powershell-test:\n    needs: plan\n    steps:\n      - uses: $/actions/powershell-test\n\n"
                 "  python-test:\n    needs: plan\n    steps:\n      - uses: $/actions/python-tests\n\n"
                 "  python-verify:\n    needs: plan\n    steps:\n      - uses: $/actions/python-tests\n\n"
                 "  repository-hygiene:\n    needs: plan\n    steps:\n      - run: hygiene\n")
-    PARTS = ("part:custom", "part:dotnet-test", "part:node-test", "part:python-test", "part:python-verify")
+    PARTS = ("part:custom", "part:dotnet-test", "part:node-test", "part:powershell-test", "part:python-test", "part:python-verify")
+    PART_FOLDERS = ("pipeline", "dotnet-test", "node-test", "powershell-test", "python-tests")
     HYGIENE = ("hygiene:actionlint", "hygiene:markdown", "hygiene:packages", "hygiene:reuse", "hygiene:zizmor", "hygiene:zizmor-policy")
 
     def assert_moves_only(self, before: dict[str, str], after: dict[str, str], moved: set[str]) -> None:
         self.assertEqual(moved, {name for name in set(before) | set(after) if before.get(name) != after.get(name)})
 
     def test_part_digests_track_each_pipeline_part_s_shared_code_independently(self) -> None:
-        for part in ("pipeline", "dotnet-test", "node-test", "python-tests"):
+        for part in self.PART_FOLDERS:
             shutil.copytree(SHARED_FOLDER / part, self.shared_folder / part, ignore=shutil.ignore_patterns("__pycache__"))
         workflow = self.shared_folder.parent / ".github" / "workflows" / "pipeline.yml"
         write(workflow.parent, workflow.name, self.PIPELINE)
         first = self.taken()
         for key in self.PARTS:
             self.assertIn(key, first)
-        # Changing dotnet-test changes only part:dotnet-test.
-        dotnet_script = self.shared_folder / "dotnet-test" / "dotnet_test.py"
-        original = dotnet_script.read_bytes()
-        dotnet_script.write_bytes(original + b"\n")
-        self.assert_moves_only(first, self.taken(), {"part:dotnet-test"})
-        dotnet_script.write_bytes(original)
+        for part, filename in (("dotnet-test", "dotnet_test.py"), ("powershell-test", "action.yml")):
+            with self.subTest(part=part):
+                script = self.shared_folder / part / filename
+                original = script.read_bytes()
+                script.write_bytes(original + b"\n")
+                self.assert_moves_only(first, self.taken(), {f"part:{part}"})
+                script.write_bytes(original)
         # Changing the job of one part in pipeline.yml changes only that part's digest.
         write(workflow.parent, workflow.name, self.PIPELINE.replace("uses: $/actions/node-test", "uses: $/actions/node-test\n        with: {a: b}"))
         self.assert_moves_only(first, self.taken(), {"part:node-test"})
@@ -440,7 +443,7 @@ class SharedDigestTests(unittest.TestCase):
         write(workflow.parent, workflow.name, self.PIPELINE)
 
     def test_hygiene_digests_track_each_hygiene_check_s_scripts_pins_and_pipeline_steps(self) -> None:
-        for part in ("pipeline", "dotnet-test", "node-test", "python-tests"):
+        for part in self.PART_FOLDERS:
             shutil.copytree(SHARED_FOLDER / part, self.shared_folder / part, ignore=shutil.ignore_patterns("__pycache__"))
         workflow = self.shared_folder.parent / ".github" / "workflows" / "pipeline.yml"
         write(workflow.parent, workflow.name, self.PIPELINE)
@@ -487,7 +490,7 @@ class SharedDigestTests(unittest.TestCase):
         write(workflow.parent, workflow.name, self.PIPELINE)
 
     def test_a_part_job_that_the_pipeline_workflow_does_not_hold_as_expected_fails_the_digest(self) -> None:
-        for part in ("pipeline", "dotnet-test", "node-test", "python-tests"):
+        for part in self.PART_FOLDERS:
             shutil.copytree(SHARED_FOLDER / part, self.shared_folder / part, ignore=shutil.ignore_patterns("__pycache__"))
         workflow = self.shared_folder.parent / ".github" / "workflows" / "pipeline.yml"
         for name, text in (("missing", self.PIPELINE.replace("  node-test:\n", "  node-tests:\n")),
@@ -499,7 +502,7 @@ class SharedDigestTests(unittest.TestCase):
                 self.assertIn("the job of the part node-test cannot be found in ../.github/workflows/pipeline.yml", stdout + stderr)
 
     def test_a_part_digest_fails_loudly_when_its_part_folder_or_pipeline_workflow_is_missing(self) -> None:
-        for part in ("pipeline", "dotnet-test", "node-test", "python-tests"):
+        for part in self.PART_FOLDERS:
             shutil.copytree(SHARED_FOLDER / part, self.shared_folder / part, ignore=shutil.ignore_patterns("__pycache__"))
         workflow = self.shared_folder.parent / ".github" / "workflows" / "pipeline.yml"
         write(workflow.parent, workflow.name, self.PIPELINE)
@@ -531,7 +534,7 @@ class SharedDigestTests(unittest.TestCase):
                 timeouts_path.write_bytes(original_timeouts)
 
     def test_part_digests_include_time_limits_and_custom_setups(self) -> None:
-        for part in ("pipeline", "dotnet-test", "node-test", "python-tests"):
+        for part in self.PART_FOLDERS:
             shutil.copytree(SHARED_FOLDER / part, self.shared_folder / part, ignore=shutil.ignore_patterns("__pycache__"))
         workflow = self.shared_folder.parent / ".github" / "workflows" / "pipeline.yml"
         write(workflow.parent, workflow.name, self.PIPELINE)
@@ -560,7 +563,7 @@ class SharedDigestTests(unittest.TestCase):
         timeouts_path.write_bytes(original_timeouts)
 
     def test_part_digests_leave_out_what_no_part_job_runs(self) -> None:
-        for part in ("pipeline", "dotnet-test", "node-test", "python-tests"):
+        for part in self.PART_FOLDERS:
             shutil.copytree(SHARED_FOLDER / part, self.shared_folder / part, ignore=shutil.ignore_patterns("__pycache__"))
         workflow = self.shared_folder.parent / ".github" / "workflows" / "pipeline.yml"
         write(workflow.parent, workflow.name, self.PIPELINE)
@@ -613,7 +616,8 @@ class SharedDigestScopeTests(unittest.TestCase):
     """The digests that recording.py takes in a job and those that promote_v1.py takes from a commit name the same
     digests over the same files, on a committed copy of the shared CI's part folders."""
 
-    PARTS = ("recording", "suite-selection", "python-language-step", "repository-hygiene", "pipeline", "dotnet-test", "node-test", "python-tests")
+    PARTS = ("recording", "suite-selection", "python-language-step", "repository-hygiene", "pipeline",
+             "dotnet-test", "node-test", "powershell-test", "python-tests")
 
     @classmethod
     def setUpClass(cls) -> None:
@@ -672,6 +676,11 @@ class SharedDigestScopeTests(unittest.TestCase):
         for name in ("platform:linux", "platform:windows", "tool:gitleaks", "language:python", "part:custom", "part:dotnet-test",
                      "hygiene:actionlint", "hygiene:zizmor", "hygiene:zizmor-policy", "hygiene:packages", "hygiene:markdown", "hygiene:reuse"):
             self.assertIn(name, recorded)
+        self.assertLessEqual({
+            ".github/workflows/pipeline.yml#jobs.powershell-test",
+            "actions/pipeline/timeouts.json#powershell-test",
+            "actions/powershell-test/action.yml",
+        }, set(recorded["part:powershell-test"]))
         self.assertFalse([entry for entries in recorded.values() for entry in entries if "/consumer-kit/" in entry],
                          "no digest covers a consumer kit, which no job runs")
 
@@ -691,7 +700,7 @@ class SharedDigestScopeTests(unittest.TestCase):
 
     def test_both_read_the_same_job_text_and_a_comment_inside_a_job_keeps_the_rest_of_it(self) -> None:
         pipeline = (self.repo / ".github" / "workflows" / "pipeline.yml").read_text(encoding="utf-8")
-        parts = ["custom", "dotnet-test", "node-test", "python-test", "python-verify"]
+        parts = ["custom", "dotnet-test", "node-test", "powershell-test", "python-test", "python-verify"]
         recorded, promoted = self.part_job_texts(pipeline, parts)
         for part in parts:
             with self.subTest(part=part):
@@ -735,6 +744,9 @@ class SharedDigestScopeTests(unittest.TestCase):
                     promote_mod.commit_digests(copy, "HEAD")
                 expected_name = "dotnet-test" if "folder" in case else "timeouts.json" if "timeouts" in case else "pipeline.yml"
                 self.assertIn(expected_name, str(context.exception))
+                if case == "missing folder":
+                    with self.assertRaisesRegex(promote_mod.DigestScopeError, "dotnet-test"):
+                        promote_mod.commit_digests(copy, "HEAD", require_complete=False)
 
     def test_promote_v1_fails_loudly_on_unreadable_timeouts_and_handles_historical_base_commits(self) -> None:
         # Unreadable/malformed timeouts.json fails loudly in promote_v1.commit_digests.

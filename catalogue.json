@@ -141,6 +141,18 @@
       "audience": "consumer"
     },
     {
+      "name": "powershell-test",
+      "purpose": "Runs each selected PowerShell script in its own process from the repository root, in configuration order in one Linux job that fails if any script fails.",
+      "configuration": "actions/pipeline/schema/v1/parts/powershell-test.json",
+      "workflows": [],
+      "steps": ["actions/powershell-test"],
+      "required_checks": [],
+      "needs": "The pipeline and parts.powershell-test in .github/ci-config.yml with scripts, a nonempty ordered list. Each entry names a unique repository-relative .ps1 file in script and may list its other inputs in paths using the pipeline's path patterns. The script itself always counts as an input. Set paths to [] when the script has no other repository inputs. With paths omitted, the plan selects the entry because its inputs are unknown. The plan explains why each entry runs or skips. See actions/pipeline/schema/v1/parts/powershell-test.json for the settings.",
+      "applies": "A repository that runs the pipeline and has standalone PowerShell checks that run on Linux and report failure through a nonzero exit code.",
+      "consumer_kit": null,
+      "audience": "consumer"
+    },
+    {
       "name": "suite-selection",
       "purpose": "Runs only the test suites and entry files that a change can affect, from path lists recorded by the recording step, as the part suite-selection of the pipeline: selection in the plan job, the shared suite jobs that run the setups of the suite list and the selected entry files in Linux shards and one Windows job, and a job that stores the passed results of a pull request, with its result in the pipeline's verdict.",
       "configuration": "actions/pipeline/schema/v1/parts/suite-selection.json",

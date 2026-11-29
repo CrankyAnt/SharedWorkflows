@@ -74,6 +74,7 @@ SUITE_SELECTION_JOBS = "suite-selection-jobs"
 SUITE_SELECTION_LINUX = "suite-selection-linux"
 SUITE_SELECTION_WINDOWS = "suite-selection-windows"
 SUITE_SELECTION_RESULTS = "suite-selection-results"
+POWERSHELL_TEST = "powershell-test"
 DEFAULT_JOB_TIMEOUT_MINUTES = 10
 TIMEOUTS_FILE = PART_FOLDER / "timeouts.json"
 
@@ -118,6 +119,7 @@ PART_SHARED_INPUTS: dict[str, tuple[str, ...]] = {
     ),
     "dotnet-test": ("actions/dotnet-test/",),
     "node-test": ("actions/node-test/",),
+    POWERSHELL_TEST: ("actions/powershell-test/",),
 }
 PART_SHARED_EXCLUDED = ("consumer-kit",)
 
@@ -140,6 +142,7 @@ PART_DIGESTS: dict[str, tuple[str, ...]] = {
     "custom": ("part:custom",),
     "dotnet-test": ("part:dotnet-test",),
     "node-test": ("part:node-test",),
+    POWERSHELL_TEST: ("part:powershell-test",),
     "python-verify": ("part:python-verify", "language:python"),
     "python-test": ("part:python-test", "language:python"),
 }
@@ -472,6 +475,13 @@ def checked_configuration(text: str, versions: dict[int, SchemaVersion]) -> tupl
         found = release_kind_problems(kinds)
     if found:
         raise PlanError("\n".join(problem_text(problem, version) for problem in found))
+    scripts = document.get("parts", {}).get(POWERSHELL_TEST, {}).get("scripts", [])
+    seen = set()
+    for index, entry in enumerate(scripts):
+        script = entry["script"]
+        if script in seen:
+            raise PlanError(f"parts.{POWERSHELL_TEST}.scripts[{index}].script: names {script} more than once")
+        seen.add(script)
     return document, version
 
 
@@ -757,6 +767,14 @@ def own_fallbacks(decisions: dict) -> list[tuple[str, str]]:
     the detail of its notice, in the order of the parts."""
     found = []
     for name, entry in decisions.items():
+        if name == POWERSHELL_TEST:
+            for script, decision in entry.get("scripts", {}).items():
+                reason = decision["reason"]
+                key = ("inputs-unknown" if reason == INPUTS_UNKNOWN_REASON
+                       else next((counted for suffix, counted in PLAN_FALLBACKS.items() if reason.endswith(suffix)), None))
+                if key is not None and decision["run"]:
+                    found.append((key, f"`{name}` runs `{script}`: {reason}"))
+            continue
         reason = entry.get("reason") if isinstance(entry, dict) and entry.get("run") is True else None
         if not isinstance(reason, str):
             continue
@@ -764,6 +782,64 @@ def own_fallbacks(decisions: dict) -> list[tuple[str, str]]:
         if key is not None:
             found.append((key, f"`{name}` runs: {reason}"))
     return found
+
+
+def script_entries(config: object) -> dict[str, dict]:
+    """Index entries from a current or historical configuration by script path, in configuration order."""
+    scripts = config.get("scripts") if isinstance(config, dict) else None
+    if not isinstance(scripts, list):
+        return {}
+    return {entry["script"]: entry for entry in scripts if isinstance(entry, dict) and isinstance(entry.get("script"), str)}
+
+
+def powershell_script_reason(root: Path, script: str, entry: dict, before: dict, tested_before: dict | None,
+                             changed: list[str]) -> tuple[bool, str]:
+    """Decide a script whose inputs and change are known."""
+    if before.get(script) != entry or (tested_before is not None and tested_before.get(script) != entry):
+        return True, "its configuration changed"
+    try:
+        target = (root / script).resolve().relative_to(root.resolve()).as_posix()
+    except (OSError, RuntimeError, ValueError):
+        target = script
+    matched = next((path for path in changed if path in (script, target) or script.startswith(path + "/")), None)
+    matched = matched or first_match(entry["paths"], changed) or shared_input_changed(POWERSHELL_TEST, changed)
+    return (True, f"{matched} changed") if matched else (False, "no changed path matches its inputs")
+
+
+def plan_powershell_scripts(root: Path, change: ResolvedChange, part: dict, base_part: object, tested_base_part: object,
+                            edited: bool) -> list[dict]:
+    """Keep each script's decision and give the job only the selected paths."""
+    entries = script_entries(part["config"])
+    if not entries:
+        return []
+    before = script_entries(base_part)
+    tested_before = script_entries(tested_base_part) if change.tested_base is not None else None
+    force_reason = part["reason"] if part["run"] and part["reason"] != "switched on" else None
+    departures = []
+    decisions = {}
+    for script, entry in entries.items():
+        if "paths" not in entry:
+            departures.append({"part": POWERSHELL_TEST, "script": script, "reason": INPUTS_UNKNOWN_REASON})
+        if edited:
+            run, reason = False, part["reason"]
+        elif force_reason:
+            run, reason = True, force_reason
+        elif change.changed is None:
+            run, reason = True, CHANGED_FILES_UNKNOWN
+        elif "paths" not in entry:
+            run, reason = True, INPUTS_UNKNOWN_REASON
+        elif change.identical_reason is not None:
+            run, reason = False, change.identical_reason
+        else:
+            run, reason = powershell_script_reason(root, script, entry, before, tested_before, change.changed)
+        decisions[script] = {"run": run, "reason": reason}
+    selected = [script for script, decision in decisions.items() if decision["run"]]
+    part.update(run=bool(selected), scripts=decisions)
+    part["selected-scripts"] = selected
+    if selected or not part.get("reused") and not edited:
+        part["reason"] = f"selected {len(selected)} of {len(entries)} scripts"
+        part.pop("reused", None)
+    return departures
 
 
 def read_hygiene_fallbacks(path: str | None) -> dict[str, int]:
@@ -1113,6 +1189,9 @@ def make_plan(root: Path, versions: dict[int, SchemaVersion], base: str | None, 
                 suite_entry["reused"] = True
             else:
                 suite_entry.pop("reused", None)
+    if POWERSHELL_TEST in decisions:
+        departures += plan_powershell_scripts(root, change, decisions[POWERSHELL_TEST], base_parts.get(POWERSHELL_TEST),
+                                              tested_base_parts.get(POWERSHELL_TEST) if tested_base_parts is not None else None, edited)
     known = registered_workflows(before)
     result: dict = {
         "version": version.version,
@@ -1171,6 +1250,12 @@ def plan_markdown(plan: dict) -> str:
     for name, part in plan["parts"].items():
         status = "yes" if part["run"] else ("no (taken over)" if part.get("reused") is True else "no")
         lines.append(f"| `{name}` | {status} | {part['reason']} |")
+    scripts = plan["parts"].get(POWERSHELL_TEST, {}).get("scripts", {})
+    if scripts:
+        lines += ["", "### PowerShell scripts", "", "| Script | Runs | Reason |", "| --- | --- | --- |"]
+        for script, decision in scripts.items():
+            status = "yes" if decision["run"] else "no"
+            lines.append(f"| `{script}` | {status} | {decision['reason']} |")
     units = plan.get("units")
     if isinstance(units, dict) and units:
         lines += ["", "### Units", "", "| Unit | Runs | Reason |", "| --- | --- | --- |"]
@@ -1180,7 +1265,8 @@ def plan_markdown(plan: dict) -> str:
     departures = plan.get("departures")
     if isinstance(departures, list) and departures:
         lines += ["", "### Departures", ""]
-        lines += [f"- `{item['part']}`: {item['reason']}" for item in departures if isinstance(item, dict)]
+        lines += [f"- `{item['part']}`" + (f" `{item['script']}`" if "script" in item else "") + f": {item['reason']}"
+                  for item in departures if isinstance(item, dict)]
     unmatched = plan.get("unmatched-paths")
     if isinstance(unmatched, dict) and unmatched:
         lines += ["", "### Unmatched paths", ""]
@@ -1217,8 +1303,11 @@ def run_plan(options: argparse.Namespace) -> int:
         return 1
     for name, part in plan["parts"].items():
         print(f"{name}: {'runs' if part['run'] else 'does not run'} ({part['reason']})")
+        for script, decision in part.get("scripts", {}).items():
+            print(f"{name}: {script} {'runs' if decision['run'] else 'does not run'} ({decision['reason']})")
     for departure in plan.get("departures", []):
-        print(f"departure: {departure['part']} ({departure['reason']})")
+        script = " " + departure["script"] if "script" in departure else ""
+        print(f"departure: {departure['part']}{script} ({departure['reason']})")
     for reason, detail in own_fallbacks(plan["parts"]):
         print(fallback_notice(reason, detail))
     for part_name, patterns in plan.get("unmatched-paths", {}).items():

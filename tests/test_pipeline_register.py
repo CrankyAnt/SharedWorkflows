@@ -228,6 +228,24 @@ class SwitchOverTests(ConsumerFixture):
                 self.assertEqual(1, checked.status, checked.stdout)
                 self.assertIn("waits for the setting `runner-label` of the part `custom`, which exists now", checked.summary)
 
+    def test_a_temporary_workflow_or_free_job_waiting_for_powershell_test_must_switch_over(self) -> None:
+        self.schemas = SCHEMAS
+        for owner, configuration, removal in (
+            (f"The entry of `{TEMPORARY}`", self.WAITING.replace("fixture-build", "powershell-test"),
+             "remove the workflow and its entry"),
+            ("The free job, `parts.custom`,", "version: 1\nparts:\n  custom:\n    script: ci/check.sh\n"
+             "    request: 12\n    waits-for: powershell-test\n", "remove the work from the free job"),
+        ):
+            with self.subTest(owner=owner):
+                self.consumer({CONFIGURATION: configuration})
+                checked = self.check("register")
+                self.assertEqual(1, checked.status, checked.stdout + checked.stderr)
+                self.assertIn(f"{owner} waits for the part `powershell-test`, which exists now", checked.summary)
+                self.assertIn(f"switch the part on under `parts` in `{CONFIGURATION}`", checked.summary)
+                self.assertIn(removal, checked.summary)
+                self.assertIn("close the request #12", checked.summary)
+                self.assertIn(f"https://github.com/{SHARED}/blob/v1/catalogue.json", checked.summary)
+
     def test_an_entry_or_a_free_job_switches_over_to_the_dotnet_test_item_settings_in_the_real_schema(self) -> None:
         self.schemas = SCHEMAS
         for setting in ("console-runner", "configuration"):

@@ -4,6 +4,7 @@
   "custom": 10,
   "dotnet-test": 10,
   "node-test": 10,
+  "powershell-test": 10,
   "python-test": 10,
   "python-verify": 10,
   "suite-selection-linux": 10,
