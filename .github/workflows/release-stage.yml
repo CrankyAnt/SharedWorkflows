@@ -1,0 +1,90 @@
+name: Stage a local GitHub release
+
+on:
+  workflow_call:
+    inputs:
+      plan:
+        type: string
+        required: true
+    outputs:
+      receipt:
+        value: ${{ jobs.stage.outputs.receipt }}
+
+permissions: {}
+
+jobs:
+  stage:
+    runs-on: ubuntu-26.04
+    permissions:
+      checks: read
+      # GitHub requires push access to list drafts and download their assets.
+      contents: write
+    outputs:
+      receipt: ${{ steps.stage.outputs.receipt }}
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+      archive-sha256: ${{ steps.seal.outputs.archive-sha256 }}
+      transport-key: ${{ steps.seal.outputs.transport-key }}
+    steps:
+      - name: Load the release program from this workflow revision
+        id: resources
+        uses: $/actions/pipeline
+      - name: Check out the current signer policy and Git history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/${{ github.event.repository.default_branch || 'main' }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the submission and record the approved assets
+        id: stage
+        env:
+          RESOURCE_PATH: ${{ steps.resources.outputs.path }}
+          GITHUB_TOKEN: ${{ github.token }}
+          PLAN: ${{ inputs.plan }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch || 'main' }}
+        run: |
+          printf '%s' "$PLAN" > "$RUNNER_TEMP/release-plan.json"
+          PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" python3 "$RESOURCE_PATH/release.py" stage --plan "$RUNNER_TEMP/release-plan.json" --root . --default-branch "$DEFAULT_BRANCH" --files "$RUNNER_TEMP/release-files" --github-output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY"
+      - name: Encrypt the approved assets for the verifier
+        if: ${{ fromJSON(inputs.plan).parts['github-release'].verifier != '' }}
+        id: seal
+        shell: bash
+        env:
+          RUNNER_DIAGNOSTICS: ${{ vars.ACTIONS_RUNNER_DEBUG }}
+        run: |
+          # The runner prints values written to GITHUB_OUTPUT when step debugging is on.
+          if [[ -n "${RUNNER_DEBUG:-}" || "${RUNNER_DIAGNOSTICS,,}" == true ]]; then
+            echo '::error::Disable Actions debug logging before running local release verification.'
+            exit 1
+          fi
+          archive="$RUNNER_TEMP/release-files.tar.enc"
+          transport_key=$(openssl rand -hex 32)
+          tar -C "$RUNNER_TEMP/release-files" -cf - . |
+            RELEASE_TRANSPORT_KEY="$transport_key" openssl enc -aes-256-cbc -pbkdf2 -salt \
+              -pass env:RELEASE_TRANSPORT_KEY -out "$archive"
+          digest=$(sha256sum < "$archive")
+          printf 'archive-sha256=%s\ntransport-key=%s\n' "${digest%% *}" "$transport_key" >> "$GITHUB_OUTPUT"
+      - name: Upload the encrypted approved assets
+        if: ${{ fromJSON(inputs.plan).parts['github-release'].verifier != '' }}
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: encrypted-local-release-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/release-files.tar.enc
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  verify:
+    needs: stage
+    if: ${{ fromJSON(inputs.plan).parts['github-release'].verifier != '' }}
+    permissions:
+      contents: read
+    uses: $/.github/workflows/release-verifier.yml
+    with:
+      commit: ${{ fromJSON(inputs.plan).parts['github-release'].commit }}
+      verifier: ${{ fromJSON(inputs.plan).parts['github-release'].verifier }}
+      receipt: ${{ needs.stage.outputs.receipt }}
+      artifact-id: ${{ needs.stage.outputs.artifact-id }}
+      archive-sha256: ${{ needs.stage.outputs.archive-sha256 }}
+    secrets:
+      RELEASE_TRANSPORT_KEY: ${{ needs.stage.outputs.transport-key }}

@@ -21,13 +21,15 @@ CLASSES = {
     "ci.yml": {"class": "read", "events": {"pull_request", "push", "repository_dispatch"}, "calls": "pipeline.yml"},
     "automation.yml": {"class": "write", "events": {"workflow_run", "schedule", "workflow_dispatch", "issues"}, "calls": "automation.yml"},
     "release.yml": {"class": "release", "events": {"push", "workflow_dispatch"}, "calls": "release.yml",
-                    "rights": {"attestations": "write", "checks": "read", "contents": "write", "id-token": "write"},
-                    "previous_rights": {"attestations": "write", "contents": "write", "id-token": "write"}},
+                    "rights": {"attestations": "write", "checks": "read", "contents": "write", "id-token": "write"}},
 }
+APP_KEY = "PUBLICATION_CHECKS_APP_PRIVATE_KEY"
+RELEASE_APP_KEY = ("${{ github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && "
+                   "github.ref_name == github.event.repository.default_branch && secrets.PUBLICATION_CHECKS_APP_PRIVATE_KEY || '' }}")
 LEVELS = {"none": 0, "read": 1, "write": 2}
 
 
-def caller_problems(name: str, text: str, *, allow_previous: bool = False) -> list[str]:
+def caller_problems(name: str, text: str) -> list[str]:
     """Each way the text of a fixed caller breaks the rules of its trigger class."""
     rules = CLASSES[name]
     problems = []
@@ -53,15 +55,14 @@ def caller_problems(name: str, text: str, *, allow_previous: bool = False) -> li
             problems.append(f"{name}: the job {job_name} inherits every secret")
         elif isinstance(job.get("secrets"), dict):
             problems += [f"{name}: the secret {secret} is not passed under its own name" for secret, value in job["secrets"].items()
-                         if value != f"${{{{ secrets.{secret} }}}}"]
+                         if value != (RELEASE_APP_KEY if name == "release.yml" and secret == APP_KEY else f"${{{{ secrets.{secret} }}}}")]
         if not isinstance(job.get("permissions"), dict):
             problems.append(f"{name}: the job {job_name} states no permissions")
         elif rules["class"] == "read":
             problems += [f"{name}: the job {job_name} holds {scope}: {level} in the read class"
                          for scope, level in job["permissions"].items() if level != "read"]
         elif "rights" in rules:
-            allowed = (rules["rights"], rules["previous_rights"]) if allow_previous and "previous_rights" in rules else (rules["rights"],)
-            if job["permissions"] not in allowed:
+            if job["permissions"] != rules["rights"]:
                 rights = ", ".join(f"{scope}: {level}" for scope, level in rules["rights"].items())
                 problems.append(f"{name}: the job {job_name} does not hold exactly {rights}")
     return problems
@@ -107,7 +108,7 @@ class TemplateTests(unittest.TestCase):
     def test_every_previous_version_follows_the_rules_of_its_trigger_class(self) -> None:
         for name, text in previous_versions().items():
             with self.subTest(previous=name):
-                self.assertEqual([], caller_problems(name, text, allow_previous=True))
+                self.assertEqual([], caller_problems(name, text))
 
     def test_the_record_names_only_fixed_files_whose_previous_version_is_tracked_and_differs_from_the_template(self) -> None:
         record = json.loads(RECORD.read_text(encoding="utf-8"))
@@ -170,9 +171,27 @@ class TemplateTests(unittest.TestCase):
 
     def test_the_release_caller_runs_on_tag_pushes_only_and_by_hand(self) -> None:
         _, caller = read_workflow(REPOSITORY_ROOT / KIT / "release.yml")
-        self.assertEqual({"push": {"tags": '["**"]'}, "workflow_dispatch": None}, caller["on"])
-        self.assertEqual({"attestations": "write", "checks": "read", "contents": "write", "id-token": "write"}, caller["jobs"]["release"]["permissions"])
-        self.assertNotIn("secrets", caller["jobs"]["release"])
+        self.assertEqual({"push", "workflow_dispatch"}, set(caller["on"]))
+        self.assertEqual({"tags": '["**"]'}, caller["on"]["push"])
+        inputs = caller["on"]["workflow_dispatch"]["inputs"]
+        self.assertEqual(["tag"], list(inputs))
+        self.assertEqual(("string", "false"), (inputs["tag"]["type"], inputs["tag"]["required"]))
+        release = caller["jobs"]["release"]
+        self.assertEqual(CLASSES["release.yml"]["rights"], release["permissions"])
+        self.assertEqual({"tag": "${{ inputs.tag || '' }}"}, release["with"])
+        self.assertEqual({APP_KEY: RELEASE_APP_KEY}, release["secrets"])
+
+    def test_the_release_caller_supplies_the_app_key_only_on_a_default_branch_dispatch(self) -> None:
+        _, caller = read_workflow(REPOSITORY_ROOT / KIT / "release.yml")
+        expression = caller["jobs"]["release"]["secrets"][APP_KEY]
+        for event, ref_type, ref, expected in (("workflow_dispatch", "branch", "trunk", "app-key"),
+                                                ("workflow_dispatch", "branch", "feature", ""),
+                                                ("workflow_dispatch", "tag", "trunk", ""),
+                                                ("push", "tag", "trunk", "")):
+            with self.subTest(event=event, ref_type=ref_type, ref=ref):
+                context = {"github": {"event_name": event, "ref_type": ref_type, "ref_name": ref,
+                                      "event": {"repository": {"default_branch": "trunk"}}}, "secrets": {APP_KEY: "app-key"}}
+                self.assertEqual(expected, expression_value(expression, context))
 
     def test_a_caller_that_breaks_a_rule_is_named(self) -> None:
         ci, automation = self.templates["ci.yml"], self.templates["automation.yml"]
@@ -187,7 +206,7 @@ class TemplateTests(unittest.TestCase):
              ["automation.yml starts on pull_request, which is outside the write class"]),
             ("automation.yml", automation[:automation.index("  workflow_dispatch:\n")] + automation[automation.index("  issues:\n"):],
              ["automation.yml does not start on workflow_dispatch"]),
-            ("release.yml", self.templates["release.yml"].replace("  workflow_dispatch:\n", "  workflow_dispatch:\n  schedule:\n    - cron: \"0 0 * * *\"\n"),
+            ("release.yml", self.templates["release.yml"].replace("  workflow_dispatch:\n", "  schedule:\n    - cron: \"0 0 * * *\"\n  workflow_dispatch:\n"),
              ["release.yml starts on schedule, which is outside the release class"]),
             ("release.yml", self.templates["release.yml"].replace("      id-token: write\n", ""),
              ["release.yml: the job release does not hold exactly attestations: write, checks: read, contents: write, id-token: write"]),

@@ -33,13 +33,15 @@ class FixedCallerTemplatesTest(unittest.TestCase):
                 self.assertEqual([name.removesuffix(".yml")], list(caller["jobs"]))
                 self.assertEqual(f"CrankyAnt/SharedWorkflows/.github/workflows/{shared}@v1", caller["jobs"][name.removesuffix(".yml")]["uses"])
 
-    def test_the_read_caller_and_the_release_caller_pass_no_secret_and_the_write_caller_passes_its_secret_by_name(self) -> None:
-        for name in ("ci.yml", "release.yml"):
-            with self.subTest(template=name):
-                assert_caller_passes_no_secrets_and_runs_no_step(self, (KIT / name).read_text(encoding="utf-8"))
-        text, caller = read_yaml(KIT / "automation.yml")
-        self.assertEqual({"PUBLICATION_CHECKS_APP_PRIVATE_KEY": "${{ secrets.PUBLICATION_CHECKS_APP_PRIVATE_KEY }}"}, caller["jobs"]["automation"]["secrets"])
-        self.assertNotRegex(text, r"(?m)^\s*(?:- )?run:")
+    def test_the_read_caller_passes_no_secret_and_the_other_callers_pass_only_the_named_app_key(self) -> None:
+        assert_caller_passes_no_secrets_and_runs_no_step(self, (KIT / "ci.yml").read_text(encoding="utf-8"))
+        for job in ("automation", "release"):
+            with self.subTest(template=job):
+                text, caller = read_yaml(KIT / f"{job}.yml")
+                secrets = caller["jobs"][job]["secrets"]
+                self.assertEqual(["PUBLICATION_CHECKS_APP_PRIVATE_KEY"], list(secrets))
+                self.assertIn("secrets.PUBLICATION_CHECKS_APP_PRIVATE_KEY", secrets["PUBLICATION_CHECKS_APP_PRIVATE_KEY"])
+                self.assertNotRegex(text, r"(?m)^\s*(?:- )?run:")
 
     def test_the_read_caller_gives_the_check_ci_verdict_with_read_rights_only(self) -> None:
         _, caller = read_yaml(KIT / "ci.yml")

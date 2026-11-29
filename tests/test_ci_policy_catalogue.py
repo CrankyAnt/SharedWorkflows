@@ -207,6 +207,12 @@ class RequestTests(CatalogueFixture):
 
 
 class PageTests(CatalogueFixture):
+    def test_github_release_points_to_the_release_guide_in_its_consumer_kit(self) -> None:
+        release = self.entries["github-release"]
+        guide = f"{release['consumer_kit']}/docs/agents/release.md"
+        self.assertIn(guide, release["needs"])
+        self.assertTrue((REPOSITORY_ROOT / guide).is_file())
+
     def setUp(self) -> None:
         super().setUp()
         self.fragments = current_fragments()
@@ -261,6 +267,8 @@ class PageTests(CatalogueFixture):
         for part, fragment in self.fragments.items():
             with self.subTest(part=part):
                 expected = [f".github/workflows/{fragment['workflow']}"] if "workflow" in fragment else []
+                if part == "github-release":
+                    expected += [".github/workflows/release-stage.yml", ".github/workflows/release-verifier.yml"]
                 self.assertEqual(expected, self.entries[part]["workflows"])
                 self.assertEqual([], self.entries[part]["required_checks"], "the pipeline's verdict is the one required check")
 

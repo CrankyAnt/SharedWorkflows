@@ -10,13 +10,14 @@
     common options: [--api-url URL] [--kit DIR] [--schemas DIR] [--ruleset FILE] [--merge-settings FILE]
                     [--summary FILE] [--now TIME]
 
-``sync`` compares, for every repository it reaches, the fixed callers and the CI guide with their templates in
-the consumer kit, ``.github/dependabot.yml`` with the file generated from the configuration file, the default-branch
+``sync`` compares the fixed callers and the CI guide with their templates in the consumer kit. It also maintains the
+release guide for a repository that uses ``github-release`` or already has a release guide. It compares
+``.github/dependabot.yml`` with the file generated from the configuration file, the default-branch
 ruleset with the ruleset template and the merge settings with ``merge-settings.json``. For file differences it opens one
 pull request on the sync's branch, which the kit's record names, requests auto-merge and stops: it waits for nothing.
 A pull request that is already open keeps its number; its branch moves when the files it should hold changed. Of the
 CI guide only the part up to and including the heading ``## Repository choices``, which closes its template, is
-compared and replaced: what a repository recorded below that heading stays.
+compared and replaced. The release guide preserves the repository's instructions below ``## Repository instructions``.
 
 Without ``--local`` the sync runs with the installation token of the sync App in ``GH_TOKEN`` and reaches the
 repositories of that installation, which it asks GitHub for. A settings difference is reported, never changed. With
@@ -76,6 +77,10 @@ MERGE_SETTINGS = PART_FOLDER / "merge-settings.json"
 ADOPTION = PART_FOLDER / "adoption.json"
 SHARED_SURFACE = PART_FOLDER.parent / "repository-hygiene" / "shared-surface.json"
 CI_GUIDE, WORKFLOWS = consumer_checks.CI_GUIDE, consumer_checks.WORKFLOWS
+RELEASE_GUIDE = "docs/agents/release.md"
+RELEASE_GUIDE_MARKER = b"<!-- Shared Workflows manages this release guide -->"
+RELEASE_INSTRUCTIONS = b"## Repository instructions\n"
+RELEASE_INSTRUCTIONS_HEADING = re.compile(rb"^## Repository instructions\r?(?:\n|$)", re.MULTILINE)
 DEPENDABOT_FILE, DEPENDABOT_OTHER_NAME = consumer_checks.DEPENDABOT_FILE, consumer_checks.DEPENDABOT_OTHER_NAME
 REQUIRED_CHECK = "ci / verdict"
 REQUEST_LABEL = "shared-ci"
@@ -204,6 +209,7 @@ class Templates:
     workflows."""
 
     fixed: dict[str, bytes]
+    release_guide: bytes | None
     branch: str
     shared: str
     versions: dict
@@ -253,12 +259,15 @@ def read_templates(options: argparse.Namespace) -> Templates:
     guide = consumer_checks.read_bytes(kit / CI_GUIDE)
     if guide is not None:
         fixed[CI_GUIDE] = guide
+    release_guide = consumer_checks.read_bytes(kit / RELEASE_GUIDE)
+    if release_guide is not None and not (release_guide.startswith(RELEASE_GUIDE_MARKER + b"\n") and release_guide.endswith(RELEASE_INSTRUCTIONS)):
+        raise SetupError(f"{kit / RELEASE_GUIDE} must start with the managed guide marker and end with the heading ## Repository instructions")
     surface = read_json(Path(options.shared_surface), "the shared surface")
     surface_paths = surface.get("paths")
     if not isinstance(surface_paths, list) or not all(isinstance(path, str) for path in surface_paths):
         raise SetupError(f"the shared surface {options.shared_surface}: expected a list under paths")
     shared_workflows = frozenset(path for path in surface_paths if path.startswith(f"{WORKFLOWS}/"))
-    return Templates(fixed, branch, shared, versions, expected_ruleset(Path(options.ruleset)),
+    return Templates(fixed, release_guide, branch, shared, versions, expected_ruleset(Path(options.ruleset)),
                      read_json(Path(options.merge_settings), "the merge settings"), shared_workflows)
 
 
@@ -480,6 +489,17 @@ def read_snapshot(api: Api, repository: str, default: str, paths: list[str], bra
     return Snapshot(target["oid"], target["tree"]["oid"], files, workflows, pull, requests)
 
 
+def release_guide_for(template: bytes | None, held: bytes | None, configuration: dict | None) -> bytes | None:
+    """Keep the repository's instructions, including a pre-existing guide without a managed heading."""
+    if template is None:
+        return held
+    if held is None:
+        return template if "github-release" in (configuration or {}).get("parts", {}) else None
+    managed = held.startswith((RELEASE_GUIDE_MARKER + b"\n", RELEASE_GUIDE_MARKER + b"\r\n"))
+    heading = RELEASE_INSTRUCTIONS_HEADING.search(held) if managed else None
+    return template + (held[heading.end():] if heading else b"\n" + held)
+
+
 def file_changes(files: dict[str, bytes | None], templates: Templates, configuration_text: bytes, notes: list[str]) -> dict[str, bytes | None]:
     """The files of the snapshot that differ from what the templates and the configuration file give."""
     changes: dict[str, bytes | None] = {}
@@ -491,12 +511,18 @@ def file_changes(files: dict[str, bytes | None], templates: Templates, configura
                 changes[path] = consumer_checks.ci_guide_for(content, held)
         elif held != content:
             changes[path] = content
-    held, other = files.get(DEPENDABOT_FILE), files.get(DEPENDABOT_OTHER_NAME)
     try:
         configuration, _ = plan.checked_configuration(configuration_text.decode("utf-8"), templates.versions)
     except (plan.PlanError, UnicodeDecodeError) as error:
+        configuration = None
         notes.append(f"`{plan.CONFIGURATION}` cannot be used, so `{DEPENDABOT_FILE}` was not compared: {'; '.join(str(error).splitlines())}.")
+    release_guide = files.get(RELEASE_GUIDE)
+    expected_guide = release_guide_for(templates.release_guide, release_guide, configuration)
+    if expected_guide != release_guide:
+        changes[RELEASE_GUIDE] = expected_guide
+    if configuration is None:
         return changes
+    held, other = files.get(DEPENDABOT_FILE), files.get(DEPENDABOT_OTHER_NAME)
     ecosystems = configuration.get("dependabot") or {}
     if not ecosystems:
         notes += [f"`{name}` exists, but `{plan.CONFIGURATION}` states no Dependabot ecosystems; the repository states them or removes the file."
@@ -513,8 +539,8 @@ def file_changes(files: dict[str, bytes | None], templates: Templates, configura
 def sync_body(changes: dict[str, bytes | None], shared: str) -> str:
     lines = [f"The sync of `{shared}` brings these files in line with their templates at `v1` and with the configuration file:", ""]
     lines += [f"- `{path}`{' (removed)' if content is None else ''}" for path, content in sorted(changes.items())]
-    lines += ["", "The fixed callers and the CI guide equal their templates byte for byte in every repository; "
-              f"`{DEPENDABOT_FILE}` is generated from `dependabot` in `{plan.CONFIGURATION}`. This pull request merges itself once its required checks pass."]
+    lines += ["", "The fixed callers and the managed sections of guides follow their templates. "
+              f"Sync generates `{DEPENDABOT_FILE}` from `dependabot` in `{plan.CONFIGURATION}`. This pull request merges itself once its required checks pass."]
     return "\n".join(lines) + "\n"
 
 
@@ -638,6 +664,8 @@ def sync_repository(api: Api, repository: str, templates: Templates, options: ar
         return
     default = held.get("default_branch") or "main"
     paths = [plan.CONFIGURATION, *templates.fixed, DEPENDABOT_FILE, DEPENDABOT_OTHER_NAME]
+    if templates.release_guide is not None:
+        paths.append(RELEASE_GUIDE)
     snapshot = read_snapshot(api, repository, default, paths, templates.branch, include_requests=bool(options.own_repository))
     configuration = snapshot.files.get(plan.CONFIGURATION)
     if configuration is None:
@@ -1005,6 +1033,11 @@ def run_adopt(options: argparse.Namespace) -> int:
     changes: dict[str, bytes | None] = {**templates.fixed, plan.CONFIGURATION: text.encode("utf-8"), **{path: None for path in replaced}}
     if CI_GUIDE in templates.fixed:
         changes[CI_GUIDE] = consumer_checks.ci_guide_for(templates.fixed[CI_GUIDE], api.file(repository, CI_GUIDE, default))
+    if templates.release_guide is not None:
+        held_guide = api.file(repository, RELEASE_GUIDE, default)
+        new_guide = release_guide_for(templates.release_guide, held_guide, document)
+        if new_guide != held_guide:
+            changes[RELEASE_GUIDE] = new_guide
     if ecosystems:
         changes[DEPENDABOT_FILE] = consumer_checks.dependabot_text(ecosystems, templates.shared).encode("utf-8")
         changes.update({DEPENDABOT_OTHER_NAME: None} if files[DEPENDABOT_OTHER_NAME] is not None else {})

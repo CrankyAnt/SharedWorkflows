@@ -428,8 +428,35 @@ def read_configuration(text: str) -> dict:
     return document
 
 
+def local_release_value_problems(values: dict, path: tuple) -> list[Problem]:
+    """Check that the player files and archive declarations can describe one draft."""
+    from local_submission import ARCHIVE_SUFFIXES, RESERVED_ASSETS
+
+    found = []
+    files = values["files"]
+    archives = values.get("archives", {})
+    seen: set[str] = set()
+    for index, name in enumerate(files):
+        file_path = (*path, "files", index)
+        folded = name.lower()
+        if folded in RESERVED_ASSETS:
+            found.append(Problem(file_path, f"{name!r} is reserved for a release record or evidence"))
+        if folded in seen:
+            found.append(Problem(file_path, f"{name!r} duplicates a player file name without case"))
+        seen.add(folded)
+        if folded.endswith(ARCHIVE_SUFFIXES) and name not in archives:
+            found.append(Problem(file_path, f"{name!r} requires an archive declaration"))
+    player_files = set(files)
+    for name in archives:
+        if name not in player_files:
+            found.append(Problem((*path, "archives", name), "must name an exact player file in `files`"))
+    return found
+
+
 def release_value_problems(values: dict, path: tuple, *, scope: str = "part") -> list[Problem]:
     """Check the package-job settings and the file names used for assets."""
+    if "local-build" in values:
+        return local_release_value_problems(values["local-build"], (*path, "local-build"))
     found = []
     if "script" not in values:
         found += [Problem((*path, key), f"names {what} `script`, which the {scope} does not state")

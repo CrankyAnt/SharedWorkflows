@@ -1,0 +1,89 @@
+name: Verify a local GitHub release
+
+on:
+  workflow_call:
+    inputs:
+      commit:
+        type: string
+        required: true
+      verifier:
+        type: string
+        required: true
+      receipt:
+        type: string
+        required: true
+      artifact-id:
+        type: string
+        required: true
+      archive-sha256:
+        type: string
+        required: true
+    secrets:
+      RELEASE_TRANSPORT_KEY:
+        required: true
+
+permissions: {}
+
+jobs:
+  verify:
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+    steps:
+      - name: Check the artifact identifier
+        shell: bash
+        env:
+          ARTIFACT_ID: ${{ inputs.artifact-id }}
+        run: |
+          if [[ ! "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]; then
+            echo '::error::The encrypted release artifact has no valid identifier.'
+            exit 1
+          fi
+      - name: Download the encrypted approved assets from this run
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ inputs.artifact-id }}
+          path: ${{ runner.temp }}/encrypted-release-files
+      - name: Check the encrypted archive digest and extract the assets
+        shell: bash
+        env:
+          ARCHIVE_SHA256: ${{ inputs.archive-sha256 }}
+          RELEASE_TRANSPORT_KEY: ${{ secrets.RELEASE_TRANSPORT_KEY }}
+        run: |
+          archive="$RUNNER_TEMP/encrypted-release-files/release-files.tar.enc"
+          digest=$(sha256sum < "$archive")
+          if [[ "${digest%% *}" != "$ARCHIVE_SHA256" ]]; then
+            echo '::error::The encrypted release archive differs from the staged archive.'
+            exit 1
+          fi
+          if [[ ! "$RELEASE_TRANSPORT_KEY" =~ ^[0-9a-f]{64}$ ]]; then
+            echo '::error::The encrypted release archive has no valid transport key.'
+            exit 1
+          fi
+          transport_key=$RELEASE_TRANSPORT_KEY
+          unset RELEASE_TRANSPORT_KEY
+          mkdir -- "$RUNNER_TEMP/release-files"
+          RELEASE_TRANSPORT_KEY="$transport_key" openssl enc -d -aes-256-cbc -pbkdf2 \
+            -pass env:RELEASE_TRANSPORT_KEY -in "$archive" |
+            tar -C "$RUNNER_TEMP/release-files" --no-same-owner --no-same-permissions -xf -
+      - name: Load the release program from this workflow revision
+        id: resources
+        uses: $/actions/pipeline
+      - name: Verify the extracted assets against the staged receipt
+        shell: bash
+        env:
+          RESOURCE_PATH: ${{ steps.resources.outputs.path }}
+          RECEIPT: ${{ inputs.receipt }}
+        run: |
+          printf '%s' "$RECEIPT" > "$RUNNER_TEMP/release-receipt.json"
+          PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" python3 "$RESOURCE_PATH/release.py" verify-staged --receipt "$RUNNER_TEMP/release-receipt.json" --files "$RUNNER_TEMP/release-files"
+      - name: Check out the consumer verifier from the tagged commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.commit }}
+          persist-credentials: false
+      - name: Run the consumer verifier on the approved assets
+        shell: bash
+        env:
+          VERIFIER: ${{ inputs.verifier }}
+        run: bash -- "$VERIFIER" "$RUNNER_TEMP/release-files"

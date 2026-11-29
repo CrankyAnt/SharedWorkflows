@@ -64,6 +64,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -77,6 +78,7 @@ from typing import Iterator, TypeGuard
 PART_FOLDER = Path(__file__).resolve().parent
 sys.path.insert(0, str(PART_FOLDER))
 import plan  # noqa: E402
+from local_submission import SubmissionError, VERIFICATION_RECORD, expected_assets, sha256, validate_submission  # noqa: E402
 
 PART = "github-release"
 TAG_PREFIX = "refs/tags/"
@@ -164,7 +166,7 @@ def select_kind(values: dict, tag: str) -> tuple[ReleaseKind, list[ReleaseKind]]
     return matches[0], kinds
 
 
-def preflight_match(schemas: Path, ref: str, sha: str, repository: str, api_url: str, token: str | None) -> str:
+def preflight_match(schemas: Path, ref: str, sha: str, repository: str, api_url: str, token: str | None, *, manual: bool = False) -> str:
     """Decide before cloning whether ``ref`` matches a configured release part; returns the matching tag name,
     raises NoRelease when nothing is published and ReleaseError when the configuration cannot be read or used."""
     if not ref.startswith(TAG_PREFIX) or len(ref) == len(TAG_PREFIX):
@@ -193,12 +195,48 @@ def preflight_match(schemas: Path, ref: str, sha: str, repository: str, api_url:
     parts = plan.stated_parts(configuration)
     if PART not in parts:
         raise NoRelease(f"`{plan.CONFIGURATION}` does not switch the part `{PART}` on")
-    select_kind(parts[PART], tag)
+    selected, _ = select_kind(parts[PART], tag)
+    require_release_event(selected.values, tag, manual)
     return tag
 
 
+def require_release_event(values: dict, tag: str, manual: bool) -> None:
+    if "local-build" in values and not manual:
+        raise NoRelease(f"the local-build kind `{display_name(values['name'])}` requires a manual dispatch")
+    if manual and "local-build" not in values:
+        raise ReleaseError(f"the selected tag `{tag}` does not match a local-build release kind.")
+
+
+def dispatch_ref(ref: str, default_branch: str, dispatch_tag: str) -> str:
+    if not dispatch_tag:
+        return ref
+    if ref != f"refs/heads/{default_branch}":
+        raise ReleaseError("start a local-build dispatch on the protected default branch.")
+    if dispatch_tag.startswith("refs/") or any(character.isspace() for character in dispatch_tag):
+        raise ReleaseError("enter the tag name without the refs/tags/ prefix.")
+    return TAG_PREFIX + dispatch_tag
+
+
+def dispatch_commit(repository_url: str, tag: str, token: str | None) -> str:
+    what = f"resolving the selected tag `{tag}`"
+    ref = step(what, "GET", f"{repository_url}/git/ref/tags/{urllib.parse.quote(tag, safe='/')}", token)
+    target = ref.get("object") if isinstance(ref, dict) else None
+    for depth in range(TAG_DEPTH + 1):
+        if not isinstance(target, dict) or not isinstance(target.get("sha"), str) or not re.fullmatch(r"[0-9a-f]{40}", target["sha"]):
+            break
+        if target.get("type") == "commit" and depth:
+            return target["sha"]
+        if target.get("type") != "tag" or depth == TAG_DEPTH:
+            break
+        tagged = step(what, "GET", f"{repository_url}/git/tags/{target['sha']}", token)
+        if depth == 0 and (not isinstance(tagged, dict) or tagged.get("tag") != tag):
+            raise ReleaseError(f"{what} failed: the tag object names a different tag.")
+        target = tagged.get("object") if isinstance(tagged, dict) else None
+    raise ReleaseError(f"{what} failed: an annotated tag naming a commit is required.")
+
+
 def make_plan(root: Path, schemas: Path, ref: str, default_branch: str, repository: str = "", api_url: str = "https://api.github.com",
-              token: str | None = None) -> dict:
+              token: str | None = None, *, manual: bool = False) -> dict:
     """The decision for a run that publishes; NoRelease for a run that is no release and ReleaseError for one that fails."""
     if not ref.startswith(TAG_PREFIX) or len(ref) == len(TAG_PREFIX):
         raise NoRelease("the run is not for a tag")
@@ -206,11 +244,16 @@ def make_plan(root: Path, schemas: Path, ref: str, default_branch: str, reposito
     settings, version = release_configuration(root, schemas)
     selected, kinds = select_kind(settings, tag)
     values = selected.values
+    local = values.get("local-build")
+    require_release_event(values, tag, manual)
     named = "release-kinds" in settings
     problems = [] if named else value_problems(values)
     if problems:
         raise ReleaseError(f"`{plan.CONFIGURATION}` cannot be used:\n" + "\n".join(f"- {line}" for line in problems))
-    tag_object, commit = verified_tag(root, tag, settings["allowed-signers"], default_branch)
+    if local:
+        tag_object, commit = tag_identity(root, tag)
+    else:
+        tag_object, commit = verified_tag(root, tag, settings["allowed-signers"], default_branch)
     if named:
         tagged_config = plan.git(root, "cat-file", "blob", f"{commit}:{plan.CONFIGURATION}")
         if tagged_config.returncode != 0 or tagged_config.stdout != (root / plan.CONFIGURATION).read_text(encoding="utf-8"):
@@ -220,7 +263,7 @@ def make_plan(root: Path, schemas: Path, ref: str, default_branch: str, reposito
     check_verdict(f"{api_url.rstrip('/')}/repos/{repository}", commit, token)
     if "notes" in values:
         tracked_notes(root, commit, values["notes"])
-    if named and "script" not in values:
+    if named and not local and "script" not in values:
         check_tracked_assets(root, commit, values["files"])
     history = earlier_tags(root, commit, tag if named else None)
     if named:
@@ -228,9 +271,9 @@ def make_plan(root: Path, schemas: Path, ref: str, default_branch: str, reposito
     else:
         historical = {"earlier-tags": [record.name for record in history if selected.matching_pattern(record.name)]}
     return {
-        "run": True,
+        "run": not bool(local),
         "reason": f"the tag `{tag}` matches `{selected.matching_pattern(tag)}` "
-                  "and carries a valid signature of an allowed key",
+                  + ("and was selected by manual dispatch" if local else "and carries a valid signature of an allowed key"),
         "tag": tag,
         "tag-object": tag_object,
         "commit": commit,
@@ -240,7 +283,8 @@ def make_plan(root: Path, schemas: Path, ref: str, default_branch: str, reposito
         "notes": values.get("notes", ""),
         "runner": values.get("runner-label", DEFAULT_RUNNER),
         "setups": [version.setups[setup] for setup in values.get("setups", [])],
-        "files": "\n".join(values["files"]),
+        "files": "\n".join((local or values)["files"]),
+        **({"local-build": True, "verifier": local.get("verifier", "")} if local else {}),
         **historical,
     }
 
@@ -286,16 +330,20 @@ def named_history(selected: ReleaseKind, kinds: list[ReleaseKind], history: list
     base = next(kind for kind in kinds if kind.values["name"] == base_name)
     earlier = []
     replacements = []
+    retention = []
     for tag in history:
         matching = [kind for kind in kinds if kind.matching_pattern(tag.name)]
         if matching == [base]:
             earlier.append(tag.name)
         if (values.get("replace-previous", False) and matching == [selected] and tag.tag_object and tag.older):
             replacements.append({"tag": tag.name, "tag-object": tag.tag_object, "commit": tag.commit})
+        if values.get("keep-releases") and tag.tag_object and tag.older:
+            retention.append({"tag": tag.name, "tag-object": tag.tag_object, "commit": tag.commit})
     return {"kind": values["name"], "draft": values.get("draft", False), "prerelease": values.get("prerelease", False),
             "latest": values.get("latest", False), "replace-previous": values.get("replace-previous", False),
             "notes-base": base_name, "notes-base-exclude-prereleases": not base.values.get("prerelease", False),
-            "earlier-tags": earlier, "replacement-tags": replacements}
+            "earlier-tags": earlier, "replacement-tags": replacements,
+            **({"keep-releases": values["keep-releases"], "retention-tags": retention} if "keep-releases" in values else {})}
 
 
 def check_tracked_assets(root: Path, commit: str, files: list[str]) -> None:
@@ -316,9 +364,43 @@ def value_problems(values: dict) -> list[str]:
     return [f"{plan.place(problem.path)}: {problem.message}" for problem in plan.release_value_problems(values, ("parts", PART))]
 
 
+@dataclass(frozen=True)
+class SignerPolicy:
+    branch: str
+    revision: str
+    path: str
+    contents: str
+
+
+def signer_policy(root: Path, schemas: Path, default_branch: str, signers: str | None = None,
+                  revision: str | None = None) -> SignerPolicy:
+    if revision is None:
+        result = plan.git(root, "rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{default_branch}^{{commit}}")
+        if result.returncode != 0:
+            raise ReleaseError(f"the checkout holds no default branch `origin/{default_branch}`, whose allowed-signers file decides.")
+        revision = result.stdout.strip()
+    if signers is None:
+        config = plan.git(root, "show", f"{revision}:{plan.CONFIGURATION}")
+        if config.returncode != 0:
+            raise ReleaseError(f"the default branch policy at `{revision}` holds no `{plan.CONFIGURATION}`.")
+        try:
+            document, _ = plan.checked_configuration(config.stdout, plan.schema_versions(schemas))
+            signers = plan.stated_parts(document)[PART]["allowed-signers"]
+        except (plan.PlanError, KeyError) as error:
+            raise ReleaseError(f"the default branch policy at `{revision}` does not configure allowed signers.") from error
+    shown = plan.git(root, "show", f"{revision}:{signers}")
+    if shown.returncode != 0:
+        raise ReleaseError(f"the default branch `{default_branch}` holds no file `{signers}` with the keys that may sign a release tag.")
+    return SignerPolicy(default_branch, revision, signers, shown.stdout)
+
+
 def verified_tag(root: Path, tag: str, signers: str, default_branch: str) -> tuple[str, str]:
-    """The verified tag object SHA and the commit it names, once its header names ``tag`` and its signature is one of a
-    key in the allowed-signers file of the default branch; a ReleaseError says why it is not."""
+    tag_object, commit, _ = verify_tag_at(root, tag, signer_policy(root, plan.SCHEMAS, default_branch, signers))
+    return tag_object, commit
+
+
+def tag_identity(root: Path, tag: str) -> tuple[str, str]:
+    """Resolve an annotated tag whose header names the requested tag."""
     ref = f"{TAG_PREFIX}{tag}"
     kind = plan.git(root, "cat-file", "-t", ref)
     if kind.returncode != 0:
@@ -339,24 +421,25 @@ def verified_tag(root: Path, tag: str, signers: str, default_branch: str) -> tup
             break
     if header_tag != tag:
         raise ReleaseError(f"the tag object `{tag_object}` names the tag `{header_tag or ''}`, not `{tag}`.")
-    branch = f"refs/remotes/origin/{default_branch}"
-    if plan.git(root, "rev-parse", "--verify", "--quiet", f"{branch}^{{commit}}").returncode != 0:
-        raise ReleaseError(f"the checkout holds no default branch `origin/{default_branch}`, whose allowed-signers file decides.")
-    shown = plan.git(root, "show", f"{branch}:{signers}")
-    if shown.returncode != 0:
-        raise ReleaseError(f"the default branch `{default_branch}` holds no file `{signers}` with the keys that may sign a release tag.")
-    with tempfile.TemporaryDirectory() as directory:
-        allowed = Path(directory) / "allowed_signers"
-        allowed.write_text(shown.stdout, encoding="utf-8", newline="\n")
-        verified = plan.git(root, "-c", "gpg.format=ssh", "-c", f"gpg.ssh.allowedSignersFile={allowed.as_posix()}", "-c", "gpg.ssh.revocationFile=", "verify-tag", tag_object)
-    if verified.returncode != 0:
-        detail = " ".join(line.strip() for line in (verified.stderr or "").splitlines() if line.strip())
-        raise ReleaseError(f"the tag `{tag}` carries no valid signature of a key in `{signers}` on the default branch `{default_branch}`."
-                           + (f" Git says: {detail}" if detail else ""))
     commit = plan.git(root, "rev-parse", "--verify", "--quiet", f"{tag_object}^{{commit}}")
     if commit.returncode != 0:
         raise ReleaseError(f"the tag `{tag}` names no commit.")
     return tag_object, commit.stdout.strip()
+
+
+def verify_tag_at(root: Path, tag: str, policy: SignerPolicy) -> tuple[str, str, str]:
+    """Verify the named tag and return its object, peeled commit and SSH key fingerprint."""
+    tag_object, commit = tag_identity(root, tag)
+    with tempfile.TemporaryDirectory() as directory:
+        allowed = Path(directory) / "allowed_signers"
+        allowed.write_text(policy.contents, encoding="utf-8", newline="\n")
+        verified = plan.git(root, "-c", "gpg.format=ssh", "-c", f"gpg.ssh.allowedSignersFile={allowed.as_posix()}", "-c", "gpg.ssh.revocationFile=", "verify-tag", tag_object)
+    fingerprint = re.search(r'(?m)^Good "git" signature for .+ with \S+ key (SHA256:[A-Za-z0-9+/]+)\s*$', verified.stderr or "")
+    if verified.returncode != 0 or fingerprint is None:
+        detail = " ".join(line.strip() for line in (verified.stderr or "").splitlines() if line.strip())
+        raise ReleaseError(f"the tag `{tag}` carries no valid signature of a key in `{policy.path}` on the default branch `{policy.branch}`."
+                           + (f" Git says: {detail}" if detail else ""))
+    return tag_object, commit, fingerprint[1]
 
 
 def notes_text(data: bytes, path: str, commit: str) -> str:
@@ -384,9 +467,20 @@ def append(path: str | None, text: str) -> None:
 
 def run_preflight(options: argparse.Namespace) -> int:
     title = "## Release"
+    selected = options.dispatch_tag if options.event_name == "workflow_dispatch" else ""
     try:
-        tag = preflight_match(Path(options.schemas), options.ref, options.sha, options.repository, options.api_url, os.environ.get("GITHUB_TOKEN"))
+        token = os.environ.get("GITHUB_TOKEN")
+        ref = dispatch_ref(options.ref, options.default_branch, selected)
+        sha = options.sha
+        if selected:
+            repository_url = f"{options.api_url.rstrip('/')}/repos/{options.repository}"
+            sha = dispatch_commit(repository_url, selected, token)
+        tag = preflight_match(Path(options.schemas), ref, sha, options.repository, options.api_url, token, manual=bool(selected))
     except NoRelease as no_release:
+        if selected:
+            print(f"The release failed: {no_release}.")
+            append(options.summary, f"{title}\n\n**Failed.** Nothing is published: {no_release}.\n")
+            return 1
         print(f"Nothing is published: {no_release}.")
         append(options.github_output, "match=false\nplan=" + json.dumps({"parts": {PART: {"run": False, "reason": str(no_release)}}}, separators=(",", ":")) + "\n")
         append(options.summary, f"{title}\n\nNothing is published: {no_release}.\n")
@@ -399,16 +493,23 @@ def run_preflight(options: argparse.Namespace) -> int:
         print(f"::error::{error}", file=sys.stderr)
         return 2
     print(f"The tag {tag} matches the release configuration.")
-    append(options.github_output, "match=true\n")
+    append(options.github_output, "match=true\n" + (f"checkout={sha}\n" if selected else ""))
     return 0
 
 
 def run_plan(options: argparse.Namespace) -> int:
     title = "## Release"
+    selected = options.dispatch_tag if options.event_name == "workflow_dispatch" else ""
     try:
-        decision = make_plan(Path(options.root), Path(options.schemas), options.ref, options.default_branch,
-                             options.repository, options.api_url, os.environ.get("GITHUB_TOKEN"))
+        ref = dispatch_ref(options.ref, options.default_branch, selected)
+        decision = make_plan(Path(options.root), Path(options.schemas), ref, options.default_branch,
+                             options.repository, options.api_url, os.environ.get("GITHUB_TOKEN"),
+                             manual=bool(selected))
     except NoRelease as no_release:
+        if selected:
+            print(f"The release failed: {no_release}.")
+            append(options.summary, f"{title}\n\n**Failed.** Nothing is published: {no_release}.\n")
+            return 1
         print(f"Nothing is published: {no_release}.")
         append(options.github_output, "plan=" + json.dumps({"parts": {PART: {"run": False, "reason": str(no_release)}}}, separators=(",", ":")) + "\n")
         append(options.summary, f"{title}\n\nNothing is published: {no_release}.\n")
@@ -422,9 +523,14 @@ def run_plan(options: argparse.Namespace) -> int:
         return 2
     print(f"The tag {decision['tag']} is released at commit {decision['commit']}.")
     append(options.github_output, "plan=" + json.dumps({"parts": {PART: decision}}, separators=(",", ":")) + "\n")
+    if decision.get("local-build"):
+        build = "The release uses the signed local-build submission in the staged draft."
+    elif decision["script"]:
+        build = f"The script `{decision['script']}` writes the files on `{decision['runner']}`."
+    else:
+        build = "The files are tracked files of the tagged commit."
     lines = [title, "", f"The tag `{decision['tag']}` is released at commit `{decision['commit']}`: {decision['reason']}.", "",
-             "The script `" + decision["script"] + "` writes the files on `" + decision["runner"] + "`." if decision["script"]
-             else "The files are tracked files of the tagged commit.", "", *[f"- `{path}`" for path in decision["config"]["files"]],
+             build, "", *[f"- `{path}`" for path in decision["files"].splitlines()],
              *(["", f"The release notes are the file `{decision['notes']}` of the tagged commit."] if decision["notes"] else [])]
     append(options.summary, "\n".join(lines) + "\n")
     return 0
@@ -462,7 +568,7 @@ def step(what: str, method: str, url: str, token: str | None, body: bytes | None
     return document
 
 
-def check_verdict(repository_url: str, commit: str, token: str | None) -> None:
+def check_verdict(repository_url: str, commit: str, token: str | None, *, require_actions: bool = False) -> dict:
     """Fail unless ``commit`` has a completed, passed ``ci / verdict`` check run from GitHub Actions."""
     what = f"reading the verdict `{VERDICT_CHECK}` of commit `{commit}`"
     query = urllib.parse.urlencode({"check_name": VERDICT_CHECK, "per_page": 100})
@@ -471,7 +577,7 @@ def check_verdict(repository_url: str, commit: str, token: str | None) -> None:
     if not isinstance(runs, list):
         raise ReleaseError(f"{what} failed: GitHub's answer holds no check runs.")
     matching = [item for item in runs if isinstance(item, dict) and item.get("name") == VERDICT_CHECK
-                and (not isinstance(item.get("app"), dict) or item["app"].get("id") == GITHUB_ACTIONS_APP_ID)]
+                and (item["app"].get("id") == GITHUB_ACTIONS_APP_ID if isinstance(item.get("app"), dict) else not require_actions)]
     run = max(matching, key=lambda item: item.get("id", 0), default=None)
     if run is None:
         raise ReleaseError(f"the commit `{commit}` has no completed `{VERDICT_CHECK}` check run.")
@@ -479,6 +585,18 @@ def check_verdict(repository_url: str, commit: str, token: str | None) -> None:
         raise ReleaseError(f"the `{VERDICT_CHECK}` check run of commit `{commit}` has not completed ({run.get('status')}).")
     if run.get("conclusion") != "success":
         raise ReleaseError(f"the `{VERDICT_CHECK}` check run of commit `{commit}` concluded `{run.get('conclusion')}`, not `success`.")
+    return run
+
+
+def local_verdict(repository_url: str, commit: str, token: str | None) -> dict:
+    check = check_verdict(repository_url, commit, token, require_actions=True)
+    url = urllib.parse.urlsplit(str(check.get("details_url", "")))
+    repository = repository_url.rsplit("/repos/", 1)[1]
+    match = re.fullmatch(rf"/{re.escape(repository)}/actions/runs/([0-9]+)/job/([0-9]+)/?", url.path, flags=re.IGNORECASE)
+    if not match or url.scheme != "https" or url.netloc != "github.com" or type(check.get("id")) is not int or check.get("head_sha") != commit:
+        raise ReleaseError(f"GitHub did not identify the Actions run of the passing verdict for `{commit}`.")
+    return {"run-id": int(match[1]), "job-id": int(match[2]), "check-id": check["id"],
+            "check": VERDICT_CHECK, "conclusion": "success", "url": url.geturl()}
 
 
 def check_tag(repository_url: str, tag: str, tag_object: str, commit: str, token: str | None) -> None:
@@ -710,13 +828,23 @@ def release_marker(kind: str, release_id: int, tag: dict) -> str:
     return RELEASE_MARKER.format(hashlib.sha256(identity.encode("utf-8")).hexdigest())
 
 
+def actions_bot(account: object) -> bool:
+    return isinstance(account, dict) and account.get("login") == "github-actions[bot]" and account.get("type") == "Bot"
+
+
 def owned_release(item: object, kind: str, tag: dict) -> TypeGuard[dict]:
     if not isinstance(item, dict) or item.get("draft") is not False or item.get("tag_name") != tag["tag"]:
         return False
     author, release_id, body = item.get("author"), item.get("id"), item.get("body")
-    return (isinstance(author, dict) and author.get("login") == "github-actions[bot]"
-            and author.get("type") == "Bot" and type(release_id) is int
-            and isinstance(body, str) and body.endswith("\n\n" + release_marker(kind, release_id, tag)))
+    if type(release_id) is not int or not isinstance(body, str) or not body.endswith("\n\n" + release_marker(kind, release_id, tag)):
+        return False
+    if actions_bot(author):
+        return True
+    assets = item.get("assets")
+    return item.get("immutable") is True and isinstance(assets, list) and any(
+        isinstance(asset, dict) and asset.get("name") == VERIFICATION_RECORD and asset.get("state") == "uploaded"
+        and actions_bot(asset.get("uploader")) for asset in assets
+    )
 
 
 def confirm_release(document: object, release_id: int, tag: str, draft: bool, prerelease: bool, assets: set[int]) -> None:
@@ -728,30 +856,90 @@ def confirm_release(document: object, release_id: int, tag: str, draft: bool, pr
         raise ReleaseError(f"GitHub did not confirm the expected release status and all of the uploaded assets for `{tag}` (release {release_id}).")
 
 
-def replace_previous_release(part: dict, listed: list[dict], repository_url: str, token: str | None, published_id: int) -> str | None:
-    """Delete only the nearest older release of this kind that the part published and whose verified tag still exists."""
+def previous_replacement(part: dict, listed: list[dict]) -> dict | None:
     by_tag = {item["tag_name"]: item for item in listed if item.get("draft") is False}
     for tag in part["replacement-tags"]:
         previous = by_tag.get(tag["tag"])
+        if owned_release(previous, part["kind"], tag):
+            return {**tag, "id": previous["id"]}
+    return None
+
+
+def replace_previous_release(part: dict, target: dict | None, repository_url: str, token: str | None, published_id: int) -> str:
+    """Remove the selected predecessor. Retrying the same target is safe after deletion."""
+    if target is None:
+        return ""
+    previous_id = target["id"]
+    address = f"{repository_url}/releases/{previous_id}"
+    what = f"removing the previous release `{target['tag']}` ({previous_id}) after publishing `{part['tag']}` ({published_id})"
+    try:
+        status, current = request("GET", address, token)
+        if status == 404:
+            return ""
+        if not owned_release(current, part["kind"], target) or current.get("id") != previous_id:
+            raise ReleaseError("the previous release changed before it could be removed")
+        check_tag(repository_url, target["tag"], target["tag-object"], target["commit"], token)
+        status, _ = request("DELETE", address, token)
+        if status != 204:
+            raise ReleaseError(f"HTTP {status}")
+    except ReleaseError as error:
+        raise PostPublicationError(f"{what} failed: {error}") from error
+    return f"Removed the previous release of the tag `{target['tag']}`."
+
+
+def retain_releases(part: dict, listed: list[dict], repository_url: str, token: str | None, published_id: int) -> list[str]:
+    """Count this publication first and remove only surplus proven predecessors, in release-history order."""
+    by_tag = {item["tag_name"]: item for item in listed if item.get("draft") is False}
+    remaining = part["keep-releases"] - 1
+    removed = []
+    for tag in part["retention-tags"]:
+        previous = by_tag.get(tag["tag"])
         if not owned_release(previous, part["kind"], tag):
             continue
-        previous_id = previous["id"]
-        address = f"{repository_url}/releases/{previous_id}"
-        what = f"removing the previous release `{tag['tag']}` ({previous_id}) after publishing `{part['tag']}` ({published_id})"
+        release_id = previous["id"]
+        url = f"{repository_url}/releases/{release_id}"
+        context = f"retaining releases after publishing `{part['tag']}` ({published_id}), checking `{tag['tag']}` ({release_id})"
         try:
-            check_tag(repository_url, tag["tag"], tag["tag-object"], tag["commit"], token)
-            status, current = request("GET", address, token)
+            status, current = request("GET", url, token)
             if status == 404:
-                return None
-            if not owned_release(current, part["kind"], tag) or current.get("id") != previous_id:
-                raise ReleaseError("the previous release changed before it could be removed")
-            status, _ = request("DELETE", address, token)
+                continue
+            if not owned_release(current, part["kind"], tag) or current["id"] != release_id:
+                raise ReleaseError("the predecessor release changed")
+            check_tag(repository_url, tag["tag"], tag["tag-object"], tag["commit"], token)
+            if remaining:
+                remaining -= 1
+                continue
+            status, _ = request("DELETE", url, token)
             if status != 204:
                 raise ReleaseError(f"HTTP {status}")
         except ReleaseError as error:
-            raise PostPublicationError(f"{what} failed: {error}") from error
-        return f"Removed the previous release of the tag `{tag['tag']}`."
-    return None
+            previous_results = " ".join(removed)
+            raise PostPublicationError(f"{context} failed: {error}. {previous_results}".rstrip()) from error
+        removed.append(f"Removed the release of the tag `{tag['tag']}` ({release_id}).")
+    return removed
+
+
+def publication_notes(part: dict, listed: list[dict], body_limit: int, repository_url: str, token: str | None) -> tuple[str, str]:
+    tag, kind = part["tag"], part.get("kind")
+    if part.get("notes"):
+        body = published_notes(repository_url, part["commit"], str(part["notes"]), token)
+        source = f"The release notes are the file `{part['notes']}` of the tagged commit."
+    else:
+        base = part.get("notes-base")
+        pages = iter([listed]) if kind else release_pages(repository_url, token)
+        previous = previous_release(part.get("earlier-tags", []), pages, part.get("notes-base-exclude-prereleases", False))
+        if base and previous is None:
+            raise ReleaseError(f"no reachable tag has a published release of the notes base kind `{display_name(base)}`. "
+                               "Set `notes` to a tracked release-notes file for the first release.")
+        generated = generated_notes(repository_url, tag, part["commit"], previous, token)
+        body = release_body(generated, repository_owner(repository_url, token), body_limit)
+        source = (f"The list of changes starts after the release of the tag `{previous}`." if previous
+                  else "The list of changes names no previous release.")
+    if len(body) > body_limit:
+        raise ReleaseError(f"the release notes exceed {body_limit} characters, the limit after reserving space for the publication marker.")
+    if kind and RELEASE_MARKER_END.search(body.rstrip()):
+        raise ReleaseError("the release notes end with a reserved publication marker. Remove that marker before preparing the release.")
+    return body, source
 
 
 def publish(part: dict, files: Path, repository: str, api_url: str, token: str | None) -> tuple[str, list[str], str]:
@@ -780,24 +968,7 @@ def publish(part: dict, files: Path, repository: str, api_url: str, token: str |
     if any(item["tag_name"] == tag for item in listed):
         raise ReleaseError(already_exists)
     body_limit = NOTES_LIMIT - (RELEASE_MARKER_LENGTH if kind and not draft_only else 0)
-    if part.get("notes"):
-        body = published_notes(repository_url, part["commit"], str(part["notes"]), token)
-        source = f"The release notes are the file `{part['notes']}` of the tagged commit."
-    else:
-        base = part.get("notes-base")
-        pages = iter([listed]) if kind else release_pages(repository_url, token)
-        previous = previous_release(part.get("earlier-tags", []), pages, part.get("notes-base-exclude-prereleases", False))
-        if base and previous is None:
-            raise ReleaseError(f"no reachable tag has a published release of the notes base kind `{display_name(base)}`. "
-                               "Set `notes` to a tracked release-notes file for the first release.")
-        generated = generated_notes(repository_url, tag, part["commit"], previous, token)
-        body = release_body(generated, repository_owner(repository_url, token), body_limit)
-        source = (f"The list of changes starts after the release of the tag `{previous}`." if previous
-                  else "The list of changes names no previous release.")
-    if len(body) > body_limit:
-        raise ReleaseError(f"the release notes exceed {body_limit} characters, the limit after reserving space for the publication marker.")
-    if kind and RELEASE_MARKER_END.search(body.rstrip()):
-        raise ReleaseError("the release notes end with a reserved publication marker. Remove that marker before preparing the release.")
+    body, source = publication_notes(part, listed, body_limit, repository_url, token)
     creation = {"tag_name": tag, "name": part.get("title") or tag, "body": body, "draft": True}
     if kind:
         creation.update(prerelease=prerelease, make_latest="false")
@@ -846,30 +1017,404 @@ def publish(part: dict, files: Path, repository: str, api_url: str, token: str |
         except ReleaseError as error:
             raise PostPublicationError(str(error)) from error
         if part.get("replace-previous"):
-            removed = replace_previous_release(part, listed, repository_url, token, draft_id)
+            target = previous_replacement(part, listed)
+            removed = replace_previous_release(part, target, repository_url, token, draft_id)
             if removed:
                 source += " " + removed
+        if part.get("keep-releases"):
+            source = " ".join([source, *retain_releases(part, listed, repository_url, token, draft_id)])
     return str(address or draft.get("html_url") or ""), names, source
+
+
+class AssetRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        target = urllib.parse.urlsplit(newurl)
+        if target.scheme != "https" or target.username is not None or target.password is not None:
+            raise ReleaseError("GitHub redirected the asset download to an invalid URL.")
+        # Downloads can redirect to signed storage URLs. The repository token stays at the API.
+        return urllib.request.Request(newurl, headers={"Accept": "application/octet-stream"})  # noqa: S310
+
+
+def fetch_asset(repository_url: str, asset_id: int, target: Path, token: str | None) -> str:
+    url = f"{repository_url}/releases/assets/{asset_id}"
+    headers = {"Accept": "application/octet-stream", "X-GitHub-Api-Version": "2022-11-28"}
+    query = urllib.request.Request(url, headers=headers)  # noqa: S310
+    if token:
+        query.add_unredirected_header("Authorization", f"Bearer {token}")
+    try:
+        with urllib.request.build_opener(AssetRedirect()).open(query, timeout=API_TIMEOUT) as response, target.open("xb") as output:
+            shutil.copyfileobj(response, output)
+    except (OSError, ValueError) as error:
+        raise ReleaseError(f"downloading `{target.name}` (asset {asset_id}) failed: {error}.") from error
+    return sha256(target)
+
+
+def local_release(part: dict, repository_url: str, token: str | None) -> tuple[dict, list[dict]]:
+    listed = [item for page in release_pages(repository_url, token) for item in page]
+    matches = [item for item in listed if item.get("tag_name") == part["tag"]]
+    if len(matches) != 1 or type(matches[0].get("id")) is not int:
+        raise ReleaseError(f"the tag `{part['tag']}` needs exactly one staged draft or completed release. Found {len(matches)}.")
+    return read_local_release(part, matches[0]["id"], repository_url, token), listed
+
+
+def read_local_release(part: dict, release_id: int, repository_url: str, token: str | None) -> dict:
+    what = f"reading the release of `{part['tag']}` ({release_id})"
+    release = step(what, "GET", f"{repository_url}/releases/{release_id}", token)
+    if (not isinstance(release, dict) or release.get("id") != release_id or release.get("tag_name") != part["tag"]
+            or type(release.get("draft")) is not bool):
+        raise ReleaseError(f"{what} failed: GitHub did not confirm the release identity.")
+    return release
+
+
+def local_assets(release_id: int, repository_url: str, token: str | None) -> dict[str, dict]:
+    found: dict[str, dict] = {}
+    ids: set[int] = set()
+    for page in range(1, sys.maxsize):
+        what = f"listing the assets of release {release_id}"
+        items = step(what, "GET", f"{repository_url}/releases/{release_id}/assets?per_page=100&page={page}", token)
+        if not isinstance(items, list):
+            raise ReleaseError(f"{what} failed: GitHub returned no asset list.")
+        for item in items:
+            if not isinstance(item, dict) or not isinstance(item.get("name"), str) or type(item.get("id")) is not int:
+                raise ReleaseError(f"{what} failed: GitHub returned an asset without an identity.")
+            name, asset_id = item["name"], item["id"]
+            if name in found or asset_id in ids:
+                raise ReleaseError(f"release {release_id} has a duplicate asset `{name}` ({asset_id}).")
+            found[name] = item
+            ids.add(asset_id)
+        if len(items) < 100:
+            return found
+    raise ReleaseError(f"could not finish listing release {release_id} assets.")
+
+
+def asset_difference(actual: set[str], expected: set[str], release_id: int) -> None:
+    if actual != expected:
+        missing = ", ".join(sorted(expected - actual)) or "none"
+        extra = ", ".join(sorted(actual - expected)) or "none"
+        raise ReleaseError(f"release {release_id} has a different asset set. Missing: {missing}. Extra: {extra}.")
+
+
+def download_submission(receipt: dict, directory: Path, repository_url: str, token: str | None) -> None:
+    directory.mkdir(parents=True, exist_ok=True)
+    for name, asset in receipt["files"].items():
+        if not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9_-])?", name) or type(asset.get("id")) is not int:
+            raise ReleaseError("the verification receipt has an invalid asset name or ID.")
+        digest = fetch_asset(repository_url, asset["id"], directory / name, token)
+        if "sha256" in asset and asset["sha256"] != digest:
+            raise ReleaseError(f"the bytes of `{name}` changed after the submission was verified.")
+        asset["sha256"] = digest
+
+
+def current_policy(root: Path, default_branch: str, repository_url: str, token: str | None) -> SignerPolicy:
+    policy = signer_policy(root, plan.SCHEMAS, default_branch)
+    check_policy_tip(policy, repository_url, token)
+    return policy
+
+
+def check_policy_tip(policy: SignerPolicy, repository_url: str, token: str | None) -> None:
+    branch = step("reading the default branch signer policy", "GET",
+                  f"{repository_url}/branches/{urllib.parse.quote(policy.branch, safe='')}", token)
+    head = branch.get("commit") if isinstance(branch, dict) else None
+    if not isinstance(branch, dict) or branch.get("protected") is not True:
+        raise ReleaseError(f"the signer policy branch `{policy.branch}` must be protected.")
+    if not isinstance(head, dict) or head.get("sha") != policy.revision:
+        raise ReleaseError(f"the signer policy on `{policy.branch}` changed during the run. Dispatch again with a fresh checkout.")
+
+
+def record_identity(part: dict, repository: str, release_id: int) -> dict:
+    return {"version": 1, "repository": repository, "kind": part["kind"], "tag": part["tag"],
+            "tag-object": part["tag-object"], "commit": part["commit"], "release-id": release_id}
+
+
+def read_hosted_record(release_id: int, asset: dict, repository_url: str, token: str | None) -> tuple[dict, str]:
+    if not actions_bot(asset.get("uploader")) or asset.get("state") != "uploaded":
+        raise ReleaseError(f"release {release_id} has no workflow-uploaded `{VERIFICATION_RECORD}`.")
+    with tempfile.TemporaryDirectory() as directory:
+        destination = Path(directory) / VERIFICATION_RECORD
+        digest = fetch_asset(repository_url, asset["id"], destination, token)
+        try:
+            return json.loads(destination.read_text(encoding="utf-8")), digest
+        except ValueError as error:
+            raise ReleaseError(f"release {release_id} has an invalid `{VERIFICATION_RECORD}`.") from error
+
+
+def verify_local_submission(part: dict, repository: str, root: Path, default_branch: str, release: dict,
+                            assets: dict[str, dict], files: Path, repository_url: str,
+                            token: str | None) -> tuple[dict, SignerPolicy, str, tuple[dict, str] | None]:
+    config = part["config"]["local-build"]
+    release_id = release["id"]
+    expected = expected_assets(config)
+    record_asset = assets.get(VERIFICATION_RECORD)
+    asset_difference(set(assets), expected | ({VERIFICATION_RECORD} if record_asset else set()), release_id)
+    if any(assets[name].get("state") != "uploaded" for name in expected):
+        raise ReleaseError(f"release {release_id} has a submitted asset whose upload is incomplete.")
+    policy = current_policy(root, default_branch, repository_url, token)
+    record_digest = None
+    record = None
+    if not release["draft"]:
+        if release.get("immutable") is not True or not owned_release(release, part["kind"], part) or not record_asset:
+            raise ReleaseError(f"release {release_id} is public and conflicts with the requested immutable publication.")
+        record, record_digest = read_hosted_record(release_id, record_asset, repository_url, token)
+        identity = record_identity(part, repository, release_id)
+        if not isinstance(record, dict) or any(record.get(key) != value for key, value in identity.items()):
+            raise ReleaseError(f"release {release_id} has a conflicting hosted verification record.")
+        record_policy = record.get("signer-policy")
+        revision = record_policy.get("revision") if isinstance(record_policy, dict) else None
+        if (not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{40}", revision)
+                or plan.git(root, "merge-base", "--is-ancestor", revision, policy.revision).returncode != 0):
+            raise ReleaseError(f"release {release_id} has no recorded signer policy in the protected default branch history.")
+        policy = signer_policy(root, plan.SCHEMAS, default_branch, revision=revision)
+    elif record_asset and not actions_bot(record_asset.get("uploader")):
+        raise ReleaseError(f"release {release_id} has a `{VERIFICATION_RECORD}` that the workflow did not upload.")
+    tag_object, commit, fingerprint = verify_tag_at(root, part["tag"], policy)
+    if (tag_object, commit) != (part["tag-object"], part["commit"]):
+        raise ReleaseError(f"the tag `{part['tag']}` changed after the release was planned.")
+    check_tag(repository_url, part["tag"], tag_object, commit, token)
+    receipt = {"release-id": release_id, "files": {name: {"id": assets[name]["id"]} for name in sorted(expected)}}
+    download_submission(receipt, files, repository_url, token)
+    with tempfile.TemporaryDirectory() as directory:
+        signer_list = Path(directory) / "allowed_signers"
+        signer_list.write_text(policy.contents, encoding="utf-8", newline="\n")
+        try:
+            checked = validate_submission(files, config, repository=repository, kind=part["kind"], tag_object=tag_object,
+                                          commit=commit, tag_fingerprint=fingerprint, allowed_signers=signer_list)
+        except SubmissionError as error:
+            raise ReleaseError(str(error)) from error
+    if checked != {name: asset["sha256"] for name, asset in receipt["files"].items()}:
+        raise ReleaseError(f"the verified files of release {release_id} differ from the downloaded assets.")
+    if record is not None and (record.get("files") != checked or record["signer-policy"] != policy_identity(policy, fingerprint)):
+        raise ReleaseError(f"the hosted verification record for release {release_id} differs from the approved submission or signer.")
+    return receipt, policy, fingerprint, (record, record_digest) if record is not None and record_digest is not None else None
+
+
+def policy_identity(policy: SignerPolicy, fingerprint: str) -> dict:
+    return {"revision": policy.revision, "path": policy.path, "fingerprint": fingerprint}
+
+
+def confirm_local_assets(release_id: int, expected: dict[str, str], repository_url: str, token: str | None) -> None:
+    assets = local_assets(release_id, repository_url, token)
+    asset_difference(set(assets), set(expected), release_id)
+    changed = []
+    for name, digest in expected.items():
+        actual = assets[name].get("digest")
+        if actual is None:
+            with tempfile.TemporaryDirectory() as directory:
+                actual = "sha256:" + fetch_asset(repository_url, assets[name]["id"], Path(directory) / name, token)
+        if assets[name].get("state") != "uploaded" or actual != "sha256:" + digest:
+            changed.append(f"{name} (expected sha256:{digest}, got {actual})")
+    if changed:
+        raise ReleaseError(f"the assets of release {release_id} differ from the approved files: " + "; ".join(changed))
+
+
+def check_immutability(repository_url: str, admin_token: str | None) -> None:
+    if not admin_token:
+        raise ReleaseError("the release workflow has no Administration: read installation token for the immutability check.")
+    enabled = step("checking repository release immutability", "GET", f"{repository_url}/immutable-releases", admin_token)
+    if not isinstance(enabled, dict) or enabled.get("enabled") is not True:
+        raise ReleaseError("GitHub did not confirm that immutable releases are enabled. The draft stays unpublished.")
+
+
+def upload_verification(release: dict, assets: dict[str, dict], record: bytes, repository_url: str, token: str | None) -> str:
+    digest = hashlib.sha256(record).hexdigest()
+    existing = assets.get(VERIFICATION_RECORD)
+    if existing:
+        if existing.get("state") == "uploaded":
+            _, old_digest = read_hosted_record(release["id"], existing, repository_url, token)
+            if digest == old_digest:
+                return digest
+        if existing.get("state") not in ("starter", "uploaded") or not actions_bot(existing.get("uploader")):
+            raise ReleaseError(f"release {release['id']} has a conflicting `{VERIFICATION_RECORD}`.")
+        step("removing the earlier hosted verification record", "DELETE", f"{repository_url}/releases/assets/{existing['id']}", token)
+    upload = str(release.get("upload_url", "")).split("{", 1)[0]
+    host = urllib.parse.urlsplit(upload)
+    api = urllib.parse.urlsplit(repository_url)
+    if host.scheme != api.scheme or host.netloc not in ({api.netloc, "uploads.github.com"} if api.scheme == "https" else {api.netloc}):
+        raise ReleaseError(f"GitHub did not give a trusted upload URL for release {release['id']}.")
+    query = urllib.parse.urlencode({"name": VERIFICATION_RECORD})
+    try:
+        step("uploading the hosted verification record", "POST", f"{upload}?{query}", token, record, "application/octet-stream")
+    except ReleaseError as error:
+        # GitHub can accept the upload even if the response is lost.
+        refreshed = local_assets(release["id"], repository_url, token).get(VERIFICATION_RECORD)
+        if not refreshed or refreshed.get("state") != "uploaded" or read_hosted_record(release["id"], refreshed, repository_url, token)[1] != digest:
+            raise ReleaseError(f"{error} The verification record upload was not confirmed. Dispatch again to resume release {release['id']}.") from error
+    return digest
+
+
+LOCAL_NOTES = ("\n\n## Release verification\n\n"
+               "The hosted workflow verified the signed tag and submission, the declared package contents, "
+               "the evidence signatures and the CI verdict for the tagged commit. See `verification.json`.\n\n"
+               "The maintainer's signed compatibility claims and tested versions are in `compatibility.intoto.json`.")
+
+
+def finish_local_release(part: dict, release_id: int, expected: dict[str, str], repository_url: str, token: str | None) -> dict:
+    try:
+        release = read_local_release(part, release_id, repository_url, token)
+        if release["draft"]:
+            raise ReleaseError("GitHub still shows the release as a draft.")
+        if release.get("immutable") is not True:
+            raise ReleaseError("GitHub does not report the release as immutable.")
+        if release.get("prerelease") is not part["prerelease"] or release.get("name") != part["title"]:
+            raise ReleaseError("the release title or prerelease flag differs from the plan.")
+        if not owned_release(release, part["kind"], part):
+            raise ReleaseError("the release is missing the workflow's publication marker or verification record.")
+        check_tag(repository_url, part["tag"], part["tag-object"], part["commit"], token)
+        confirm_local_assets(release_id, expected, repository_url, token)
+    except ReleaseError as error:
+        raise PostPublicationError(f"release `{part['tag']}` ({release_id}): {error}") from error
+    return release
+
+
+def cleanup_local_release(part: dict, record: dict, listed: list[dict], repository_url: str, token: str | None) -> list[str]:
+    if part.get("keep-releases"):
+        return retain_releases(part, listed, repository_url, token, record["release-id"])
+    if part.get("replace-previous") and (target := record.get("replacement")) is not None:
+        if not isinstance(target, dict) or type(target.get("id")) is not int or not all(
+            isinstance(target.get(key), str) for key in ("tag", "tag-object", "commit")
+        ):
+            raise PostPublicationError("the hosted verification record does not identify a valid replacement target.")
+        removed = replace_previous_release(part, target, repository_url, token, record["release-id"])
+        return [removed] if removed else []
+    return []
+
+
+def publish_local(part: dict, staged: dict, root: Path, default_branch: str, repository: str, api_url: str,
+                  token: str | None, admin_token: str | None) -> tuple[str, list[str], str]:
+    repository_url = f"{api_url.rstrip('/')}/repos/{repository}"
+    release, listed = local_release(part, repository_url, token)
+    release_id = release["id"]
+    if staged.get("release-id") != release_id:
+        raise ReleaseError(f"staged release {staged.get('release-id')} was replaced by release {release_id}.")
+    assets = local_assets(release_id, repository_url, token)
+    with tempfile.TemporaryDirectory() as directory:
+        receipt, policy, fingerprint, completed = verify_local_submission(
+            part, repository, root, default_branch, release, assets, Path(directory), repository_url, token)
+    if receipt != staged:
+        raise ReleaseError(f"the submitted assets of release {release_id} changed since verification.")
+    expected = {name: item["sha256"] for name, item in receipt["files"].items()}
+    if completed is not None:
+        record, digest = completed
+        expected[VERIFICATION_RECORD] = digest
+        confirmed = finish_local_release(part, release_id, expected, repository_url, token)
+        source = "GitHub already holds this immutable release and its approved assets."
+        source = " ".join([source, *cleanup_local_release(part, record, listed, repository_url, token)])
+        return str(confirmed["html_url"]), sorted(expected), source
+
+    verdict = local_verdict(repository_url, part["commit"], token)
+    check_immutability(repository_url, admin_token)
+    body, source = publication_notes(part, listed, NOTES_LIMIT - RELEASE_MARKER_LENGTH - len(LOCAL_NOTES), repository_url, token)
+    record = {**record_identity(part, repository, release_id), "ci": verdict,
+              "signer-policy": policy_identity(policy, fingerprint), "files": expected.copy()}
+    if part.get("replace-previous"):
+        record["replacement"] = previous_replacement(part, listed)
+    record_bytes = (json.dumps(record, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    expected[VERIFICATION_RECORD] = upload_verification(release, assets, record_bytes, repository_url, token)
+    publication = {"draft": False, "prerelease": part["prerelease"], "name": part["title"],
+                   "make_latest": "true" if part["latest"] else "false",
+                   "body": body + LOCAL_NOTES + "\n\n" + release_marker(part["kind"], release_id, part)}
+    # GitHub offers no atomic comparison of the draft, tag and assets with the update.
+    # The consumer freezes the staged draft and protects the tag during this handoff.
+    check_immutability(repository_url, admin_token)
+    check_policy_tip(policy, repository_url, token)
+    check_tag(repository_url, part["tag"], part["tag-object"], part["commit"], token)
+    current, _ = local_release(part, repository_url, token)
+    if current["id"] != release_id or current["draft"] is not True:
+        raise ReleaseError(f"the staged draft of `{part['tag']}` changed before publication (expected release {release_id}).")
+    confirm_local_assets(release_id, expected, repository_url, token)
+    try:
+        step(f"publishing staged release {release_id}", "PATCH", f"{repository_url}/releases/{release_id}", token,
+             json.dumps(publication).encode("utf-8"))
+    except ReleaseError as error:
+        try:
+            current = read_local_release(part, release_id, repository_url, token)
+        except ReleaseError as uncertain:
+            raise PostPublicationError(f"the publication outcome for release {release_id} is uncertain. {error} {uncertain}") from uncertain
+        if current["draft"]:
+            raise ReleaseError(f"{error} Release {release_id} is still a draft. Dispatch again to resume it.") from error
+    confirmed = finish_local_release(part, release_id, expected, repository_url, token)
+    source = " ".join([source, *cleanup_local_release(part, record, listed, repository_url, token)])
+    return str(confirmed["html_url"]), sorted(expected), source
+
+
+def load_publication_plan(path: str) -> dict:
+    document = json.loads(Path(path).read_text(encoding="utf-8"))
+    part = document["parts"][PART]
+    if (part.get("run") is True) == (part.get("local-build") is True) or not all(
+        isinstance(part.get(key), str) and part[key] for key in ("tag", "tag-object", "commit", "files")
+    ):
+        raise ValueError("the plan does not publish")
+    earlier = part.get("earlier-tags", [])
+    if not isinstance(earlier, list) or not all(isinstance(tag, str) and tag for tag in earlier):
+        raise ValueError("earlier-tags is not a list of tags")
+    return part
+
+
+def read_receipt(path: str | None) -> dict:
+    if not path:
+        raise ValueError("the trusted staged-submission receipt is required")
+    receipt = json.loads(Path(path).read_text(encoding="utf-8"))
+    if (not isinstance(receipt, dict) or type(receipt.get("release-id")) is not int or not isinstance(receipt.get("files"), dict)
+            or not receipt["files"] or any(not isinstance(value, dict) or type(value.get("id")) is not int
+                                            or not re.fullmatch(r"[0-9a-f]{64}", str(value.get("sha256", "")))
+                                            for value in receipt["files"].values())):
+        raise ValueError("the receipt must identify one release and give IDs and SHA-256 digests for its files")
+    return receipt
+
+
+def run_stage(options: argparse.Namespace) -> int:
+    try:
+        part = load_publication_plan(options.plan)
+        if not part.get("local-build"):
+            raise ValueError("staging requires a local-build release plan")
+        token = os.environ.get("GITHUB_TOKEN")
+        repository_url = f"{options.api_url.rstrip('/')}/repos/{options.repository}"
+        release, _ = local_release(part, repository_url, token)
+        assets = local_assets(release["id"], repository_url, token)
+        receipt, _, _, _ = verify_local_submission(part, options.repository, Path(options.root), options.default_branch,
+                                                   release, assets, Path(options.files), repository_url, token)
+    except (ReleaseError, OSError, ValueError, TypeError, KeyError) as error:
+        print(f"The submitted release could not be verified: {error}")
+        append(options.summary, f"## Release\n\n**Submission verification failed.** {error}\n")
+        return 1
+    append(options.github_output, "receipt=" + json.dumps(receipt, separators=(",", ":")) + "\n")
+    append(options.summary, f"## Release\n\nVerified the signed submission in release {release['id']}.\n")
+    return 0
+
+
+def run_verify_staged(options: argparse.Namespace) -> int:
+    try:
+        receipt = read_receipt(options.receipt)
+        files = {path.name: path for path in Path(options.files).iterdir()}
+        asset_difference(set(files), set(receipt["files"]), receipt["release-id"])
+        for name, path in files.items():
+            if path.is_symlink() or not path.is_file():
+                raise ReleaseError(f"`{name}` is not a regular file.")
+            if sha256(path) != receipt["files"][name]["sha256"]:
+                raise ReleaseError(f"`{name}` has a different SHA-256 digest from the approved submission.")
+    except (ReleaseError, OSError, ValueError) as error:
+        print(f"The submitted release assets could not be handed to the verifier: {error}")
+        return 1
+    return 0
 
 
 def run_publish(options: argparse.Namespace) -> int:
     try:
-        document = json.loads(Path(options.plan).read_text(encoding="utf-8"))
-        part = document["parts"][PART]
-        if part.get("run") is not True or not all(isinstance(part.get(key), str) and part[key] for key in ("tag", "tag-object", "commit", "files")):
-            raise ValueError("the plan does not publish")
-        earlier = part.get("earlier-tags", [])
-        if not isinstance(earlier, list) or not all(isinstance(tag, str) and tag for tag in earlier):
-            raise ValueError("earlier-tags is not a list of tags")
+        part = load_publication_plan(options.plan)
+        receipt = read_receipt(options.receipt) if part.get("local-build") else None
     except (OSError, ValueError, KeyError, TypeError) as error:
         print(f"::error::The plan {options.plan} cannot be used: {error}", file=sys.stderr)
         return 2
     title = "## Release"
     try:
-        address, names, source = publish(part, Path(options.files), options.repository, options.api_url, os.environ.get("GITHUB_TOKEN"))
+        token = os.environ.get("GITHUB_TOKEN")
+        if receipt is not None:
+            address, names, source = publish_local(part, receipt, Path(options.root), options.default_branch, options.repository,
+                                                   options.api_url, token, os.environ.get("RELEASE_ADMIN_TOKEN"))
+        else:
+            address, names, source = publish(part, Path(options.files), options.repository, options.api_url, token)
     except PostPublicationError as error:
-        print(f"GitHub accepted publication, but a later check failed: {error}")
-        append(options.summary, f"{title}\n\n**Failed after GitHub accepted publication.** {error}\n")
+        print(f"Publication or a later check could not be confirmed: {error}")
+        append(options.summary, f"{title}\n\n**Publication or a later check could not be confirmed.** {error}\n")
         return 1
     except ReleaseError as error:
         print(f"The release failed: {error}")
@@ -891,6 +1436,7 @@ def parser() -> argparse.ArgumentParser:
     preflighting.add_argument("--schemas", default=str(plan.SCHEMAS), help="the schema folder of the configuration file")
     preflighting.add_argument("--ref", required=True, help="the ref of the run, such as refs/tags/v1.0.0")
     preflighting.add_argument("--sha", default="", help="the commit SHA at which the configuration file is read")
+    preflighting.add_argument("--default-branch", default="main")
     preflighting.add_argument("--repository", default=os.environ.get("GITHUB_REPOSITORY", ""), help="the repository of the run, as OWNER/NAME")
     preflighting.add_argument("--api-url", default=os.environ.get("GITHUB_API_URL", "https://api.github.com"), help="the address of the GitHub API")
     preflighting.add_argument("--github-output", help="the file that receives the match and plan outputs")
@@ -904,18 +1450,33 @@ def parser() -> argparse.ArgumentParser:
     planning.add_argument("--api-url", default=os.environ.get("GITHUB_API_URL", "https://api.github.com"), help="the address of the GitHub API")
     planning.add_argument("--github-output", help="the file that receives the output plan")
     planning.add_argument("--summary", help="the file that receives the Markdown summary")
+    for command in (preflighting, planning):
+        command.add_argument("--event-name", default="", help="the GitHub Actions event that started the run")
+        command.add_argument("--dispatch-tag", default="", help="the selected local-build tag")
     publishing = commands.add_parser("publish", help="publish the release of the plan's tag with the collected files")
     publishing.add_argument("--plan", required=True, help="a file with the output plan of the command plan")
-    publishing.add_argument("--files", required=True, help="the folder that holds each file to publish under its file name")
-    publishing.add_argument("--repository", default=os.environ.get("GITHUB_REPOSITORY", ""), help="the repository of the run, as OWNER/NAME")
-    publishing.add_argument("--api-url", default=os.environ.get("GITHUB_API_URL", "https://api.github.com"), help="the address of the GitHub API")
+    publishing.add_argument("--receipt", help="the staged-submission receipt for a local-build release")
     publishing.add_argument("--summary", help="the file that receives the Markdown summary")
+    staging = commands.add_parser("stage", help="verify the signed local-build submission in the staged release")
+    staging.add_argument("--plan", required=True)
+    staging.add_argument("--github-output", help="the file that receives the trusted staged-submission receipt")
+    staging.add_argument("--summary", help="the file that receives the Markdown summary")
+    checking = commands.add_parser("verify-staged", help="check the handed-off files against the trusted staging receipt")
+    checking.add_argument("--receipt", required=True)
+    checking.add_argument("--files", required=True)
+    for command in (staging, publishing):
+        command.add_argument("--root", default=".", help="the repository's checkout, with its full history and tags")
+        command.add_argument("--default-branch", default="main", help="the branch from which to read the active signer policy")
+    for command in (staging, publishing):
+        command.add_argument("--files", required=True, help="the folder that holds each file under its release asset name")
+        command.add_argument("--repository", default=os.environ.get("GITHUB_REPOSITORY", ""), help="the repository of the run, as OWNER/NAME")
+        command.add_argument("--api-url", default=os.environ.get("GITHUB_API_URL", "https://api.github.com"), help="the address of the GitHub API")
     return main_parser
 
 
 def main(argv: list[str] | None = None) -> int:
     options = parser().parse_args(argv)
-    return {"preflight": run_preflight, "plan": run_plan, "publish": run_publish}[options.command](options)
+    return {"preflight": run_preflight, "plan": run_plan, "stage": run_stage, "verify-staged": run_verify_staged, "publish": run_publish}[options.command](options)
 
 
 if __name__ == "__main__":

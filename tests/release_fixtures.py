@@ -4,6 +4,7 @@ program of the part ``github-release``."""
 from __future__ import annotations
 
 import base64
+import hashlib
 import http.server
 import io
 import json
@@ -79,6 +80,12 @@ class GitHubStandIn:
         self.contents: dict[tuple[str, str], object] = {}  # (commit, path) -> the bytes of the file there, or the document that answers
         self.assets: dict[int, dict[str, bytes]] = {}
         self.asset_ids: dict[tuple[int, str], int] = {}
+        self.workflow_assets: set[tuple[int, str]] = set()
+        self.protected_branch: str | None = None
+        self.immutable_releases = False
+        self.withhold_immutable = False
+        self.lose_patch_response = False
+        self.after_patch: Callable[[int], None] | None = None
         self.next_release_id = 1
         self.latest: int | None = None
         self.unconfirmed_assets = False
@@ -91,10 +98,15 @@ class GitHubStandIn:
         stand_in = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
+            def attached_assets(self, release_id: int) -> list[dict]:
+                return [{"id": stand_in.asset_ids[release_id, name], "name": name, "state": "uploaded",
+                         "digest": "sha256:" + hashlib.sha256(data).hexdigest(),
+                         "uploader": {"login": "github-actions[bot]", "type": "Bot"} if (release_id, name) in stand_in.workflow_assets
+                         else {"login": OWNER, "type": "User"}}
+                        for name, data in stand_in.assets[release_id].items() if (release_id, name) in stand_in.asset_ids]
+
             def release_document(self, item: dict) -> dict:
-                attached = [{"id": stand_in.asset_ids[item["id"], name], "name": name, "state": "uploaded"}
-                            for name in stand_in.assets[item["id"]] if (item["id"], name) in stand_in.asset_ids]
-                return {**item, "assets": [] if stand_in.unconfirmed_assets else attached}
+                return {**item, "assets": [] if stand_in.unconfirmed_assets else self.attached_assets(item["id"])}
 
             def answer(self, code: int, document: object) -> None:
                 payload = json.dumps(document).encode()
@@ -135,10 +147,38 @@ class GitHubStandIn:
                     return self.answer(200, {"total_count": len(runs), "check_runs": runs})
                 if self.command == "GET" and address.path == f"/repos/{CONSUMER}":
                     return self.answer(200, {"full_name": CONSUMER, "owner": {"login": stand_in.owner}})
+                if self.command == "GET" and address.path == f"/repos/{CONSUMER}/branches/main":
+                    return self.answer(200, {"protected": stand_in.protected_branch is not None, "commit": {"sha": stand_in.protected_branch}})
+                if self.command == "GET" and address.path == f"/repos/{CONSUMER}/immutable-releases":
+                    if request.headers.get("authorization") != "Bearer fixture-admin":
+                        return self.answer(403, {"message": "Administration: read required"})
+                    return self.answer(200, {"enabled": stand_in.immutable_releases})
                 if self.command == "GET" and address.path == prefix:  # newest first, in pages, drafts included as for a token that may push
                     size, page = int(request.query.get("per_page", ["30"])[0]), int(request.query.get("page", ["1"])[0])
                     listed = sorted(stand_in.releases.values(), key=lambda item: item["id"], reverse=True)
-                    return self.answer(200, listed[(page - 1) * size:page * size])
+                    return self.answer(200, [self.release_document(item) for item in listed[(page - 1) * size:page * size]])
+                if self.command == "GET" and address.path.startswith(prefix + "/") and address.path.endswith("/assets"):
+                    number = int(address.path.removeprefix(prefix + "/").removesuffix("/assets"))
+                    return self.answer(200, self.attached_assets(number)) if number in stand_in.assets else self.answer(404, None)
+                if address.path.startswith(prefix + "/assets/"):
+                    asset_id = int(address.path.removeprefix(prefix + "/assets/"))
+                    key = next((key for key, value in stand_in.asset_ids.items() if value == asset_id), None)
+                    if key is None or key[0] not in stand_in.assets:
+                        return self.answer(404, None)
+                    number, name = key
+                    if self.command == "DELETE":
+                        del stand_in.assets[number][name], stand_in.asset_ids[key]
+                        stand_in.workflow_assets.discard(key)
+                        self.send_response(204)
+                        self.end_headers()
+                        return None
+                    payload = stand_in.assets[number][name]
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/octet-stream")
+                    self.send_header("Content-Length", str(len(payload)))
+                    self.end_headers()
+                    self.wfile.write(payload)
+                    return None
                 if self.command == "POST" and address.path == prefix + "/generate-notes":
                     return self.answer(200, {"name": request.document["tag_name"], **({"body": stand_in.generated} if stand_in.generated is not None else {})})
                 if self.command == "GET" and address.path.startswith(prefix + "/tags/"):
@@ -162,8 +202,9 @@ class GitHubStandIn:
                     number = int(address.path.removeprefix(upload).split("/")[0])
                     name = request.query["name"][0]
                     stand_in.assets[number][name] = body
-                    asset_id = len(stand_in.asset_ids) + 1
+                    asset_id = max(stand_in.asset_ids.values(), default=0) + 1
                     stand_in.asset_ids[number, name] = asset_id
+                    stand_in.workflow_assets.add((number, name))
                     if stand_in.after_upload is not None:
                         stand_in.after_upload()
                     return self.answer(201, {"id": asset_id, "name": name, "state": "uploaded", "size": len(body)})
@@ -173,6 +214,12 @@ class GitHubStandIn:
                     updated = stand_in.releases[number]
                     if not updated["draft"] and not updated["prerelease"] and request.document.get("make_latest", "true") == "true":
                         stand_in.latest = number
+                    if stand_in.immutable_releases and not stand_in.withhold_immutable and not updated["draft"]:
+                        updated["immutable"] = True
+                    if stand_in.after_patch is not None:
+                        stand_in.after_patch(number)
+                    if stand_in.lose_patch_response:
+                        return self.answer(503, {"message": "response lost"})
                     return self.answer(200, self.release_document(updated))
                 if self.command == "DELETE" and address.path.startswith(prefix + "/"):
                     number = int(address.path.removeprefix(prefix + "/"))
@@ -203,11 +250,16 @@ class GitHubStandIn:
         number = self.next_release_id
         self.next_release_id += 1
         self.releases[number] = {"id": number, "tag_name": tag, "name": tag, "body": "", "draft": draft, "prerelease": prerelease,
-                                 "author": {"login": OWNER, "type": "User"}, "html_url": f"https://github.invalid/{CONSUMER}/releases/{number}"}
+                                 "author": {"login": OWNER, "type": "User"}, "html_url": f"https://github.invalid/{CONSUMER}/releases/{number}",
+                                 "upload_url": f"{self.url}/upload/repos/{CONSUMER}/releases/{number}/assets{{?name,label}}"}
         self.assets[number] = {}
         if latest:
             self.latest = number
         return self.releases[number]
+
+    def hold_asset(self, release_id: int, name: str, data: bytes) -> None:
+        self.assets[release_id][name] = data
+        self.asset_ids.setdefault((release_id, name), max(self.asset_ids.values(), default=0) + 1)
 
     def generate_requests(self) -> list[dict]:
         """The documents of the requests to releases/generate-notes."""
@@ -273,7 +325,8 @@ class ReleaseFixture(PipelineFixture):
         for path in (outputs, summary):
             path.unlink(missing_ok=True)
         options = ["--root", str(self.repository), "--schemas", str(self.schemas), "--github-output", str(outputs)] if command == "plan" else []
-        return [command, *options, "--summary", str(summary), *arguments], outputs, summary
+        summary_options = ["--summary", str(summary)] if command != "verify-staged" else []
+        return [command, *options, *summary_options, *arguments], outputs, summary
 
     def run_program(self, command: str, *arguments: str) -> Outcome:
         """Run a command of the release program in this process, through its command line."""

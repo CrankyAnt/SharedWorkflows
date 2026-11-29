@@ -2,6 +2,13 @@ name: GitHub release
 
 on:
   workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: false
+    secrets:
+      PUBLICATION_CHECKS_APP_PRIVATE_KEY:
+        required: false
 
 permissions: {}
 
@@ -24,10 +31,15 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           REF: ${{ github.ref }}
           SHA: ${{ github.sha }}
-        run: PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" python3 "$RESOURCE_PATH/release.py" preflight --ref "$REF" --sha "$SHA" --github-output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY"
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch || 'main' }}
+          EVENT_NAME: ${{ github.event_name }}
+          TAG: ${{ inputs.tag }}
+        shell: bash
+        run: PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" python3 "$RESOURCE_PATH/release.py" preflight --ref "$REF" --sha "$SHA" --default-branch "$DEFAULT_BRANCH" --event-name "$EVENT_NAME" --dispatch-tag "$TAG" --github-output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY"
       - if: ${{ steps.preflight.outputs.match == 'true' }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ steps.preflight.outputs.checkout || github.sha }}
           fetch-depth: 0
           persist-credentials: false
       - name: Decide from the configuration file, the tag, its signature and the verdict whether the run publishes
@@ -38,7 +50,10 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           REF: ${{ github.ref }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch || 'main' }}
-        run: PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" python3 "$RESOURCE_PATH/release.py" plan --root . --ref "$REF" --default-branch "$DEFAULT_BRANCH" --github-output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY"
+          EVENT_NAME: ${{ github.event_name }}
+          TAG: ${{ inputs.tag }}
+        shell: bash
+        run: PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" python3 "$RESOURCE_PATH/release.py" plan --root . --ref "$REF" --default-branch "$DEFAULT_BRANCH" --event-name "$EVENT_NAME" --dispatch-tag "$TAG" --github-output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY"
 
   github-release-files:
     needs: plan
@@ -173,3 +188,53 @@ jobs:
         run: |
           printf '%s' "$PLAN" > "$RUNNER_TEMP/release-plan.json"
           PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" python3 "$RESOURCE_PATH/release.py" publish --plan "$RUNNER_TEMP/release-plan.json" --files "$RUNNER_TEMP/release-files" --summary "$GITHUB_STEP_SUMMARY"
+
+  stage-local-release:
+    needs: plan
+    if: ${{ fromJSON(needs.plan.outputs.plan).parts['github-release']['local-build'] }}
+    permissions:
+      checks: read
+      contents: write
+    uses: $/.github/workflows/release-stage.yml
+    with:
+      plan: ${{ needs.plan.outputs.plan }}
+
+  publish-local-release:
+    needs: [plan, stage-local-release]
+    if: ${{ fromJSON(needs.plan.outputs.plan).parts['github-release']['local-build'] }}
+    runs-on: ubuntu-26.04
+    permissions:
+      checks: read
+      contents: write
+    concurrency:
+      group: github-release-kinds
+      cancel-in-progress: false
+    steps:
+      - name: Load the release program from this workflow revision
+        id: resources
+        uses: $/actions/pipeline
+      - name: Check out the current signer policy and Git history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/${{ github.event.repository.default_branch || 'main' }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Mint the installation token for the immutability check
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.PUBLICATION_CHECKS_APP_CLIENT_ID }}
+          private-key: ${{ secrets.PUBLICATION_CHECKS_APP_PRIVATE_KEY }}
+          permission-administration: read
+      - name: Recheck and publish the approved draft
+        env:
+          RESOURCE_PATH: ${{ steps.resources.outputs.path }}
+          GITHUB_TOKEN: ${{ github.token }}
+          RELEASE_ADMIN_TOKEN: ${{ steps.app-token.outputs.token }}
+          PLAN: ${{ needs.plan.outputs.plan }}
+          RECEIPT: ${{ needs.stage-local-release.outputs.receipt }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch || 'main' }}
+        run: |
+          printf '%s' "$PLAN" > "$RUNNER_TEMP/release-plan.json"
+          printf '%s' "$RECEIPT" > "$RUNNER_TEMP/release-receipt.json"
+          PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" python3 "$RESOURCE_PATH/release.py" publish --plan "$RUNNER_TEMP/release-plan.json" --root . --default-branch "$DEFAULT_BRANCH" --receipt "$RUNNER_TEMP/release-receipt.json" --files "$RUNNER_TEMP/release-files" --summary "$GITHUB_STEP_SUMMARY"
