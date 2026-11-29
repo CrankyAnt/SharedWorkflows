@@ -4,6 +4,7 @@ no test fails; a console test program runs with ``dotnet run`` in place of the t
 
 from __future__ import annotations
 
+import json
 import os
 import stat
 import subprocess
@@ -109,6 +110,27 @@ class DotnetTestTests(DotnetTestFixture):
             f"{self.repository}|build {PROJECT} --configuration 'Fault Tests'|11",
             f"{self.repository}|test {PROJECT} --no-build --logger trx --results-directory <results> --configuration 'Fault Tests'|11",
         ], self.commands())
+
+    def test_it_passes_one_literal_argument_per_property_to_build_and_execution(self) -> None:
+        properties = json.dumps({"Variant": "Fault Tests", "Label": 'left;Other=red,--verbosity quiet %3B $(Configuration) "quoted"', "Empty": ""})
+        expected = ("--property:Variant=Fault%20Tests "
+                    "--property:Label=left%3BOther%3Dred%2C--verbosity%20quiet%20%253B%20%24%28Configuration%29%20%22quoted%22 "
+                    "--property:Empty=")
+        for mode, execution in (((), TEST), (("--console-runner",), RUN)):
+            with self.subTest(mode=mode):
+                self.log.unlink(missing_ok=True)
+                completed = self.run_script("--project", PROJECT, "--msbuild-properties", properties, *mode)
+                self.assertEqual(0, completed.returncode, completed.stdout + completed.stderr)
+                self.assertEqual([f"{self.repository}|{command.removesuffix('|11')} {expected}|11" for command in (BUILD, execution)], self.commands())
+
+    def test_it_rejects_invalid_step_inputs_before_starting_dotnet(self) -> None:
+        for properties, configuration in (("not JSON", ""), ('{"Variant;Other": "value"}', ""), ('{"Variant": true}', ""),
+                                          ('{"Variant": "one", "variant": "two"}', ""), ('{"cOnFiGuRaTiOn": "FaultTests"}', "Release")):
+            with self.subTest(properties=properties):
+                completed = self.run_script("--project", PROJECT, "--msbuild-properties", properties, "--configuration", configuration)
+                self.assertEqual(2, completed.returncode, completed.stdout + completed.stderr)
+                self.assertIn("::error title=dotnet-test::", completed.stderr)
+                self.assertEqual([], self.commands())
 
     def test_the_test_reports_go_to_the_runner_s_temporary_directory_and_are_removed_afterwards(self) -> None:
         completed = self.run_script("--project", PROJECT)

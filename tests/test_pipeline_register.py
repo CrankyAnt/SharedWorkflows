@@ -248,7 +248,7 @@ class SwitchOverTests(ConsumerFixture):
 
     def test_an_entry_or_a_free_job_switches_over_to_the_dotnet_test_item_settings_in_the_real_schema(self) -> None:
         self.schemas = SCHEMAS
-        for setting in ("console-runner", "configuration"):
+        for setting in ("console-runner", "configuration", "msbuild-properties"):
             target = f"dotnet-test.{setting}"
             for kind, text in (("entry", self.WAITING.replace("fixture-build", target)),
                                ("free job", f"version: 1\nparts:\n  custom:\n    script: ci/check.sh\n    request: 12\n    waits-for: {target}\n")):

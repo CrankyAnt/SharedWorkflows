@@ -11,6 +11,8 @@
 
   <ItemGroup>
     <PackageReference Include="MSTest" Version="4.5.3" />
+    <ProjectReference Include="../dotnet_reference/Variant.Reference.csproj" />
   </ItemGroup>
 
+  <Import Project="../dotnet_reference/FixtureVariant.props" />
 </Project>

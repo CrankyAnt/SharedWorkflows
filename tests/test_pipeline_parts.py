@@ -63,11 +63,13 @@ PARTS = {
         runner_label=True, fixture="python_tests",
         paths=["tests/fixtures/python_tests/", "actions/python-language-step/", "actions/python-tests/"]),
     DOTNET_TEST: Part(
-        settings=["configuration", "console-runner", "project", "runner-label", "sdk-version"], required=["project", "sdk-version"], smallest={"sdk-version": "10.0.x", "project": "Shop.sln"},
+        settings=["configuration", "console-runner", "msbuild-properties", "project", "runner-label", "sdk-version"],
+        required=["project", "sdk-version"], smallest={"sdk-version": "10.0.x", "project": "Shop.sln"},
         several=[{"sdk-version": "10.0.x", "project": "tests/Shop.Tests/Shop.Tests.csproj", "runner-label": "windows-2025"},
                  {"sdk-version": "10.0.x", "project": "tests/Shop.Checks/Shop.Checks.csproj", "console-runner": True},
                  {"sdk-version": "9.0.305", "project": "tests/Legacy.Tests/Legacy.Tests.csproj", "console-runner": False}],
-        runner_label=True, fixture="dotnet_test", paths=["tests/fixtures/dotnet_test/", "tests/fixtures/dotnet_console/", "actions/dotnet-test/"]),
+        runner_label=True, fixture="dotnet_test",
+        paths=["tests/fixtures/dotnet_test/", "tests/fixtures/dotnet_console/", "tests/fixtures/dotnet_reference/", "actions/dotnet-test/"]),
     NODE_TEST: Part(
         settings=["runner-label", "working-directory"], required=["working-directory"], smallest={"working-directory": "web"},
         several=[{"working-directory": "web", "runner-label": "windows-2025"}, {"working-directory": "."}],
@@ -292,6 +294,33 @@ class RejectedProjectTests(RealSchemaFixture):
         self.assert_rejected(configuration(DOTNET_TEST, project, configuration="Release"),
                              "parts.dotnet-test.configuration: is not a setting of the part dotnet-test")
 
+    def test_a_dotnet_project_takes_msbuild_properties_with_names_and_string_values(self) -> None:
+        project = PARTS[DOTNET_TEST].smallest
+        properties = {"FixtureVariant": "Fault Tests", "_EmptyValue": "", "SdkVersion-Override": "10"}
+        variant = {**project, "msbuild-properties": properties}
+        outcome = self.assert_accepted(configuration(DOTNET_TEST, project, variant))
+        self.assertEqual([project, variant], outcome.plan["parts"][DOTNET_TEST]["config"]["projects"])
+        self.assert_rejected(configuration(DOTNET_TEST, project, **{"msbuild-properties": properties}),
+                             "parts.dotnet-test.msbuild-properties: is not a setting of the part dotnet-test")
+        self.assert_each_rejected(DOTNET_TEST, (
+            ({**project, "msbuild-properties": []}, "msbuild-properties: expected a mapping, found a list"),
+            ({**project, "msbuild-properties": {"FixtureVariant": True}}, "msbuild-properties.FixtureVariant: expected a string"),
+            ({**project, "msbuild-properties": {"2Variant": "fault"}}, "msbuild-properties.2Variant: does not match the pattern"),
+            ({**project, "msbuild-properties": {"Sdk.Version": "10"}}, "msbuild-properties.Sdk.Version: does not match the pattern"),
+            ({**project, "msbuild-properties": {"Variant=Other": "fault"}}, "msbuild-properties.Variant=Other: does not match the pattern"),
+            ({**project, "msbuild-properties": {"Variant": "fault", "variant": "ordinary"}}, "msbuild-properties.variant: names a property already set"),
+        ))
+        self.assert_rejected(configuration(DOTNET_TEST, {**project, "msbuild-properties": {"Variant\n": "fault"}}), "does not match the pattern")
+
+    def test_configuration_and_the_configuration_property_cannot_be_set_on_the_same_item(self) -> None:
+        project = PARTS[DOTNET_TEST].smallest
+        for name in ("Configuration", "cOnFiGuRaTiOn"):
+            with self.subTest(name=name):
+                variant = {**project, "msbuild-properties": {name: "FaultTests"}}
+                self.assert_accepted(configuration(DOTNET_TEST, {**project, "configuration": "Release"}, variant))
+                self.assert_rejected(configuration(DOTNET_TEST, project, {**variant, "configuration": "Release"}),
+                                     f"parts.dotnet-test.projects[1].msbuild-properties.{name}: cannot be set with configuration")
+
     def test_a_node_test_project_that_the_job_cannot_run_with_is_rejected_with_the_place_of_the_value(self) -> None:
         self.assert_each_rejected(NODE_TEST, (
             ({}, "working-directory: is required"),
@@ -358,10 +387,14 @@ class OwnConfigurationTests(unittest.TestCase):
         self.assertTrue(tests["project"].startswith("tests/fixtures/dotnet_test/"))
         self.assertNotIn("console-runner", tests)
         self.assertEqual("Release", tests["configuration"])
-        self.assertEqual({**tests, "configuration": "FaultTests"}, fault_tests)
+        properties = fault_tests["msbuild-properties"]
+        self.assertEqual({**tests, "msbuild-properties": properties}, fault_tests)
+        self.assertEqual("Fault Tests", properties["FixtureVariant"])
+        self.assertIn(";UnexpectedProperty=assigned,", properties["FixtureLiteral"])
         self.assertTrue(console["project"].startswith("tests/fixtures/dotnet_console/"))
         self.assertIs(True, console["console-runner"])
         self.assertEqual("FaultTests", console["configuration"])
+        self.assertEqual(properties, console["msbuild-properties"])
         for project in (tests, console):
             self.assertTrue((REPOSITORY_ROOT / project["project"]).is_file())
         program = (REPOSITORY_ROOT / console["project"]).read_text(encoding="utf-8")
@@ -406,13 +439,13 @@ class InvocationTests(unittest.TestCase):
         for tokens in (invocations[0], invocations[1], invocations[3], invocations[4]):
             self.assertEqual("x", python_tests.parse_arguments(tokens).install, "the value reaches --install with an equals sign, so a leading - stays a value")
 
-    def test_the_dotnet_step_hands_the_project_and_configuration_to_its_script_in_both_modes(self) -> None:
+    def test_the_dotnet_step_hands_the_project_and_msbuild_options_to_its_script_in_both_modes(self) -> None:
         action = REPOSITORY_ROOT / "actions" / "dotnet-test" / "action.yml"
         tests, console = script_invocations(action, "dotnet_test.py")
         for tokens, console_runner in ((tests, False), (console, True)):
             with self.subTest(console_runner=console_runner):
                 options = dotnet_test.build_parser().parse_args(tokens)
-                self.assertEqual(("x", "x", console_runner), (options.project, options.configuration, options.console_runner))
+                self.assertEqual(("x", "x", "x", console_runner), (options.project, options.configuration, options.msbuild_properties, options.console_runner))
 
     def test_the_node_step_hands_the_command_and_the_working_directory_to_its_script(self) -> None:
         action = REPOSITORY_ROOT / "actions" / "node-test" / "action.yml"

@@ -43,6 +43,8 @@ class Part:
     which a check removes to see the part named."""
     cache_lines: tuple[str, ...] = ()
     """The only lines of the part's job that name a cache, each of which switches a cache off."""
+    fixture_dependencies: tuple[str, ...] = ()
+    """Fixture folders read by the job beyond the configured projects' own folders."""
 
 
 # The project parts: adding a part to the checks of this file is one entry here. node-test reaches its step twice, to
@@ -57,7 +59,8 @@ PARTS = {
                       fixture_folder="working-directory",
                       paths=["tests/fixtures/python_tests/", "actions/python-language-step/", "actions/python-tests/"]),
     DOTNET_TEST: Part(shared_steps=["actions/dotnet-test"], name="${{ matrix.project['project'] }}", runner_label=True,
-                      fixture_folder="project", paths=["tests/fixtures/dotnet_test/", "tests/fixtures/dotnet_console/", "actions/dotnet-test/"]),
+                      fixture_folder="project", fixture_dependencies=("tests/fixtures/dotnet_reference/",),
+                      paths=["tests/fixtures/dotnet_test/", "tests/fixtures/dotnet_console/", "tests/fixtures/dotnet_reference/", "actions/dotnet-test/"]),
     NODE_TEST: Part(shared_steps=["actions/node-test", "actions/node-test"], name="${{ matrix.project['working-directory'] }}", runner_label=True,
                     fixture_folder="working-directory", paths=["tests/fixtures/node_test/", "actions/node-test/"], cache_lines=(NO_PACKAGE_MANAGER_CACHE,)),
 }
@@ -158,7 +161,8 @@ class PartJobTests(unittest.TestCase):
         for part, entry in PARTS.items():
             with self.subTest(part=part):
                 configuration = "${{ matrix.project['configuration'] && format(', configuration={0}', matrix.project['configuration']) || '' }}" if part == DOTNET_TEST else ""
-                self.assertEqual(f"{part} ({entry.name}{label if entry.runner_label else ''}{configuration})", self.jobs[part]["name"])
+                properties = "${{ matrix.project['msbuild-properties'] && format(', MSBuild properties item {0}', strategy.job-index) || '' }}" if part == DOTNET_TEST else ""
+                self.assertEqual(f"{part} ({entry.name}{label if entry.runner_label else ''}{configuration}{properties})", self.jobs[part]["name"])
                 runner = f"${{{{ {value('runner-label')} || 'ubuntu-26.04' }}}}" if entry.runner_label else "ubuntu-26.04"
                 self.assertEqual(runner, self.jobs[part]["runs-on"], "a part that takes runner-label runs there, any other on ubuntu-26.04")
 
@@ -211,6 +215,7 @@ class PartJobTests(unittest.TestCase):
         self.assertRegex(cache["uses"], r"^actions/cache@[0-9a-f]{40}$")
         self.assertEqual("$/actions/dotnet-test", step["uses"])
         self.assertEqual({"project": f"${{{{ {value('project')} }}}}", "configuration": f"${{{{ {value('configuration')} }}}}",
+                          "msbuild-properties": f"${{{{ {value('msbuild-properties')} && toJSON({value('msbuild-properties')}) || '' }}}}",
                           "console-runner": f"${{{{ {value('console-runner')} == true }}}}"}, step["with"])
         self.assertIn(DOTNET_TEST, self.jobs["verdict"]["needs"], "the verdict takes the result of the entire matrix")
 
@@ -265,7 +270,7 @@ def loaded_part_folders(job: dict) -> list[str]:
 def missing_paths(part: str, settings: dict, job: dict) -> list[str]:
     """Each path that a change can reach the part's job through and that the part's `paths` do not cover, named with the part."""
     paths = [str(item) for item in settings.get("paths", [])]
-    required = list(dict.fromkeys(fixture_folders(part, settings) + loaded_part_folders(job)))
+    required = dict.fromkeys([*fixture_folders(part, settings), *PARTS[part].fixture_dependencies, *loaded_part_folders(job)])
     return [f"{part}: paths lack {path}" for path in required
             if not any(entry == path or (entry.endswith("/") and path.startswith(entry)) for entry in paths)]
 
@@ -308,13 +313,14 @@ class DotnetTestStepTests(unittest.TestCase):
 
     def test_the_step_runs_its_script_on_the_job_s_python_with_the_project_and_with_the_console_runner_only_when_its_input_says_so(self) -> None:
         self.assertEqual("composite", self.action["runs"]["using"])
-        self.assertEqual(["project", "configuration", "console-runner"], list(self.action["inputs"]))
+        self.assertEqual(["project", "configuration", "msbuild-properties", "console-runner"], list(self.action["inputs"]))
         self.assertEqual("true", str(self.action["inputs"]["project"]["required"]))
         self.assertEqual("false", str(self.action["inputs"]["configuration"]["required"]).lower())
         self.assertEqual(("false", "false"), (str(self.action["inputs"]["console-runner"]["required"]).lower(), self.action["inputs"]["console-runner"]["default"]),
                          "a caller that names no console-runner builds and tests as before")
         tests, console, unknown = self.action["runs"]["steps"]
-        command = 'PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" "$PYTHON" "$RESOURCE_PATH/dotnet_test.py" --project "$PROJECT" --configuration="$CONFIGURATION"'
+        command = ('PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" "$PYTHON" "$RESOURCE_PATH/dotnet_test.py" --project "$PROJECT" '
+                   '--configuration="$CONFIGURATION" --msbuild-properties="$MSBUILD_PROPERTIES"')
         self.assertEqual("inputs.console-runner != 'true' && inputs.console-runner != 'false'", unknown["if"], "another value fails the step")
         self.assertIn("exit 2", unknown["run"])
         self.assertNotIn("dotnet_test.py", unknown["run"])
@@ -324,6 +330,7 @@ class DotnetTestStepTests(unittest.TestCase):
                 self.assertEqual("bash", run["shell"])
                 self.assertEqual({"RESOURCE_PATH": "${{ github.action_path }}", "PROJECT": "${{ inputs.project }}",
                                   "CONFIGURATION": "${{ inputs.configuration }}",
+                                  "MSBUILD_PROPERTIES": "${{ inputs.msbuild-properties }}",
                                   "PYTHON": "${{ runner.os == 'Windows' && 'python' || 'python3' }}"}, run["env"])
                 self.assertEqual(line, run["run"])
 

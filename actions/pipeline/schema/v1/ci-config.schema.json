@@ -115,6 +115,16 @@
                     "minLength": 1,
                     "pattern": "\\S"
                   },
+                  "msbuild-properties": {
+                    "description": "MSBuild properties passed to the build and test or console commands. Each value is a literal string. An item with configuration cannot also set the Configuration property.",
+                    "type": "object",
+                    "propertyNames": {
+                      "pattern": "^[A-Za-z_][A-Za-z0-9_-]*(?![\\s\\S])"
+                    },
+                    "additionalProperties": {
+                      "type": "string"
+                    }
+                  },
                   "runner-label": {
                     "description": "The label of the GitHub-hosted runner of the item's job. Without it, ubuntu-26.04.",
                     "$ref": "#/$defs/runner-label"

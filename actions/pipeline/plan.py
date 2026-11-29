@@ -152,7 +152,7 @@ WORKFLOW_FILE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*\.yml$")
 # The schema keywords that say nothing about a value, and those the check reads; any other keyword fails the check.
 ANNOTATIONS = {"$schema", "$id", "$defs", "title", "description", "examples", "default"}
 KEYWORDS = {"type", "const", "enum", "pattern", "minLength", "minimum", "minItems", "maxItems", "uniqueItems", "items", "properties", "required",
-            "additionalProperties", "oneOf", "allOf", "if", "then", "else", "$ref"}
+            "additionalProperties", "propertyNames", "oneOf", "allOf", "if", "then", "else", "$ref"}
 TYPES = {"object": dict, "array": list, "string": str, "integer": int, "boolean": bool, "null": type(None)}
 TYPE_NAMES = {"object": "a mapping", "array": "a list", "string": "a string", "integer": "a whole number", "boolean": "true or false", "null": "nothing"}
 
@@ -219,7 +219,7 @@ def check_keywords(schema: object, source: str) -> None:
     for key in ("if", "then", "else"):
         if key in schema:
             check_keywords(schema[key], source)
-    for key in ("items", "additionalProperties"):
+    for key in ("items", "additionalProperties", "propertyNames"):
         if key in schema:
             check_keywords(schema[key], source)
 
@@ -365,6 +365,8 @@ def problems(value: object, schema: dict | bool, root: dict, path: tuple = ()) -
         properties = schema.get("properties", {})
         found += [Problem((*path, key), "is required", "structure") for key in schema.get("required", []) if key not in value]
         for key, item in value.items():
+            if "propertyNames" in schema:
+                found += problems(key, schema["propertyNames"], root, (*path, key))
             if key in properties:
                 found += problems(item, properties[key], root, (*path, key))
             elif schema.get("additionalProperties") is False:
@@ -460,6 +462,22 @@ def release_kind_problems(kinds: list[dict]) -> list[Problem]:
     return found
 
 
+def dotnet_project_problems(projects: list[dict]) -> list[Problem]:
+    """Reject ambiguous MSBuild assignments in schema-checked .NET project items."""
+    found: list[Problem] = []
+    for index, item in enumerate(projects):
+        seen: set[str] = set()
+        for name in item.get("msbuild-properties", {}):
+            path = ("parts", "dotnet-test", "projects", index, "msbuild-properties", name)
+            key = name.lower()
+            if key == "configuration" and "configuration" in item:
+                found.append(Problem(path, "cannot be set with configuration"))
+            if key in seen:
+                found.append(Problem(path, "names a property already set on this item (names are case-insensitive)"))
+            seen.add(key)
+    return found
+
+
 def checked_configuration(text: str, versions: dict[int, SchemaVersion]) -> tuple[dict, SchemaVersion]:
     """The configuration and the schema version it matches; a PlanError names every mismatch."""
     document = read_configuration(text)
@@ -471,8 +489,9 @@ def checked_configuration(text: str, versions: dict[int, SchemaVersion]) -> tupl
     version = versions[document["version"]] if "version" in document else current
     found = problems(document, version.schema, version.schema)
     if not found:
-        kinds = document.get("parts", {}).get("github-release", {}).get("release-kinds", [])
-        found = release_kind_problems(kinds)
+        parts = document.get("parts", {})
+        found = release_kind_problems(parts.get("github-release", {}).get("release-kinds", []))
+        found += dotnet_project_problems(parts.get("dotnet-test", {}).get("projects", []))
     if found:
         raise PlanError("\n".join(problem_text(problem, version) for problem in found))
     scripts = document.get("parts", {}).get(POWERSHELL_TEST, {}).get("scripts", [])

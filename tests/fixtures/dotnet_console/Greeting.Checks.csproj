@@ -10,4 +10,9 @@
     <IsPackable>false</IsPackable>
   </PropertyGroup>
 
+  <ItemGroup>
+    <ProjectReference Include="../dotnet_reference/Variant.Reference.csproj" />
+  </ItemGroup>
+
+  <Import Project="../dotnet_reference/FixtureVariant.props" />
 </Project>

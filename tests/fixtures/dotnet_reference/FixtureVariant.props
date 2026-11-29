@@ -1,0 +1,11 @@
+<Project>
+  <PropertyGroup Condition="'$(FixtureVariant)' == 'Fault Tests'">
+    <DefineConstants>$(DefineConstants);FIXTURE_VARIANT</DefineConstants>
+    <OutputPath>bin/$(Configuration)/$(FixtureVariant)/</OutputPath>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(FixtureVariant)' == 'Fault Tests'">
+    <AssemblyMetadata Include="FixtureLiteral" Value="$(FixtureLiteral)" />
+    <AssemblyMetadata Include="UnexpectedProperty" Value="$(UnexpectedProperty)" />
+  </ItemGroup>
+</Project>

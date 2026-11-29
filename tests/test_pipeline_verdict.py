@@ -53,7 +53,7 @@ class VerdictTests(PipelineFixture):
     def test_a_part_that_did_not_run_leaves_the_verdict_green(self) -> None:
         self.assertEqual(0, self.verdict(needs(fixture_floor="success", fixture_test="skipped", fixture_build="skipped")).status)
 
-    def test_the_verdict_counts_the_dotnet_matrix_result_when_the_same_project_runs_in_two_configurations(self) -> None:
+    def test_the_verdict_counts_the_dotnet_matrix_result_when_the_same_project_runs_with_and_without_properties(self) -> None:
         self.schemas = SCHEMAS
         self.commit({CONFIGURATION: """\
             version: 1
@@ -61,7 +61,7 @@ class VerdictTests(PipelineFixture):
               dotnet-test:
                 projects:
                   - {sdk-version: "10.0.x", project: Shop.Tests.csproj, configuration: Release}
-                  - {sdk-version: "10.0.x", project: Shop.Tests.csproj, configuration: FaultTests}
+                  - {sdk-version: "10.0.x", project: Shop.Tests.csproj, configuration: Release, msbuild-properties: {FixtureVariant: "Fault Tests"}}
             """})
         planned = self.plan()
         self.assertEqual(0, planned.status, planned.summary)
