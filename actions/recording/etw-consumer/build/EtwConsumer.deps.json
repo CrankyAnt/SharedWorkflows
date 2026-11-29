@@ -8,7 +8,7 @@
     ".NETCoreApp,Version=v10.0": {
       "EtwConsumer/1.0.0": {
         "dependencies": {
-          "Microsoft.Diagnostics.Tracing.TraceEvent": "4.0.0"
+          "Microsoft.Diagnostics.Tracing.TraceEvent": "4.0.2"
         },
         "runtime": {
           "EtwConsumer.dll": {}
@@ -26,7 +26,7 @@
           }
         }
       },
-      "Microsoft.Diagnostics.Tracing.TraceEvent/4.0.0": {
+      "Microsoft.Diagnostics.Tracing.TraceEvent/4.0.2": {
         "dependencies": {
           "Microsoft.Diagnostics.NETCore.Client": "0.2.661903"
         },
@@ -37,13 +37,13 @@
             "localPath": "Dia2Lib.dll"
           },
           "lib/netstandard2.0/Microsoft.Diagnostics.FastSerialization.dll": {
-            "assemblyVersion": "4.0.0.0",
-            "fileVersion": "4.0.0.0",
+            "assemblyVersion": "4.0.2.0",
+            "fileVersion": "4.0.2.0",
             "localPath": "Microsoft.Diagnostics.FastSerialization.dll"
           },
           "lib/netstandard2.0/Microsoft.Diagnostics.Tracing.TraceEvent.dll": {
-            "assemblyVersion": "4.0.0.0",
-            "fileVersion": "4.0.0.0",
+            "assemblyVersion": "4.0.2.0",
+            "fileVersion": "4.0.2.0",
             "localPath": "Microsoft.Diagnostics.Tracing.TraceEvent.dll"
           },
           "lib/netstandard2.0/TraceReloggerLib.dll": {
@@ -89,12 +89,12 @@
       "path": "microsoft.diagnostics.netcore.client/0.2.661903",
       "hashPath": "microsoft.diagnostics.netcore.client.0.2.661903.nupkg.sha512"
     },
-    "Microsoft.Diagnostics.Tracing.TraceEvent/4.0.0": {
+    "Microsoft.Diagnostics.Tracing.TraceEvent/4.0.2": {
       "type": "package",
       "serviceable": true,
-      "sha512": "sha512-uqiUXrXzIuVqm7h3G9Sr+HuwY8LNKqRDt/yHMOAOFGvzySX7ZVTgFiO0LUKFO+c92qYCn0Gml838quCOfai7RA==",
-      "path": "microsoft.diagnostics.tracing.traceevent/4.0.0",
-      "hashPath": "microsoft.diagnostics.tracing.traceevent.4.0.0.nupkg.sha512"
+      "sha512": "sha512-HW3sc0BS/snPlvvdtXWu7YloANo1dXbTb0vOqDXKvmCl7Xg1fGwEtKIjSKfE56PG+GvMD1Mvy2v+DjTMauKwwQ==",
+      "path": "microsoft.diagnostics.tracing.traceevent/4.0.2",
+      "hashPath": "microsoft.diagnostics.tracing.traceevent.4.0.2.nupkg.sha512"
     },
     "Microsoft.Extensions.DependencyInjection.Abstractions/8.0.2": {
       "type": "package",
