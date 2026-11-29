@@ -19,7 +19,7 @@
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="Microsoft.Diagnostics.Tracing.TraceEvent" Version="4.0.0" />
+    <PackageReference Include="Microsoft.Diagnostics.Tracing.TraceEvent" Version="4.0.2" />
   </ItemGroup>
   <!-- A live session needs neither TraceEvent's native trace-control and symbol libraries nor its COM interop assemblies. -->
   <Target Name="DropTraceEventSupportFiles" BeforeTargets="AssignTargetPaths">
