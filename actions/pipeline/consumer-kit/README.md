@@ -258,6 +258,7 @@ Repository hygiene runs in every run of the pipeline and checks the files of thi
 | Local workflows | a workflow file under `.github/workflows/` is no fixed caller and has no entry under `local-workflows`, calls a shared workflow outside the fixed callers, has no triggers or only an unreferenced `workflow_call`, or cannot be parsed as YAML |
 | Register | a temporary entry names a `request` that is no issue of the repository, or a permanent entry names a `declined-request` that is no closed issue of the repository; a pull request is no issue; a temporary entry names a `request` that was closed as not planned, so the entry becomes permanent; `parts.custom` names `request` or `waits-for` without the other, or a `request` that is no issue of the repository or was closed as not planned |
 | Switch-over | the part that a temporary entry, or the free job under `parts.custom`, names under `waits-for` exists at `v1`, or for `<part>.<setting>` the part knows that setting there: switch the part on under `parts` or state the setting, remove the workflow with its entry, and close the request |
+| Temporary workaround | an entry under `workarounds` names a request that is missing, closed, a pull request, or an issue without the `shared-ci` label. Switch-over reports when the setting exists at `v1` or a pull request drops the entry while the temporary file remains |
 | Dependabot configuration | `.github/dependabot.yml` differs from the file generated from `dependabot`, or exists while the configuration file states no ecosystems |
 
 The generated `.github/dependabot.yml` holds one `updates` entry per ecosystem, in the order of the configuration file, each with a weekly schedule and a cooldown of seven days:
@@ -274,6 +275,8 @@ A workflow that fails the local-workflows check follows the decision rule in the
 ## Requests for shared CI
 
 A request asks for a shared part, for an input that an existing part lacks, or for the repair of a fault of a shared part, as steps 2 to 4 of the decision rule in the [catalogue](../../../catalogue.json) say. It is an issue in the repository itself with the label `shared-ci`; an agent in the repository writes nothing into `CrankyAnt/SharedWorkflows`. A request for a new part proposes the part's name, `<ecosystem>-<phase>`, where the ecosystem is a language or the platform that the part serves, as in `github-release`. A temporary entry of the register names the part under `waits-for`, and so does the free job that carries the work meanwhile: `request` and `waits-for` under `parts.custom` hold the number of the request and the name of the part. A request for an input names the existing part and proposes the name of the setting, and its temporary entry names both as `<part>.<setting>`.
+
+When an existing part runs a temporary project or script to compensate for a missing setting, register the file in `.github/ci-config.yml` under `workarounds`. Give each entry a repository-relative `path`, the number of the open `shared-ci` issue as `request`, and the missing input as `waits-for: <part>.<setting>`. Once the setting is available at `v1`, use it, remove the temporary file and its entry in the same pull request, then close the request.
 
 The repository's own triage leaves a request alone. The repository creates the label `shared-ci` and adds this vocabulary entry to its `docs/agents/triage-labels.md`:
 

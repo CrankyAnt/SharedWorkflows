@@ -1,7 +1,7 @@
 {
-  "about": "The one entry to the shared CI of CrankyAnt/SharedWorkflows for an agent in a consumer. Read this file at the tag v1. decision_rule says where CI work belongs, requests how a consumer asks for shared CI, local_workflows what the register in the configuration file holds, routes what to do where no run starts by itself, and parts lists every shared part. A consumer holds the fixed callers unchanged, and the CI guide docs/agents/ci.md unchanged up to and including its heading Repository choices, below which it records the choices that no file states, and states every choice in its configuration file, .github/ci-config.yml, whose schema is actions/pipeline/schema/v1/ci-config.schema.json. Paths are paths in CrankyAnt/SharedWorkflows at v1. In an entry of parts, configuration is the schema fragment of the key that the entry's name is under parts in the configuration file, where the fragment describes every setting, or null for an entry that a repository adopts through its consumer kit and not through that key, and for an entry that no consumer adopts; workflows and steps are the shared workflows and shared steps that the entry runs, which the fixed callers or the templates of its consumer kit call as CrankyAnt/SharedWorkflows/.github/workflows/<workflow>@v1 and CrankyAnt/SharedWorkflows/actions/<part>@v1; required_checks are the checks that a consumer's default-branch ruleset requires for the entry, where the consumer kit of the pipeline leads to the ruleset template actions/repository-ruleset; consumer_kit is the folder whose README.md explains the entry to a consumer, with its templates where it has them, or null when the entry and its fragment say everything, and for an entry that no consumer adopts, which has neither; audience is consumer, or management repository for an entry that no consumer adopts, that has no configuration and no consumer kit, and that an agent in a consumer skips. A consumer applies shared parts and changes none of them.",
+  "about": "The one entry to the shared CI of CrankyAnt/SharedWorkflows for an agent in a consumer. Read this file at the tag v1. decision_rule says where CI work belongs, requests how a consumer asks for shared CI, local_workflows what the local workflow register holds, workarounds how to register temporary projects or scripts, routes what to do where no run starts by itself, and parts lists every shared part. A consumer holds the fixed callers unchanged, and the CI guide docs/agents/ci.md unchanged up to and including its heading Repository choices, below which it records the choices that no file states, and states every choice in its configuration file, .github/ci-config.yml, whose schema is actions/pipeline/schema/v1/ci-config.schema.json. Paths are paths in CrankyAnt/SharedWorkflows at v1. In an entry of parts, configuration is the schema fragment of the key that the entry's name is under parts in the configuration file, where the fragment describes every setting, or null for an entry that a repository adopts through its consumer kit and not through that key, and for an entry that no consumer adopts. The runs field describes commands, arguments, defaults and success conditions, or the workflow and API operations that affect the consumer. The fields workflows and steps are the shared workflows and shared steps that the entry runs, which the fixed callers or the templates of its consumer kit call as CrankyAnt/SharedWorkflows/.github/workflows/<workflow>@v1 and CrankyAnt/SharedWorkflows/actions/<part>@v1; required_checks are the checks that a consumer's default-branch ruleset requires for the entry, where the consumer kit of the pipeline leads to the ruleset template actions/repository-ruleset; consumer_kit is the folder whose README.md explains the entry to a consumer, with its templates where it has them, or null when the entry and its fragment say everything, and for an entry that no consumer adopts, which has neither; audience is consumer, or management repository for an entry that no consumer adopts, that has no configuration and no consumer kit, and that an agent in a consumer skips. A consumer applies shared parts and changes none of them.",
   "decision_rule": {
-    "about": "Where CI work of a consumer belongs: a check, a job or a workflow that the repository needs. Take the first step whose condition holds. No step asks whether another repository needs the same work, so no step needs a person's judgement. A part exists when parts holds an entry for the work, named <ecosystem>-<phase> with the phase verify, test, build, package, release or deploy, where the ecosystem is a language or, for a part without a language, the platform that the part serves, as in github-release; its inputs suffice when the settings in its schema fragment can state what the repository needs. Repository hygiene enforces the rule: a workflow file that is neither a fixed caller nor registered under local-workflows fails a pull request.",
+    "about": "Where CI work of a consumer belongs: a check, a job or a workflow that the repository needs. Take the first step whose condition holds. No step asks whether another repository needs the same work, so no step needs a person's judgement. A part exists when parts holds an entry for the work, named <ecosystem>-<phase> with the phase verify, test, build, package, release or deploy, where the ecosystem is a language or, for a part without a language, the platform that the part serves, as in github-release; its inputs suffice when the settings in its schema fragment can state what the repository needs. A temporary project or script that compensates for a missing setting belongs to step 2. Repository hygiene enforces the rule: a workflow file that is neither a fixed caller nor registered under local-workflows fails a pull request.",
     "steps": [
       {
         "step": 1,
@@ -11,7 +11,7 @@
       {
         "step": 2,
         "when": "A part exists but its inputs do not suffice.",
-        "then": "File a request for the missing input and run the work in the free job, the part custom, meanwhile; when the missing input needs write permission, a secret or another trigger than a pull request or a push to main, register a temporary local workflow under local-workflows meanwhile instead."
+        "then": "File a request for the missing input. If the part can run a temporary project or script that supplies the missing behaviour, register it under workarounds with the number of the open shared-ci request in the consumer repository and waits-for set to <part>.<setting>. Otherwise, when the missing input needs write permission, a secret or another trigger than a pull request or a push to main, register a temporary local workflow under local-workflows. For other work, use the free job, the part custom, meanwhile."
       },
       {
         "step": 3,
@@ -32,7 +32,7 @@
     "where": "A request is an issue in the consumer's own repository with the label shared-ci. An agent in a consumer writes nothing into CrankyAnt/SharedWorkflows.",
     "content": "The work that the repository needs, and the part or the input that is missing; a request for a new part proposes its name, <ecosystem>-<phase>, and a request for an input names the existing part and proposes the name of the setting, as <part>.<setting>; a temporary entry names the same under waits-for. A fault of a shared part that the repository cannot fix in its own files is a request too.",
     "triage": "The repository's own triage skips a request because shared-ci is another workflow's vocabulary. The consumer records it in docs/agents/triage-labels.md as the pipeline's consumer kit states. The triage of CrankyAnt/SharedWorkflows collects the open requests. It links an accepted request to a public issue in general terms or declines the request. Equivalent requests can link to the same public issue. If triage needs a fact to decide and cannot establish it from its own investigation, it asks the consumer for that specific fact in a comment on the request and leaves it open. When taking up a request, triage states the final name of the part and, for a missing input, the final name of the setting in a comment on the request. Keep waits-for equal to those names so the switch-over check can find the part or setting.",
-    "closing": "The agent that switches the part on or removes the temporary workflow closes the request. For a fault that needs no switch-over, the consumer agent verifies the fix at v1 and closes the request. The triage of CrankyAnt/SharedWorkflows states the decline in a comment on the request and closes it as not planned. Only such a request allows a permanent entry."
+    "closing": "The consumer agent closes the request after switching to the shared part or setting and removing the temporary work. For a fault that needs no switch-over, the consumer agent verifies the fix at v1 and closes the request. The triage of CrankyAnt/SharedWorkflows states the decline in a comment on the request and closes it as not planned. Only such a request allows a permanent entry under local-workflows."
   },
   "local_workflows": {
     "about": "The register local-workflows in .github/ci-config.yml holds one entry per workflow file under .github/workflows/ that is no fixed caller. A workflow file without an entry, a non-fixed workflow that calls a shared workflow outside the fixed callers, a workflow with no triggers or only an unreferenced workflow_call, or an unreadable workflow file fails repository hygiene on a pull request.",
@@ -40,12 +40,18 @@
     "permanent": "A permanent entry holds workflow and declined-request: the path of the workflow file and the number of a closed request issue in the repository that was declined. A workflow becomes permanent only after its request was declined; until then its entry is temporary.",
     "checks": "Repository hygiene reads each issue that an entry names with the token of the run: it is an issue of the repository and no pull request, and the one of a permanent entry is closed. When the request of a temporary entry was closed as not planned, the request was declined: a pull request whose author is not Dependabot fails with the instruction to make the entry permanent, with declined-request and the request's number in place of request and waits-for; a pull request of Dependabot and a push get a notice and pass. When the part that a temporary entry waits for exists at v1, or the part's schema fragment there knows the setting that the entry waits for, a pull request whose author is not Dependabot fails with the instruction to switch the part on or state the setting, remove the temporary workflow with its entry and close the request; a pull request of Dependabot and a push get a notice and pass. The free job is checked the same way when parts.custom names request and waits-for, which come together: the request is an issue of the repository and no pull request, the switch-over check reports when the part exists or knows the setting, with the instruction to move the work out of the free job, remove the two settings and close the request, and a request that was closed as not planned leaves the free job without the two settings."
   },
+  "workarounds": {
+    "about": "The list workarounds in .github/ci-config.yml registers temporary projects or scripts that an existing part runs under step 2 of the decision rule.",
+    "entry": "Each entry holds path, the repository-relative path of the temporary project or script, request, the number of the open shared-ci issue in the consumer repository, and waits-for, the missing input as <part>.<setting>.",
+    "checks": "Repository hygiene checks that the request is an open shared-ci issue. When the setting exists at v1, use it and remove the temporary file and its registration, then close the request. A regular pull request fails when the registered setting is available or when the pull request removes the registration but keeps the temporary file. A Dependabot pull request or a push reports a notice for an available setting."
+  },
   "routes": {
     "corrected_title": "The fixed caller ci.yml starts on an edited pull request, running only the title and reference checks of repository hygiene without rerunning code checks or clearing an existing code failure."
   },
   "parts": [
     {
       "name": "Python language step",
+      "runs": "Runs `ruff check --no-cache .`, `ruff format --check --no-cache .` when format-check is true (false by default), and `mypy --python-executable <python> .` when mypy is configured, or `mypy --python-executable <python>` when its configuration names files. Each runs from root, `.` by default. Every selected check must pass.",
       "purpose": "Runs ruff, mypy where the repository configures it, and optionally ruff format in a job that already installs Python.",
       "configuration": null,
       "workflows": [],
@@ -58,6 +64,7 @@
     },
     {
       "name": "Pipeline",
+      "runs": "Validates the configuration, plans the checks affected by the change, runs repository hygiene and selected parts, and reports `ci / verdict`. The verdict passes only when planning and every planned check pass or reuse a pass.",
       "purpose": "Reads a repository's configuration file, runs repository hygiene and the parts that the file switches on and a change can affect, and reports one verdict as the required check, through three fixed callers that are equal in every repository: ci.yml calls the pipeline, automation.yml the automation workflow with the parts that write, and release.yml the release workflow.",
       "configuration": null,
       "workflows": [".github/workflows/pipeline.yml", ".github/workflows/automation.yml", ".github/workflows/release.yml", ".github/workflows/suite-jobs.yml"],
@@ -70,6 +77,7 @@
     },
     {
       "name": "repository-hygiene",
+      "runs": "The plan job checks consumer files and the local workflow register on unedited, non-Dependabot pull requests, and runs Dependabot coverage and Markdown link checks when selected. Temporary workaround switch-over produces notices on pushes and Dependabot pull requests. The repository-hygiene job runs credential and publication checks and selected workflow validation and REUSE checks. Edited pull requests run only title and reference checks; bot and event conditions can skip checks. The verdict requires the selected checks to pass.",
       "purpose": "The job of the pipeline that always runs and cannot be switched off: it checks the publication conventions and the credentials of every repository, the fixed callers, the CI guide, the generated Dependabot configuration and the local workflow register, and runs the shared checks that a change can affect, which are workflow validation, Dependabot coverage, relative Markdown links and REUSE.",
       "configuration": "actions/pipeline/schema/v1/parts/repository-hygiene.json",
       "workflows": [],
@@ -82,6 +90,7 @@
     },
     {
       "name": "custom",
+      "runs": "Installs the named setups in order, then runs `bash -- <script>` from the repository root. The script's exit status decides the job. The runner defaults to ubuntu-26.04.",
       "purpose": "The free job: a job of the pipeline that installs the setups the repository names and runs a script of the repository with read permission only and without secrets, for CI that no other part covers.",
       "configuration": "actions/pipeline/schema/v1/parts/custom.json",
       "workflows": [],
@@ -94,6 +103,7 @@
     },
     {
       "name": "python-verify",
+      "runs": "Installs the configured Python, then runs `python -m pip install --disable-pip-version-check -r <requirements.txt>` when install names a requirements file or `python -m pip install --disable-pip-version-check .[<extra>]` when it names an extra. Without install, nothing is installed. In the project directory, `.` by default, runs `ruff check --no-cache .`, optionally `ruff format --check --no-cache .` (off by default), and, when mypy is configured, `mypy --python-executable <python> .` or `mypy --python-executable <python>` when its configuration names files. All selected checks must pass.",
       "purpose": "A job of the pipeline per configured project that installs a Python version and the project's dependencies and runs the Python language checks: ruff check, mypy where the project configures it, and optionally ruff format --check.",
       "configuration": "actions/pipeline/schema/v1/parts/python-verify.json",
       "workflows": [],
@@ -106,6 +116,7 @@
     },
     {
       "name": "python-test",
+      "runs": "Installs the configured Python, then runs `python -m pip install --disable-pip-version-check -r <requirements.txt>` when install names a requirements file or `python -m pip install --disable-pip-version-check .[<extra>]` when it names an extra. Without install, nothing is installed. Runs `python -m pytest` when the project configures pytest, otherwise `python -m unittest discover`, from the project directory, `.` by default. The runner must pass and at least one test must run.",
       "purpose": "A job of the pipeline per configured project that installs a Python version and the project's dependencies and runs the project's Python tests with pytest where the project configures it and otherwise with unittest.",
       "configuration": "actions/pipeline/schema/v1/parts/python-test.json",
       "workflows": [],
@@ -118,6 +129,7 @@
     },
     {
       "name": "dotnet-test",
+      "runs": "From the repository root runs `dotnet build <project>`, then `dotnet test <project> --no-build --logger trx --results-directory <results>`. The build and test must pass, the TRX reports must be readable and count at least one executed test. With console-runner it runs `dotnet run --project <project> --no-build` instead. The build and program must exit zero and no test count is checked. When set, configuration adds `--configuration <configuration>` to both commands and msbuild-properties adds `--property:<name>=<value>` for each property to both. Without configuration no configuration argument is passed. A Configuration MSBuild property can choose it, otherwise the project or SDK supplies it (normally Debug). Without msbuild-properties no property arguments are passed.",
       "purpose": "A job of the pipeline per configured test project or solution that installs a .NET SDK version, builds it, runs its tests with dotnet test and fails when no test ran; for a project that is a console test program, a project without a test framework whose exit code is the result, the job builds it and runs it with dotnet run.",
       "configuration": "actions/pipeline/schema/v1/parts/dotnet-test.json",
       "workflows": [],
@@ -130,6 +142,7 @@
     },
     {
       "name": "node-test",
+      "runs": "Checks project files and the installed Node version with `node --version`. When packageManager names npm and its version differs, runs `npm install --global npm@<version>` and checks `npm --version`; otherwise keeps the installed npm. Runs `npm ci`, `npm run build` when defined, then `npm test` in the project directory, stopping on failure.",
       "purpose": "A job of the pipeline per configured Node project that installs the Node version of the project's .nvmrc and the npm version of its packageManager, or keeps the npm of that Node, and runs npm ci, npm run build when the project defines the script build, and npm test.",
       "configuration": "actions/pipeline/schema/v1/parts/node-test.json",
       "workflows": [],
@@ -142,6 +155,7 @@
     },
     {
       "name": "powershell-test",
+      "runs": "Runs `pwsh -NoProfile -NonInteractive -File <script>` for each selected script in configuration order, from the repository root. Every script must exit zero.",
       "purpose": "Runs each selected PowerShell script in its own process from the repository root, in configuration order in one Linux job that fails if any script fails.",
       "configuration": "actions/pipeline/schema/v1/parts/powershell-test.json",
       "workflows": [],
@@ -154,6 +168,7 @@
     },
     {
       "name": "suite-selection",
+      "runs": "Selects suites and entry files affected by the change, runs their configured setups and commands in Linux shards and one Windows job under the recording step, and records passed results for reuse. The verdict requires every selected unit to pass.",
       "purpose": "Runs only the test suites and entry files that a change can affect, from path lists recorded by the recording step, as the part suite-selection of the pipeline: selection in the plan job, the shared suite jobs that run the setups of the suite list and the selected entry files in Linux shards and one Windows job, and a job that stores the passed results of a pull request, with its result in the pipeline's verdict.",
       "configuration": "actions/pipeline/schema/v1/parts/suite-selection.json",
       "workflows": [],
@@ -166,6 +181,7 @@
     },
     {
       "name": "dependabot-auto-merge",
+      "runs": "Enables auto-merge for an eligible Dependabot pull request after checking its updates: all must be patch or minor, and GitHub Actions updates must be from actions/*. Required checks must pass before GitHub merges it.",
       "purpose": "A job of the automation workflow that merges a Dependabot pull request whose updates are all patch or minor, and for GitHub Actions all from actions/*, once its required checks have passed.",
       "configuration": "actions/pipeline/schema/v1/parts/dependabot-auto-merge.json",
       "workflows": [".github/workflows/automation.yml"],
@@ -178,6 +194,7 @@
     },
     {
       "name": "issue-title",
+      "runs": "On an opened issue, reads its category from the configured category file and adds the category's title prefix when it applies, replacing a recognized existing prefix when needed.",
       "purpose": "A job of the automation workflow that gives an opened issue the title prefix of its category, from the repository's category file.",
       "configuration": "actions/pipeline/schema/v1/parts/issue-title.json",
       "workflows": [".github/workflows/automation.yml"],
@@ -190,6 +207,7 @@
     },
     {
       "name": "additions",
+      "runs": "After a failed same-repository pull-request run with recorded additions, applies them to the suite list and commits them to the branch once per push while the pull request is open and its head still matches the run. When it cannot commit, it comments with the manual route.",
       "purpose": "A job of the automation workflow that commits the recorded additions of a failed pull-request run to the suite list on the pull request's branch, once per push, as a GitHub App.",
       "configuration": "actions/pipeline/schema/v1/parts/additions.json",
       "workflows": [".github/workflows/automation.yml"],
@@ -202,6 +220,7 @@
     },
     {
       "name": "full-recording",
+      "runs": "Every two weeks or on a manual start, records every entry file, updates stored lists for clean entries and duration estimates for passed entries, and opens an auto-merge pull request for changes. Required checks must pass before merge.",
       "purpose": "Jobs of the automation workflow that record every entry file of the suite list every two weeks and propose the changed stored lists and duration estimates as a pull request that merges itself once its required checks have passed.",
       "configuration": "actions/pipeline/schema/v1/parts/full-recording.json",
       "workflows": [".github/workflows/automation.yml"],
@@ -214,6 +233,7 @@
     },
     {
       "name": "github-release",
+      "runs": "Selects a matching signed tag and verifies its commit's CI verdict. Runs the optional build script and collects configured files, then creates a draft or publishes a release or prerelease. Public repositories attest build provenance.",
       "purpose": "Verifies the signature of a matching tag and the CI verdict of its commit, then creates a draft or publishes a full release or prerelease with the configured files, with build provenance attested in public repositories.",
       "configuration": "actions/pipeline/schema/v1/parts/github-release.json",
       "workflows": [".github/workflows/release.yml"],
@@ -226,6 +246,7 @@
     },
     {
       "name": "Sync",
+      "runs": "Reads each reachable consumer's files, workflows and settings. Opens an auto-merge pull request for file differences and reports settings differences and unwanted workflows as issues; required checks must pass before merge.",
       "purpose": "Compares every repository that the sync App is installed on with the templates of the fixed files and with the ruleset and merge settings, inspects .github/workflows/ for unregistered, obsolete or uncallable workflows, opens a pull request with auto-merge for file differences and reports settings differences and unwanted workflows as issues.",
       "configuration": null,
       "workflows": [".github/workflows/sync.yml"],
@@ -238,6 +259,7 @@
     },
     {
       "name": "Measurement",
+      "runs": "Reads consumer pipeline runs over a rolling four weeks, reports verdict timing, fallbacks and unknown inputs, and opens or updates finding issues when targets are missed.",
       "purpose": "Measures every consumer's pipeline runs over a rolling four weeks and reports the share within 3 minutes from trigger to verdict, the median of runs whose plan selects no tests, fallbacks by reason and parts that run with unknown inputs, opening an issue on a missed target.",
       "configuration": null,
       "workflows": [".github/workflows/measurement.yml"],

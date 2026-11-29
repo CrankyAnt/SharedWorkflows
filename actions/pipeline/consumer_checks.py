@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Check what a consumer holds beside its configuration file; the pipeline runs ``all`` as one step.
 
-    python3 consumer_checks.py all        [--kit DIR] [--today DATE] [common options]
+    python3 consumer_checks.py all        [--kit DIR] [--today DATE] [--base SHA] [common options]
     python3 consumer_checks.py callers    [--kit DIR] [--today DATE] [common options]
-    python3 consumer_checks.py register   [common options]
+    python3 consumer_checks.py register   [--base SHA] [--workarounds-only] [common options]
     python3 consumer_checks.py dependabot [--kit DIR] [common options]
 
     common options: [--root DIR] [--schemas DIR] [--event NAME] [--author LOGIN] [--repository OWNER/NAME]
@@ -33,6 +33,12 @@ existing part, ``<part>.<setting>``, is that finding once the part's configurati
 issue of the repository, a request that was closed as not planned leaves the free job without the two settings, and
 the switch-over check tells the consumer to move the work to the part that exists now. One of the two settings
 without the other is a finding.
+
+An entry of ``workarounds`` names a temporary project or script, an open issue labelled ``shared-ci`` in the consumer
+and the setting it waits for. When the setting exists in the running pipeline's schema, the check tells the consumer
+to switch to it and remove the file and its entry. With ``--base`` on a pull request, the check also reports an entry
+removed from the configuration while its file remains in the checkout. On pushes and Dependabot pull requests, the
+pipeline runs ``register --workarounds-only`` for these notices.
 
 ``dependabot`` compares ``.github/dependabot.yml`` with the file generated from ``dependabot`` in the configuration
 file: one ``updates`` entry per ecosystem, in the file's order, with its directory or, for several, its directories
@@ -525,6 +531,7 @@ def run_callers(options: argparse.Namespace, *, configuration_result: tuple[dict
 
 REGISTER_TITLE = "Local workflow register"
 FREE_JOB = "custom"  # the part whose script may carry work that waits for a shared part
+WORKAROUNDS = "workarounds"
 
 
 def unusable_configuration(reasons: list[str]) -> Finding:
@@ -533,7 +540,7 @@ def unusable_configuration(reasons: list[str]) -> Finding:
 
 @dataclass(frozen=True)
 class Waiting:
-    """What names a request of the consumer: an entry of the register, or the free job with its request.
+    """A local workflow, a free job or a workaround that names a request of the consumer.
 
     ``waits_for`` is empty for a permanent entry, which waits for nothing. ``removal`` says what the consumer removes
     once the part exists, and ``declined`` what it does about a request that was closed as not planned; a permanent
@@ -546,10 +553,11 @@ class Waiting:
     waits_for: str = ""
     removal: str = ""
     declined: str = ""
+    requires_open_shared_ci: bool = False
 
 
 def issue_problem(api: Api, waiting: Waiting) -> str | None:
-    """Why the issue is not one that the entry or the free job may name; None when it is."""
+    """Why the issue cannot serve as the request, or None when it can."""
     try:
         status, issue = api.get(f"issues/{waiting.request}")
     except ApiError as error:
@@ -558,6 +566,12 @@ def issue_problem(api: Api, waiting: Waiting) -> str | None:
         return "is no issue of this repository"
     if "pull_request" in issue:
         return "is a pull request and no issue"
+    if waiting.requires_open_shared_ci:
+        if issue.get("state") != "open":
+            return "is closed. A workaround needs an open request" if issue.get("state") == "closed" else "has no open state"
+        labels = issue.get("labels")
+        if not isinstance(labels, list) or not any(isinstance(label, dict) and label.get("name") == "shared-ci" for label in labels):
+            return "has no `shared-ci` label"
     if waiting.permanent and issue.get("state") != "closed":
         return "is still open; a permanent entry names a closed request that was declined"
     if not waiting.permanent and issue.get("state") == "closed" and issue.get("state_reason") == "not_planned":
@@ -581,25 +595,61 @@ def free_job_request(request: int, waits_for: str) -> Waiting:
                    declined=f"remove `request` and `waits-for` from `parts.{FREE_JOB}`; the work stays in the free job")
 
 
+def workaround_request(entry: dict) -> Waiting:
+    return Waiting(f"The workaround `{entry['path']}`", entry["request"], waits_for=entry["waits-for"],
+                   removal="remove the workaround file and its entry", requires_open_shared_ci=True)
+
+
+def removed_workaround_findings(options: argparse.Namespace, workarounds: list[dict]) -> list[Finding]:
+    if options.event != "pull_request" or options.base is None:
+        return []
+    root = Path(options.root)
+    base = options.base
+    changed = (plan.git(root, "diff", "--quiet", base, "--", plan.CONFIGURATION).returncode
+               if re.fullmatch(r"[0-9a-f]{40}", base) else 2)
+    if changed == 0:
+        return []
+    if changed != 1:
+        return [Finding(f"Could not compare `{plan.CONFIGURATION}` with the pull request's base commit to check for removed workaround entries.",
+                        plan.CONFIGURATION)]
+    previous = (plan.base_configuration(root, base) or {}).get(WORKAROUNDS)
+    if not isinstance(previous, list):
+        return []
+    registered = {entry["path"] for entry in workarounds}
+    findings = []
+    for entry in previous:
+        path = entry.get("path") if isinstance(entry, dict) else None
+        if not isinstance(path, str) or path in registered:
+            continue
+        file = root / path
+        if file.is_file() or file.is_symlink():
+            findings.append(Finding(f"`{WORKAROUNDS}` no longer lists `{path}`, but `{path}` is still present. Keep its entry until you switch to "
+                                    f"`{entry.get('waits-for')}` and remove the workaround file.", plan.CONFIGURATION))
+    return findings
+
+
 def run_register(options: argparse.Namespace, *, configuration_result: tuple[dict | None, list[str]] | None = None, versions: dict | None = None, shared: str | None = None) -> int:
-    if shared is None and holds_the_shared_parts(options, Path(options.kit), REGISTER_TITLE):
+    title = "Registered workarounds" if options.workarounds_only else REGISTER_TITLE
+    if shared is None and holds_the_shared_parts(options, Path(options.kit), title):
         return 0
     configuration, reasons = read_configuration(Path(options.root), Path(options.schemas), versions) if configuration_result is None else configuration_result
     if configuration is None:
-        return report(options, REGISTER_TITLE, [unusable_configuration(reasons)], [])
-    entries = configuration.get("local-workflows") or []
-    free_job = (configuration.get("parts") or {}).get(FREE_JOB) or {}
+        return report(options, title, [unusable_configuration(reasons)], [])
+    entries = [] if options.workarounds_only else configuration.get("local-workflows") or []
+    workarounds = configuration.get(WORKAROUNDS) or []
+    free_job = {} if options.workarounds_only else (configuration.get("parts") or {}).get(FREE_JOB) or {}
     stated = [key for key in ("request", "waits-for") if key in free_job]
-    if not entries and not stated:
-        return report(options, REGISTER_TITLE, [], ["The local workflow register is empty."])
-    findings, switches = [], False
+    findings = removed_workaround_findings(options, workarounds)
+    if not entries and not stated and not workarounds:
+        return report(options, title, findings, ["The local workflow register is empty."]) if not options.workarounds_only or findings else 0
+    switches = False
     if len(stated) == 1:
         missing = "waits-for" if stated == ["request"] else "request"
         findings.append(Finding(f"The free job, `parts.{FREE_JOB}`, states `{stated[0]}` without `{missing}`: a request for shared CI names both, or neither.", plan.CONFIGURATION))
-    # What waits for a part: each entry of the register, and the free job when it names its request.
     waiting = [register_entry(entry) for entry in entries]
     if len(stated) == 2:
         waiting.append(free_job_request(free_job["request"], free_job["waits-for"]))
+    waiting += [workaround_request(entry) for entry in workarounds]
     api = Api(options.api_url, options.repository, os.environ.get("GITHUB_TOKEN"))
     existing = existing_parts(Path(options.schemas), versions)
     for item in waiting:
@@ -614,11 +664,14 @@ def run_register(options: argparse.Namespace, *, configuration_result: tuple[dic
             findings.append(Finding(f"{item.subject} names the {'declined ' if item.permanent else ''}request #{item.request}, which {problem}.", plan.CONFIGURATION))
     if switches:
         findings.append(Finding(f"The catalogue describes the part: {catalogue_url(shared_repository(Path(options.kit)) if shared is None else shared)}"))
-    passed = "Every entry of the local workflow register names its issue, and no part that an entry waits for exists yet."
+    passed = ("Every entry of the local workflow register names its issue, and no part that an entry waits for exists yet."
+              if entries else "The local workflow register is empty.")
     if stated:
-        passed = (f"{passed} The free job names its request, and what it waits for does not exist yet." if entries else
-                  "The local workflow register is empty. The free job names its request, and what it waits for does not exist yet.")
-    return report(options, REGISTER_TITLE, findings, [passed])
+        passed += " The free job names its request, and what it waits for does not exist yet."
+    if workarounds:
+        message = "Every workaround names an open `shared-ci` request for a setting that does not exist yet."
+        passed = message if options.workarounds_only else f"{passed} {message}"
+    return report(options, title, findings, [passed])
 
 
 # --- dependabot -----------------------------------------------------------------------------------------------------
@@ -729,6 +782,10 @@ def parser() -> argparse.ArgumentParser:
         command.add_argument("--kit", default=str(KIT), help="the consumer kit with the templates and their record")
     for name in ("all", "callers"):
         commands.choices[name].add_argument("--today", type=datetime.date.fromisoformat, help="the date of the run as YYYY-MM-DD; the current date in UTC without it")
+    for name in ("all", "register"):
+        commands.choices[name].add_argument("--base", help="the base commit SHA of the pull request, for checking removed workaround entries")
+    commands.choices["all"].set_defaults(workarounds_only=False)
+    commands.choices["register"].add_argument("--workarounds-only", action="store_true", help="check temporary workarounds only")
     return main_parser
 
 

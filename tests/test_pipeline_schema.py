@@ -134,7 +134,7 @@ only with its two exclusions."""
 
     def test_the_assembled_schema_describes_the_two_settings_under_parts_repository_hygiene(self) -> None:
         schema = json.loads((SCHEMAS / "v1" / "ci-config.schema.json").read_text(encoding="utf-8"))
-        self.assertEqual(["dependabot", "local-workflows", "parts", "version"], sorted(schema["properties"]))
+        self.assertEqual(["dependabot", "local-workflows", "parts", "version", "workarounds"], sorted(schema["properties"]))
         self.assertIs(False, schema["additionalProperties"])
         part = schema["properties"]["parts"]["properties"]["repository-hygiene"]
         self.assertIs(False, part["additionalProperties"])

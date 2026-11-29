@@ -500,12 +500,16 @@ class HygieneStepTests(unittest.TestCase):
         self.assertEqual(["Consumer checks"], [step["name"] for step in checks])
         step = checks[0]
         self.assertEqual(
-            "${{ !cancelled() && steps.resources.outcome == 'success' && steps.checkout.outcome == 'success' && github.event_name == 'pull_request' && github.event.action != 'edited' && github.event.pull_request.user.login != 'dependabot[bot]' }}",
+            "${{ !cancelled() && steps.resources.outcome == 'success' && steps.checkout.outcome == 'success' && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.action != 'edited')) }}",
             step["if"],
         )
         self.assertEqual({"RESOURCE_PATH": "${{ steps.resources.outputs.path }}", "GITHUB_TOKEN": "${{ github.token }}", "EVENT": "${{ github.event_name }}",
-                          "PR_AUTHOR": "${{ github.event.pull_request.user.login }}"}, step["env"])
-        self.assertIn('consumer_checks.py" all --event "$EVENT" --author "$PR_AUTHOR" --summary "$GITHUB_STEP_SUMMARY"', step["run"])
+                          "PR_AUTHOR": "${{ github.event.pull_request.user.login }}", "PR_BASE": "${{ github.event.pull_request.base.sha }}"}, step["env"])
+        self.assertIn('if [[ "$EVENT" == pull_request && "$PR_AUTHOR" != \'dependabot[bot]\' ]]', step["run"])
+        self.assertIn('consumer_checks.py" all --base "$PR_BASE"', step["run"])
+        self.assertIn('consumer_checks.py" register --workarounds-only --base "$PR_BASE"', step["run"])
+        checkout = next(step for step in self.plan_steps if step.get("id") == "checkout")
+        self.assertEqual("0", checkout["with"]["fetch-depth"], "the pull request base must be available for comparison")
 
     def test_each_hygiene_tool_install_gates_only_its_own_check_so_other_checks_still_run(self) -> None:
         by_id = {step.get("id"): step for step in self.hygiene_steps if step.get("id")}

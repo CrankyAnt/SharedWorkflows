@@ -31,7 +31,7 @@ A set of events, with the permissions and secrets that runs on them get, on whic
 _Avoid_: Caller type, event group
 
 **Configuration file**:
-The one file of a consumer that names the shared parts it switches on with their values, its Dependabot ecosystems and its local workflow register.
+The one file of a consumer that names the shared parts it switches on with their values, its Dependabot ecosystems, its local workflow register and its registered workarounds.
 _Avoid_: Settings file, CI config, ci-config.yml
 
 **Local workflow register**:
@@ -43,12 +43,15 @@ A consumer's document for agents about its CI. Its fixed part holds the pointer 
 _Avoid_: Pointer document, ci.md
 
 **Decision rule**:
-The ordered steps in the catalogue by which an agent decides whether CI work switches a shared part on, uses the free job, files a request or registers a temporary local workflow.
+The ordered steps in the catalogue by which an agent decides whether CI work switches a shared part on, uses the free job, files a request, registers a temporary local workflow or registers a workaround.
 _Avoid_: Candidate rule, sharing policy
 
 **Switch-over check**:
-The hygiene check that fails a consumer's pull request once the shared part, or the setting, that a temporary local workflow waits for exists at `v1`.
+The hygiene check for temporary CI work that can be removed once the shared part or setting it waits for exists at `v1`.
 _Avoid_: Adoption check, migration check
+
+**Temporary workaround**:
+A consumer's project or script that an existing shared part runs to compensate for a setting it lacks. Its registration names the open request and the setting it waits for.
 
 **Validation caller**:
 The caller of a consumer that has not adopted the pipeline: it runs the suite selection, calls the consumer's validation workflow with its shards and its Windows entry files, and gives the verdict. In the pipeline, the part `suite-selection` and the suite jobs take its place.

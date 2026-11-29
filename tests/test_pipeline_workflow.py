@@ -153,13 +153,14 @@ class PlanStepRunTests(PipelineFixture):
 
 
 class ConsumerCheckInvocationTests(unittest.TestCase):
-    def test_the_hygiene_job_starts_the_consumer_checks_as_one_command_with_options_that_the_program_accepts(self) -> None:
+    def test_the_plan_job_passes_the_base_to_both_consumer_check_routes(self) -> None:
         invocations = script_invocations(WORKFLOW, "consumer_checks.py")
-        self.assertEqual(["all"], [tokens[0] for tokens in invocations])
+        self.assertEqual(["all", "register"], [tokens[0] for tokens in invocations])
         for tokens in invocations:
             with self.subTest(command=tokens[0]):
                 options = consumer_checks.parser().parse_args(tokens)
-                self.assertEqual(("x", "x", "x", "."), (options.event, options.author, options.summary, options.root))
+                self.assertEqual(("x", "x", "x", "x", "."), (options.event, options.author, options.base, options.summary, options.root))
+                self.assertEqual(tokens[0] == "register", options.workarounds_only)
                 self.assertEqual((str(consumer_checks.KIT), str(plan_program.SCHEMAS)), (options.kit, options.schemas),
                                  "the checks read the templates and the schema of the pipeline's own revision")
 

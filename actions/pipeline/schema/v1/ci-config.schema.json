@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "The configuration file .github/ci-config.yml, version 1",
-  "description": "Switches shared parts of the pipeline on with their values and registers the repository's local workflows. A part runs when it is stated under parts; a part that is not stated is switched off. The smallest valid file is the line `version: 1`.",
+  "description": "Switches shared parts of the pipeline on with their values and registers the repository's local workflows and temporary workarounds. A part runs when it is stated under parts; a part that is not stated is switched off. The smallest valid file is the line `version: 1`.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -617,6 +617,34 @@
       "type": "array",
       "items": {
         "$ref": "#/$defs/local-workflow"
+      }
+    },
+    "workarounds": {
+      "description": "Temporary projects or scripts that an existing part runs while it lacks a setting. Each entry names the file, an open request labelled `shared-ci` in this repository and the setting it waits for. When the setting exists at `v1`, switch to it, remove the file and its entry, and close the request.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "path",
+          "request",
+          "waits-for"
+        ],
+        "properties": {
+          "path": {
+            "description": "The path of the temporary project or script, relative to the repository root with `/` separators. Use its full path without `.` or `..` segments.",
+            "type": "string",
+            "pattern": "^(?!.*(?:^|/)\\.{1,2}(?:/|$))[^/\\\\:\\u0000-\\u001f]+(?:/[^/\\\\:\\u0000-\\u001f]+)*$"
+          },
+          "request": {
+            "$ref": "#/$defs/request"
+          },
+          "waits-for": {
+            "description": "The missing setting of an existing part as `<part>.<setting>`. Invented example: `python-test.coverage`.",
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*\\.[a-z][a-z0-9]*(-[a-z0-9]+)*$"
+          }
+        }
       }
     }
   },
