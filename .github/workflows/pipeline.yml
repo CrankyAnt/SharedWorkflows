@@ -395,7 +395,7 @@ jobs:
   dotnet-test:
     needs: plan
     if: ${{ !cancelled() && needs.plan.outputs.plan != '' && fromJSON(needs.plan.outputs.plan).parts['dotnet-test'].run }}
-    name: dotnet-test (${{ matrix.project['project'] }}${{ matrix.project['runner-label'] && format(', {0}', matrix.project['runner-label']) || '' }}${{ matrix.project['configuration'] && format(', configuration={0}', matrix.project['configuration']) || '' }})
+    name: dotnet-test (${{ matrix.project['project'] }}${{ matrix.project['runner-label'] && format(', {0}', matrix.project['runner-label']) || '' }}${{ matrix.project['configuration'] && format(', configuration={0}', matrix.project['configuration']) || '' }}${{ matrix.project['msbuild-properties'] && format(', MSBuild properties item {0}', strategy.job-index) || '' }})
     strategy:
       fail-fast: false
       matrix:
@@ -426,6 +426,7 @@ jobs:
         with:
           project: ${{ matrix.project['project'] }}
           configuration: ${{ matrix.project['configuration'] }}
+          msbuild-properties: ${{ matrix.project['msbuild-properties'] && toJSON(matrix.project['msbuild-properties']) || '' }}
           console-runner: ${{ matrix.project['console-runner'] == true }}
 
   node-test:

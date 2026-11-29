@@ -7,6 +7,9 @@ inputs:
   configuration:
     description: The MSBuild configuration used to build the project and run its tests. Without it, the project or SDK supplies the default.
     required: false
+  msbuild-properties:
+    description: A JSON object of MSBuild property names and string values used for both build and execution.
+    required: false
   console-runner:
     description: Whether the project is a console test program, which runs with dotnet run and whose exit code is the result. Without it, false.
     required: false
@@ -20,16 +23,18 @@ runs:
         RESOURCE_PATH: ${{ github.action_path }}
         PROJECT: ${{ inputs.project }}
         CONFIGURATION: ${{ inputs.configuration }}
+        MSBUILD_PROPERTIES: ${{ inputs.msbuild-properties }}
         PYTHON: ${{ runner.os == 'Windows' && 'python' || 'python3' }}
-      run: PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" "$PYTHON" "$RESOURCE_PATH/dotnet_test.py" --project "$PROJECT" --configuration="$CONFIGURATION"
+      run: PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" "$PYTHON" "$RESOURCE_PATH/dotnet_test.py" --project "$PROJECT" --configuration="$CONFIGURATION" --msbuild-properties="$MSBUILD_PROPERTIES"
     - if: inputs.console-runner == 'true'
       shell: bash
       env:
         RESOURCE_PATH: ${{ github.action_path }}
         PROJECT: ${{ inputs.project }}
         CONFIGURATION: ${{ inputs.configuration }}
+        MSBUILD_PROPERTIES: ${{ inputs.msbuild-properties }}
         PYTHON: ${{ runner.os == 'Windows' && 'python' || 'python3' }}
-      run: PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" "$PYTHON" "$RESOURCE_PATH/dotnet_test.py" --project "$PROJECT" --configuration="$CONFIGURATION" --console-runner
+      run: PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" "$PYTHON" "$RESOURCE_PATH/dotnet_test.py" --project "$PROJECT" --configuration="$CONFIGURATION" --msbuild-properties="$MSBUILD_PROPERTIES" --console-runner
     - if: inputs.console-runner != 'true' && inputs.console-runner != 'false'
       shell: bash
       env:

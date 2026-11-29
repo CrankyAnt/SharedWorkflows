@@ -18,7 +18,7 @@ class OwnDependabotConfigurationTest(unittest.TestCase):
         self.assertEqual(
             {
                 "github-actions": "/",
-                "nuget": ["/actions/recording/etw-consumer", "/tests/fixtures/dotnet_test", "/tests/fixtures/dotnet_console"],
+                "nuget": ["/actions/recording/etw-consumer", "/tests/fixtures/dotnet_test", "/tests/fixtures/dotnet_console", "/tests/fixtures/dotnet_reference"],
                 "dotnet-sdk": "/actions/recording/etw-consumer",
                 "npm": ["/actions/publication-checks", "/tests/fixtures/node_test"],
                 "pip": "/tests/fixtures/python_tests",

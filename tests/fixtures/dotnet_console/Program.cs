@@ -1,5 +1,6 @@
 // The console test program of the fixture: it has no test framework, and its exit code is the result of its checks.
 using System.Reflection;
+using GreetingReferenceFixture;
 
 namespace GreetingConsoleFixture;
 
@@ -14,10 +15,21 @@ public static class Program
     {
         var failed = 0;
         Check("greets by name", "Hello, CI", Greeting.For("CI"), ref failed);
-        var configuration = typeof(Program).Assembly.GetCustomAttribute<AssemblyConfigurationAttribute>()?.Configuration;
+        var assembly = typeof(Program).Assembly;
+        var configuration = assembly.GetCustomAttribute<AssemblyConfigurationAttribute>()?.Configuration;
         Check("built in FaultTests", "FaultTests", configuration ?? "", ref failed);
         var targetDirectory = new DirectoryInfo(AppContext.BaseDirectory);
-        Check("runs from the FaultTests output", "FaultTests", targetDirectory.Parent?.Name ?? "", ref failed);
+        Check("uses the property to find the output", "Fault Tests", targetDirectory.Parent?.Name ?? "", ref failed);
+        Check("runs from the FaultTests output", "FaultTests", targetDirectory.Parent?.Parent?.Name ?? "", ref failed);
+#if FIXTURE_VARIANT
+        var properties = assembly.GetCustomAttributes<AssemblyMetadataAttribute>().ToDictionary(item => item.Key, item => item.Value);
+        Check("preserves the literal property", """  left;UnexpectedProperty=assigned,--verbosity quiet %3B $(Configuration) "quoted" \ right  """,
+            properties["FixtureLiteral"] ?? "", ref failed);
+        Check("sets no additional property", "", properties["UnexpectedProperty"] ?? "", ref failed);
+#else
+        Check("compiles the fault variant", "fault", "ordinary", ref failed);
+#endif
+        Check("compiles the referenced fault variant", "fault", VariantReference.CompiledVariant, ref failed);
         Console.WriteLine(failed == 0 ? "All checks passed." : $"{failed} check(s) failed.");
         return failed == 0 ? 0 : 1;
     }

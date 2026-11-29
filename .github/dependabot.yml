@@ -15,6 +15,7 @@ updates:
       - /actions/recording/etw-consumer
       - /tests/fixtures/dotnet_test
       - /tests/fixtures/dotnet_console
+      - /tests/fixtures/dotnet_reference
     schedule:
       interval: weekly
     cooldown:
