@@ -319,10 +319,11 @@ class PrepareTests(ManualMove):
             "  python-verify:\n    steps:\n      - uses: $/actions/python-tests\n"
             "  repository-hygiene:\n    steps:\n      - run: hygiene\n"
         )
+        timeouts_v1 = {"custom": 15, "dotnet-test": 15, "node-test": 15, "python-test": 15, "python-verify": 15}
         self.fixture.v1 = self.fixture.commit("feat: baseline digests", {
             "ci/pins.json": pins_v1,
             ".github/workflows/pipeline.yml": pipeline_yml,
-            "actions/pipeline/timeouts.json": json.dumps({"custom": 15, "dotnet-test": 15, "node-test": 15, "python-test": 15, "python-verify": 15}) + "\n",
+            "actions/pipeline/timeouts.json": json.dumps(timeouts_v1) + "\n",
             "actions/recording/recording.py": "# rec 1\n",
             "actions/recording/etw-consumer/Program.cs": "// etw 1\n",
             "actions/python-language-step/python_language_step.py": "# py 1\n",
@@ -334,16 +335,19 @@ class PrepareTests(ManualMove):
         pins_v2 = json.dumps({"node": {"version": "24.0.0"}, "tools": {"gitleaks": {"version": "8.2.0"}}, "python": {"ruff": {"version": "0.2.0"}}}) + "\n"
         target = self.fixture.commit("feat: bump gitleaks, ruff, etw and dotnet-test", {
             ".github/workflows/hygiene.yml": "name: hygiene 2\n",
+            ".github/workflows/pipeline.yml": pipeline_yml + "  powershell-test:\n    steps:\n      - uses: $/actions/powershell-test\n",
             "ci/pins.json": pins_v2,
             "actions/recording/etw-consumer/Program.cs": "// etw 2\n",
             "actions/dotnet-test/dotnet_test.py": "# dotnet 2\n",
+            "actions/powershell-test/action.yml": "name: PowerShell tests\n",
+            "actions/pipeline/timeouts.json": json.dumps({**timeouts_v1, "powershell-test": 15}) + "\n",
             "actions/pipeline/release.py": "# release 2\n",
             "actions/dependabot-auto-merge/consumer-kit/README.md": "# Dependabot auto-merge 2\n",
         })
         git(self.fixture.repo, "push", "-q", "origin", "main")
         code, output = self.prepare()
         self.assertEqual(0, code, output)
-        expected = "language:python, part:dotnet-test, platform:windows, tool:gitleaks, tool:ruff"
+        expected = "language:python, part:dotnet-test, part:powershell-test, platform:windows, tool:gitleaks, tool:ruff"
         self.assertIn(f"Changed shared digests: {expected}", output)
         question = self.question(output)
         self.assertIn(f"It changes the shared digests {expected}.", question)
@@ -355,6 +359,12 @@ class PrepareTests(ManualMove):
         decision = promote.decide(self.fixture.repo, target, self.fixture.v1, SURFACE)
         self.assertFalse(decision.follow)
         self.assertIn(f"It changes the shared digests {expected}.", decision.question)
+
+        git(self.fixture.repo, "push", "-q", "--force", "origin", f"{target}:refs/tags/v1")
+        code, output = self.prepare("--commit", self.fixture.v1)
+        self.assertEqual(0, code, output)
+        self.assertIn(f"Changed shared digests: {expected}", output)
+        self.assertIn("rollback", self.question(output))
 
     def test_a_gitleaks_finding_is_refused(self) -> None:
         self.shared_change()

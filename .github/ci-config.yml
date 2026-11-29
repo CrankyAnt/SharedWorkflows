@@ -46,6 +46,12 @@ parts:
     paths:
       - tests/fixtures/node_test/
       - actions/node-test/
+  powershell-test:
+    scripts:
+      - script: tests/fixtures/powershell_test/pass.ps1
+        paths: [.github/workflows/pipeline.yml]
+      - script: tests/fixtures/powershell_test/read-only.ps1
+        paths: [.github/workflows/pipeline.yml]
   suite-selection:
     suites: tests/suites.json
     language-steps: [python]

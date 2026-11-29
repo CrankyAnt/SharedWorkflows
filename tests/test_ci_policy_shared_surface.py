@@ -12,7 +12,9 @@ from tests.ci_policy_support import REPOSITORY_ROOT, ci_definition, is_tracked, 
 
 SURFACE = REPOSITORY_ROOT / "actions" / "repository-hygiene" / "shared-surface.json"
 CATALOGUE = REPOSITORY_ROOT / "catalogue.json"
-PARTS = ("publication-checks", "repository-hygiene", "dependabot-auto-merge", "suite-selection", "recording", "python-language-step", "python-tests", "pipeline", "dotnet-test", "node-test", "issue-title", "sync", "measurement")
+PARTS = ("publication-checks", "repository-hygiene", "dependabot-auto-merge", "suite-selection", "recording",
+         "python-language-step", "python-tests", "pipeline", "dotnet-test", "node-test", "powershell-test",
+         "issue-title", "sync", "measurement")
 ENTRY_TEXTS = ("name", "purpose", "needs", "applies")
 # The consumer kits whose README leads to the ruleset template.
 LEADING_KITS = ("actions/pipeline/consumer-kit",)
@@ -469,6 +471,7 @@ class PromotionClassTests(unittest.TestCase):
     def test_no_shared_workflow_that_writes_and_no_step_that_a_workflow_outside_the_read_class_loads_is_in_the_read_class(self) -> None:
         workflows = tracked_workflows(REPOSITORY_ROOT)
         self.assertEqual([], write_class_problems(workflows, self.classes))
+        self.assertEqual("read", class_of("actions/powershell-test/action.yml", self.classes))
         for path in (".github/workflows/automation.yml", ".github/workflows/release.yml"):
             with self.subTest(path=path):
                 self.assertEqual("write", class_of(path, self.classes))
