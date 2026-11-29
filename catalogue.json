@@ -202,7 +202,7 @@
     },
     {
       "name": "github-release",
-      "purpose": "Creates a draft or publishes a full release or prerelease with the configured files. The pushed tag must match a configured pattern, carry a valid SSH signature from a key the default branch allows and name a commit with a passing CI verdict. The workflow attests the files with build provenance in public repositories.",
+      "purpose": "Verifies the signature of a matching tag and the CI verdict of its commit, then creates a draft or publishes a full release or prerelease with the configured files, with build provenance attested in public repositories.",
       "configuration": "actions/pipeline/schema/v1/parts/github-release.json",
       "workflows": [".github/workflows/release.yml"],
       "steps": ["actions/pipeline"],

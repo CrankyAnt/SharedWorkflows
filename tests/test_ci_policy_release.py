@@ -20,7 +20,6 @@ PART = "github-release"
 PLAN, FILES = "plan", "github-release-files"
 PART_PLAN = f"fromJSON(needs.plan.outputs.plan).parts['{PART}']"
 RUNS = f"${{{{ {PART_PLAN}.run }}}}"
-PUBLISHES = f"${{{{ needs.{FILES}.result == 'success' && {PART_PLAN}.run }}}}"
 PUBLISHING_RIGHTS = {"attestations": "write", "checks": "read", "contents": "write", "id-token": "write"}
 LEVELS = {"none": 0, "read": 1, "write": 2}
 
@@ -87,8 +86,8 @@ class WorkflowTests(unittest.TestCase):
         self.assertNotIn("needs", self.jobs[PLAN])
         self.assertEqual({"plan": "${{ steps.plan.outputs.plan || steps.preflight.outputs.plan }}"}, self.jobs[PLAN]["outputs"])
         self.assertEqual(([PLAN], RUNS), (needed(self.jobs[FILES]), self.jobs[FILES]["if"]))
-        self.assertEqual(([PLAN, FILES], PUBLISHES), (needed(self.jobs[PART]), self.jobs[PART]["if"]),
-                         "the publishing job requires both a decision to publish and a successful files job")
+        self.assertEqual(([PLAN, FILES], RUNS), (needed(self.jobs[PART]), self.jobs[PART]["if"]),
+                         "both required jobs must succeed before the plan can start the publishing job")
         for name in (FILES, PART):
             self.assertNotRegex(self.jobs[name]["if"], r"always\(\)|cancelled\(\)|failure\(\)")
 

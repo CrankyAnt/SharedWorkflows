@@ -142,7 +142,7 @@ jobs:
 
   github-release:
     needs: [plan, github-release-files]
-    if: ${{ needs.github-release-files.result == 'success' && fromJSON(needs.plan.outputs.plan).parts['github-release'].run }}
+    if: ${{ fromJSON(needs.plan.outputs.plan).parts['github-release'].run }}
     runs-on: ubuntu-26.04
     permissions:
       attestations: write
