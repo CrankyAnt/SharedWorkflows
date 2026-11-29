@@ -260,6 +260,25 @@ class SwitchOverTests(ConsumerFixture):
         self.consumer({CONFIGURATION: self.WAITING.replace("fixture-build", "dotnet-test.framework")})
         self.assertEqual(0, self.check("register").status, "a setting that the part lacks keeps the entry")
 
+    def test_an_entry_or_a_free_job_that_waits_for_release_kinds_fails_in_the_real_schema(self) -> None:
+        self.schemas = SCHEMAS
+        waits_for = "github-release.release-kinds"
+        for subject, text, removal in (
+            (f"The entry of `{TEMPORARY}`", self.WAITING.replace("fixture-build", waits_for),
+             "remove the workflow and its entry"),
+            ("The free job, `parts.custom`,",
+             f"version: 1\nparts:\n  custom:\n    script: ci/check.sh\n    request: 12\n    waits-for: {waits_for}\n",
+             "remove the work from the free job with `request` and `waits-for` of `parts.custom`"),
+        ):
+            with self.subTest(subject=subject):
+                self.consumer({CONFIGURATION: text})
+                checked = self.check("register")
+                self.assertEqual(1, checked.status, checked.stdout)
+                self.assertIn(f"{subject} waits for the setting `release-kinds` of the part `github-release`, which exists now: "
+                              f"state it under `parts.github-release` in `{CONFIGURATION}`, {removal}, and close the request #12.",
+                              checked.summary)
+                self.assertIn(f"The catalogue describes the part: https://github.com/{SHARED}/blob/v1/catalogue.json", checked.summary)
+
     def test_an_entry_that_waits_for_a_setting_passes_while_the_part_lacks_it(self) -> None:
         for waits_for in ("fixture-test.depth", "fixture-build.level", "fixture-floor.level", "fixture-release.level"):
             with self.subTest(waits_for=waits_for):

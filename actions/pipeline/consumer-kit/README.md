@@ -165,7 +165,7 @@ The job changes the title of the opened issue and nothing else. It fails, with t
 
 ## The release part
 
-The part `github-release` publishes a GitHub release with files of the repository for a signed tag. The release caller starts on every pushed tag; the part decides whether the tag is released. Switch it on under `parts`:
+The part `github-release` creates GitHub releases for signed tags. The release caller starts on every pushed tag and the part selects a release by its tag pattern. Use the single-release form under `parts` when all matching tags share the same settings.
 
 ```yaml
 parts:
@@ -181,7 +181,7 @@ parts:
 | --- | --- |
 | `tags` | The patterns of the tags that are released. A tag that matches none publishes nothing, and the run passes. |
 | `allowed-signers` | The file with the SSH keys that may sign a release tag, in the format of ssh-keygen's allowed signers. It is read from `main`, never from the tagged commit: a new key signs releases once the change that adds it is on `main`. |
-| `files` | The files that the release publishes, each under its file name. Without `script` they are tracked files of the tagged commit. |
+| `files` | The files to publish. The workflow supplies each file name to GitHub, which may rename it on upload. Without `script` they are tracked files of the tagged commit. |
 | `script` | Optional. A script of the repository that writes the files. It runs with Bash from the repository root at the tagged commit, with read permission only and without secrets, as the free job runs its script. |
 | `setups` | Optional, with `script`. The known setups that are installed before the script, in the listed order. |
 | `runner-label` | Optional, with `script`. The label of the GitHub-hosted runner of the script's job; `ubuntu-26.04` without it. |
@@ -202,6 +202,50 @@ Without `notes`, the body of the release is the list of merged pull requests tha
 - A body longer than 125000 characters loses change lines from the end of the list until it fits, and says so above "Full Changelog".
 
 A request for the list, for the previous release or for the owner of the repository that fails, or a list without a body, fails the run before the release is created, with the step that failed in the job summary.
+
+### Named release kinds
+
+Use `release-kinds` when tags need different assets, build scripts or publication settings. Keep `allowed-signers` beside `release-kinds` so every kind uses the same keys. Put the other release settings inside each kind. Give each kind a unique `name` and a list of `tags` and `files`. A tag that matches several kinds fails the run and the job summary names the matching kinds.
+
+```yaml
+parts:
+  github-release:
+    allowed-signers: .github/allowed_signers
+    release-kinds:
+      - name: stable
+        tags: ["v*.*.*"]
+        files: [dist/tool.zip]
+        script: ci/build-release.sh
+        setups: [dotnet-10]
+        title: "Tool {version}"
+        latest: true
+        notes: docs/stable-release-notes.md
+      - name: nightly
+        tags: ["nightly/*"]
+        files: [dist/tool-nightly.zip]
+        script: ci/build-nightly.sh
+        prerelease: true
+        notes-base: stable
+        replace-previous: true
+```
+
+Each kind can set `title`, `notes`, `script`, `setups` and `runner-label` as described above. Without a script, each declared asset must be a regular file tracked at the tagged commit. A failed script or missing asset stops the run before the publishing job starts.
+
+| Setting | Meaning |
+| --- | --- |
+| `draft` | Set `true` to keep the release as a draft with its files. The default is `false`. |
+| `prerelease` | Set `true` to mark the release as a prerelease. A published prerelease leaves the stable latest release in place. The default is `false`. |
+| `latest` | Set `true` to make a published full release latest. The default is `false`. Drafts and prereleases cannot set `latest: true`. |
+| `notes-base` | The kind whose published releases can start the generated notes. The default is the selected kind. |
+| `replace-previous` | Set `true` for a published kind that uses `latest: false`. The default is `false`. |
+
+Generated notes use the closest reachable tag with a published release of the base kind. A full-release base kind excludes prereleases and drafts. If no eligible release exists, set `notes` to a tracked file for the first release. The run fails before it creates a draft if it has neither an eligible base nor a notes file. You can remove `notes` from the configuration once the base kind has an eligible published release.
+
+The workflow verifies the tag's SSH signature and the tagged commit's passing verdict for every kind. It checks that the tag has stayed the same immediately before creating the release and again after uploading the assets, before publishing the release or completing a configured draft.
+
+Give each replacement a new signed tag. After GitHub confirms that the successor is published with every declared asset, the workflow can remove an older published release of the same kind that it previously created. The earlier release must point to an ancestor of the successor's commit and have an earlier signed tag time. An earlier signed tag on the same commit also qualifies. The workflow preserves both Git tags. A failed upload or publication leaves the previous release available. If removal fails, the job summary names both releases and reports the cleanup error.
+
+Named releases in the same repository publish one at a time. If several publishing jobs are ready at once, GitHub can cancel a waiting job when another joins the queue. Rerun the canceled workflow to resume publication.
 
 ## What repository hygiene checks in these files
 

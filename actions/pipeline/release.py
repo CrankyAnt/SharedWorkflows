@@ -14,10 +14,12 @@ annotated, carries no signature or carries one that no allowed key made fails th
 file that does not match its schema; the summary says why.
 
 The output ``plan`` is one JSON document with the part under ``parts``: ``run`` and ``reason``, and for a run that
-publishes ``tag``, ``commit`` (the commit that the verified tag names, which the later jobs check out), ``title``,
+creates a release ``tag``, ``commit`` (the commit that the verified tag names, which the later jobs check out), ``title``,
 ``config``, ``script`` (the hook, empty without one), ``notes`` (the file of the release notes, empty without one), ``runner``, ``setups`` (the tool and the version of each named
 setup, in the listed order), ``files`` (the files to publish, one per line) and ``earlier-tags`` (the tags that match a
-pattern of ``tags`` and name a commit that the released commit reaches, other than that commit itself, nearest first).
+pattern of ``tags`` and name a reachable commit, nearest first). The single-release form excludes tags on the
+released commit itself. A named kind selects its package and publication settings and restricts ``earlier-tags``
+to its notes base kind.
 
 ``notes`` of the part names a tracked file whose content becomes the release notes, the body of the release. ``plan``
 fails when the commit that the verified tag names holds no such file, or one that is not UTF-8 text of at most
@@ -27,7 +29,8 @@ change it.
 Without ``notes`` the body is the list of merged pull requests that GitHub generates for the tag
 (``releases/generate-notes`` with ``target_commitish`` the verified commit), filtered. The list starts at the previous
 release: the first tag of ``earlier-tags`` that has a published release, which the request names as
-``previous_tag_name``; without one the request names none. The filter reads each change line from its end. A line goes
+``previous_tag_name``. For a named kind, a release with no eligible base needs tracked ``notes``. The single-release
+form sends no ``previous_tag_name`` when no earlier release qualifies. The filter reads each change line from its end. A line goes
 when its title has the type ``docs``, ``style``, ``refactor``, ``test``, ``build``, ``ci`` or ``chore`` without ``!``,
 in any case and with or without a scope, or when every author is a bot, a login that ends in ``[bot]``; every other
 line stays. A line keeps "by" only for its external contributors, the authors that are not the repository owner as
@@ -40,7 +43,9 @@ Changelog".
 
 ``publish`` reads that document from a file and publishes the release through the GitHub API with ``GITHUB_TOKEN``: it
 creates a draft for the tag, uploads each file of ``files`` from the folder under its file name, and then publishes the
-draft. It fails, and publishes nothing, when a file is missing or a release of the tag exists, and before it creates
+draft according to its flags or leaves a configured draft in place. An opted-in successor can remove the nearest
+older release of the same kind that this part published after GitHub confirms the successor and its assets. It
+deletes by release ID and never writes a tag ref. It fails before publication when a file is missing or a release of the tag exists, and before it creates
 anything when a request for the release notes, the previous release or the owner fails or GitHub answers without a
 body. It reads the tag from
 GitHub again twice: right before it creates the draft, and right before the request that publishes the draft, after
@@ -55,6 +60,7 @@ from __future__ import annotations
 import argparse
 import base64
 import binascii
+import hashlib
 import json
 import os
 import re
@@ -64,7 +70,9 @@ import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
+from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
+from typing import Iterator, TypeGuard
 
 PART_FOLDER = Path(__file__).resolve().parent
 sys.path.insert(0, str(PART_FOLDER))
@@ -75,6 +83,9 @@ TAG_PREFIX = "refs/tags/"
 DEFAULT_RUNNER = "ubuntu-26.04"
 VERDICT_CHECK = "ci / verdict"
 GITHUB_ACTIONS_APP_ID = 15368
+RELEASE_MARKER = "<!-- shared-workflows.github-release.v1:{} -->"
+RELEASE_MARKER_LENGTH = len(RELEASE_MARKER.format("0" * 64)) + 2
+RELEASE_MARKER_END = re.compile(r"\n\n" + re.escape(RELEASE_MARKER).replace(r"\{\}", r"[0-9a-f]{64}") + r"\Z")
 API_TIMEOUT = 60
 NOTES_LIMIT = 125000  # the characters that GitHub accepts as the body of a release
 TAG_DEPTH = 8  # how many tag objects a tag may chain before it names its commit
@@ -93,6 +104,10 @@ COMMIT_TYPE = re.compile(r"(?P<type>[A-Za-z]+)(?:\([^()]*\))?(?P<breaking>!)?:")
 
 class ReleaseError(Exception):
     """The run cannot publish and fails; the message says why."""
+
+
+class PostPublicationError(ReleaseError):
+    """GitHub accepted publication, but confirming it or cleaning up the previous release failed."""
 
 
 class NoRelease(Exception):
@@ -117,8 +132,36 @@ def release_configuration(root: Path, schemas: Path) -> tuple[dict, plan.SchemaV
     return parts[PART], version
 
 
+def display_name(value: str) -> str:
+    """Show a configured name on one line, even if it contains control characters."""
+    return json.dumps(value, ensure_ascii=False)[1:-1]
+
+
 def quoted(items: list[str]) -> str:
     return plan.and_list([f"`{item}`" for item in items])
+
+
+@dataclass(frozen=True)
+class ReleaseKind:
+    values: dict
+    patterns: list[re.Pattern]
+
+    def matching_pattern(self, tag: str) -> str | None:
+        return next((pattern for pattern, expression in zip(self.values["tags"], self.patterns) if expression.fullmatch(tag)), None)
+
+
+def select_kind(values: dict, tag: str) -> tuple[ReleaseKind, list[ReleaseKind]]:
+    """Select one kind, or the single-release configuration, using the same rules before and after checkout."""
+    kinds = [ReleaseKind(kind, [plan.pattern_expression(pattern) for pattern in kind["tags"]])
+             for kind in values.get("release-kinds", [values])]
+    matches = [kind for kind in kinds if kind.matching_pattern(tag)]
+    if not matches:
+        patterns = [pattern for kind in kinds for pattern in kind.values["tags"]]
+        raise NoRelease(f"the tag `{tag}` matches none of the configured patterns {quoted(patterns)}")
+    if len(matches) > 1:
+        names = quoted([display_name(kind.values["name"]) for kind in matches])
+        raise ReleaseError(f"the tag `{tag}` matches more than one release kind: {names}.")
+    return matches[0], kinds
 
 
 def preflight_match(schemas: Path, ref: str, sha: str, repository: str, api_url: str, token: str | None) -> str:
@@ -150,10 +193,7 @@ def preflight_match(schemas: Path, ref: str, sha: str, repository: str, api_url:
     parts = plan.stated_parts(configuration)
     if PART not in parts:
         raise NoRelease(f"`{plan.CONFIGURATION}` does not switch the part `{PART}` on")
-    values = parts[PART]
-    patterns = [plan.pattern_expression(pattern) for pattern in values["tags"]]
-    if not any(expression.fullmatch(tag) for expression in patterns):
-        raise NoRelease(f"the tag `{tag}` matches none of the configured patterns {quoted(values['tags'])}")
+    select_kind(parts[PART], tag)
     return tag
 
 
@@ -163,22 +203,33 @@ def make_plan(root: Path, schemas: Path, ref: str, default_branch: str, reposito
     if not ref.startswith(TAG_PREFIX) or len(ref) == len(TAG_PREFIX):
         raise NoRelease("the run is not for a tag")
     tag = ref.removeprefix(TAG_PREFIX)
-    values, version = release_configuration(root, schemas)
-    patterns = [plan.pattern_expression(pattern) for pattern in values["tags"]]
-    if not any(expression.fullmatch(tag) for expression in patterns):
-        raise NoRelease(f"the tag `{tag}` matches none of the configured patterns {quoted(values['tags'])}")
-    problems = value_problems(values)
+    settings, version = release_configuration(root, schemas)
+    selected, kinds = select_kind(settings, tag)
+    values = selected.values
+    named = "release-kinds" in settings
+    problems = [] if named else value_problems(values)
     if problems:
         raise ReleaseError(f"`{plan.CONFIGURATION}` cannot be used:\n" + "\n".join(f"- {line}" for line in problems))
-    tag_object, commit = verified_tag(root, tag, values["allowed-signers"], default_branch)
+    tag_object, commit = verified_tag(root, tag, settings["allowed-signers"], default_branch)
+    if named:
+        tagged_config = plan.git(root, "cat-file", "blob", f"{commit}:{plan.CONFIGURATION}")
+        if tagged_config.returncode != 0 or tagged_config.stdout != (root / plan.CONFIGURATION).read_text(encoding="utf-8"):
+            raise ReleaseError(f"the checked-out `{plan.CONFIGURATION}` must match the file at the verified commit `{commit}`.")
     if not repository:
         raise ReleaseError(f"the repository is not set, so the verdict `{VERDICT_CHECK}` of commit `{commit}` cannot be checked.")
     check_verdict(f"{api_url.rstrip('/')}/repos/{repository}", commit, token)
     if "notes" in values:
         tracked_notes(root, commit, values["notes"])
+    if named and "script" not in values:
+        check_tracked_assets(root, commit, values["files"])
+    history = earlier_tags(root, commit, tag if named else None)
+    if named:
+        historical = named_history(selected, kinds, history)
+    else:
+        historical = {"earlier-tags": [record.name for record in history if selected.matching_pattern(record.name)]}
     return {
         "run": True,
-        "reason": f"the tag `{tag}` matches {quoted([pattern for pattern, expression in zip(values['tags'], patterns) if expression.fullmatch(tag)][:1])} "
+        "reason": f"the tag `{tag}` matches `{selected.matching_pattern(tag)}` "
                   "and carries a valid signature of an allowed key",
         "tag": tag,
         "tag-object": tag_object,
@@ -190,46 +241,79 @@ def make_plan(root: Path, schemas: Path, ref: str, default_branch: str, reposito
         "runner": values.get("runner-label", DEFAULT_RUNNER),
         "setups": [version.setups[setup] for setup in values.get("setups", [])],
         "files": "\n".join(values["files"]),
-        "earlier-tags": earlier_tags(root, commit, patterns),
+        **historical,
     }
 
 
-def earlier_tags(root: Path, commit: str, patterns: list[re.Pattern]) -> list[str]:
-    """The tags that match a pattern and name a commit that the released commit reaches, other than the released commit
-    itself, nearest first: in the topological order of their commits, so no tag comes before a tag on a later commit
-    of its own history, and on one commit the newest tag first. ``publish`` takes the first that has a published release
-    as the previous release."""
+@dataclass(frozen=True)
+class EarlierTag:
+    name: str
+    commit: str
+    tag_object: str
+    older: bool
+
+
+def earlier_tags(root: Path, commit: str, release_tag: str | None) -> list[EarlierTag]:
+    """Reachable tags in topological order, newest tag first per commit. For a named release include same-commit
+    tags with an earlier date. Only an earlier annotated tag can be a replacement candidate."""
     logged = plan.git(root, "log", "--topo-order", "--decorate=full", "--decorate-refs=refs/tags/", "--format=%H%x00%D", commit)
-    created = plan.git(root, "for-each-ref", "--sort=-creatordate", "--format=%(refname:strip=2)", "refs/tags/")
+    created = plan.git(root, "for-each-ref", "--sort=-creatordate",
+                       "--format=%(refname:strip=2)%00%(objecttype)%00%(objectname)%00%(creatordate:unix)", "refs/tags/")
     if logged.returncode != 0 or created.returncode != 0:
         raise ReleaseError(f"the tags that the commit `{commit}` reaches cannot be read: {(logged.stderr or created.stderr).strip()}")
-    newest = {tag: index for index, tag in enumerate(created.stdout.splitlines())}
-    found: list[str] = []
+    references = {}
+    for index, line in enumerate(created.stdout.splitlines()):
+        name, object_type, object_id, stamp = line.split("\0")
+        references[name] = (index, object_id if object_type == "tag" else "", int(stamp) if stamp else None)
+    release_date = references[release_tag][2] if release_tag in references else None
+    found = []
     for line in logged.stdout.splitlines():
         held, _, decorations = line.partition("\0")
-        if held == commit or not decorations:
+        if (held == commit and release_tag is None) or not decorations:
             continue
         tags = [name.removeprefix("tag: refs/tags/") for name in decorations.split(", ") if name.startswith("tag: refs/tags/")]
-        found += sorted((tag for tag in tags if any(pattern.fullmatch(tag) for pattern in patterns)), key=lambda tag: newest.get(tag, len(newest)))
+        for tag in sorted((tag for tag in tags if tag in references), key=lambda tag: references[tag][0]):
+            _, tag_object, date = references[tag]
+            older = release_date is not None and date is not None and date < release_date
+            if held != commit or older:
+                found.append(EarlierTag(tag, held, tag_object, older))
     return found
+
+
+def named_history(selected: ReleaseKind, kinds: list[ReleaseKind], history: list[EarlierTag]) -> dict:
+    values = selected.values
+    base_name = values.get("notes-base", values["name"])
+    base = next(kind for kind in kinds if kind.values["name"] == base_name)
+    earlier = []
+    replacements = []
+    for tag in history:
+        matching = [kind for kind in kinds if kind.matching_pattern(tag.name)]
+        if matching == [base]:
+            earlier.append(tag.name)
+        if (values.get("replace-previous", False) and matching == [selected] and tag.tag_object and tag.older):
+            replacements.append({"tag": tag.name, "tag-object": tag.tag_object, "commit": tag.commit})
+    return {"kind": values["name"], "draft": values.get("draft", False), "prerelease": values.get("prerelease", False),
+            "latest": values.get("latest", False), "replace-previous": values.get("replace-previous", False),
+            "notes-base": base_name, "notes-base-exclude-prereleases": not base.values.get("prerelease", False),
+            "earlier-tags": earlier, "replacement-tags": replacements}
+
+
+def check_tracked_assets(root: Path, commit: str, files: list[str]) -> None:
+    """Without a script, every named asset must be a regular file of the signed commit."""
+    listed = plan.git(root, "--literal-pathspecs", "ls-tree", "-r", "-z", "--full-tree", commit, "--", *files)
+    if listed.returncode != 0:
+        raise ReleaseError(f"the tracked files at commit `{commit}` cannot be read: {listed.stderr.strip()}")
+    regular = {path for entry in listed.stdout.split("\0") for metadata, _, path in [entry.partition("\t")]
+               if metadata.startswith(("100644 blob ", "100755 blob "))}
+    for path in files:
+        if path not in regular:
+            raise ReleaseError(f"the file `{path}` is not a tracked regular file of the tagged commit `{commit}`.")
 
 
 def value_problems(values: dict) -> list[str]:
     """What the schema cannot say about the part's values: a setting of the script's job without a script, a file name
     that two files share, and a path that the later steps cannot read as one line."""
-    problems = []
-    if "script" not in values:
-        problems += [f"parts.{PART}.{key}: names {what} `script`, which the part does not state"
-                     for key, what in (("setups", "setups for"), ("runner-label", "the runner of")) if key in values]
-    names: dict[str, str] = {}
-    for path in values["files"]:
-        name = PurePosixPath(path).name
-        if any(ord(character) < 32 for character in path):
-            problems.append(f"parts.{PART}.files: a path holds a control character")
-        elif name in names:
-            problems.append(f"parts.{PART}.files: `{names[name]}` and `{path}` share the file name `{name}`")
-        names.setdefault(name, path)
-    return problems
+    return [f"{plan.place(problem.path)}: {problem.message}" for problem in plan.release_value_problems(values, ("parts", PART))]
 
 
 def verified_tag(root: Path, tag: str, signers: str, default_branch: str) -> tuple[str, str]:
@@ -451,21 +535,29 @@ def published_notes(repository_url: str, commit: str, path: str, token: str | No
     return notes_text(data, path, commit)
 
 
-def previous_release(repository_url: str, earlier: list[str], token: str | None) -> str | None:
-    """The previous release: the first of the earlier tags, nearest first, that has a published release; None without one."""
-    if not earlier:
-        return None
+def release_pages(repository_url: str, token: str | None) -> Iterator[list[dict]]:
     what = "reading the releases of the repository"
-    published: set[str] = set()
     page = 1
     while True:
         listed = step(what, "GET", f"{repository_url}/releases?{urllib.parse.urlencode({'per_page': RELEASES_PAGE, 'page': page})}", token)
         if not isinstance(listed, list):
             raise ReleaseError(f"{what} failed: GitHub's answer holds no list of releases.")
-        published.update(item["tag_name"] for item in listed if isinstance(item, dict) and item.get("draft") is False and isinstance(item.get("tag_name"), str))
-        if len(listed) < RELEASES_PAGE or earlier[0] in published:
+        yield [item for item in listed if isinstance(item, dict) and isinstance(item.get("tag_name"), str)]
+        if len(listed) < RELEASES_PAGE:
             break
         page += 1
+
+
+def previous_release(earlier: list[str], pages: Iterator[list[dict]], exclude_prereleases: bool = False) -> str | None:
+    """The previous release: the first of the earlier tags, nearest first, that has a published release; None without one."""
+    if not earlier:
+        return None
+    published: set[str] = set()
+    for listed in pages:
+        published.update(item["tag_name"] for item in listed
+                         if item.get("draft") is False and (not exclude_prereleases or item.get("prerelease") is False))
+        if earlier[0] in published:
+            break
     return next((tag for tag in earlier if tag in published), None)
 
 
@@ -568,7 +660,7 @@ def rendered(entries: list[tuple[str, str]], full_changelog: str | None, shown: 
     return "\n\n".join(part for part in (text, *tail) if part)
 
 
-def release_body(generated: str, owner: str) -> str:
+def release_body(generated: str, owner: str, limit: int = NOTES_LIMIT) -> str:
     """The body of the release from the list that GitHub generated: the filtered lines, or the sentence that no change is
     listed, shortened from the end of the list to the length that GitHub accepts."""
     entries, full_changelog = filtered_entries(generated, owner)
@@ -576,7 +668,7 @@ def release_body(generated: str, owner: str) -> str:
     if total == 0:
         return "\n\n".join(part for part in (NO_CHANGES, full_changelog) if part)
     body = rendered(entries, full_changelog, total, None)
-    if len(body) <= NOTES_LIMIT:
+    if len(body) <= limit:
         return body
 
     def shortened(shown: int) -> str:
@@ -586,24 +678,80 @@ def release_body(generated: str, owner: str) -> str:
     low, high = 0, total - 1  # the most change lines that fit lies in [low, high]
     while low < high:
         middle = (low + high + 1) // 2
-        if len(shortened(middle)) <= NOTES_LIMIT:
+        if len(shortened(middle)) <= limit:
             low = middle
         else:
             high = middle - 1
     if low == 0:
-        raise ReleaseError(f"the release notes that GitHub generated do not fit the {NOTES_LIMIT} characters of a release, not even with one change line.")
+        raise ReleaseError(f"the release notes that GitHub generated do not fit the {limit} characters of a release, not even with one change line.")
     return shortened(low)
 
 
-def delete_draft(draft_url: str, token: str | None) -> str:
+def delete_draft(draft_url: str, token: str | None, verify_draft: bool = False) -> str:
     """Delete the draft of a release that must not be published, with its uploaded files; the sentence that says what became of it."""
     try:
+        if verify_draft:
+            status, current = request("GET", draft_url, token)
+            if status == 404:
+                return "The draft of the release no longer exists."
+            if not isinstance(current, dict) or current.get("draft") is not True:
+                return "The release is no longer a draft. Review it in GitHub."
         status, _ = request("DELETE", draft_url, token)
     except ReleaseError as error:
         return f"The draft of the release could not be deleted ({error}); it is not published, so remove it before this run publishes again."
     if status == 404:
         return "The draft of the release no longer exists."
     return "The draft of the release was deleted."
+
+
+def release_marker(kind: str, release_id: int, tag: dict) -> str:
+    """Bind the publication marker to this kind, this GitHub release and the verified Git tag."""
+    identity = json.dumps([kind, release_id, tag["tag"], tag["tag-object"], tag["commit"]])
+    return RELEASE_MARKER.format(hashlib.sha256(identity.encode("utf-8")).hexdigest())
+
+
+def owned_release(item: object, kind: str, tag: dict) -> TypeGuard[dict]:
+    if not isinstance(item, dict) or item.get("draft") is not False or item.get("tag_name") != tag["tag"]:
+        return False
+    author, release_id, body = item.get("author"), item.get("id"), item.get("body")
+    return (isinstance(author, dict) and author.get("login") == "github-actions[bot]"
+            and author.get("type") == "Bot" and type(release_id) is int
+            and isinstance(body, str) and body.endswith("\n\n" + release_marker(kind, release_id, tag)))
+
+
+def confirm_release(document: object, release_id: int, tag: str, draft: bool, prerelease: bool, assets: set[int]) -> None:
+    held = document.get("assets") if isinstance(document, dict) else None
+    uploaded = {asset["id"] for asset in held if isinstance(asset, dict) and type(asset.get("id")) is int
+                and asset.get("state") == "uploaded"} if isinstance(held, list) else set()
+    if (not isinstance(document, dict) or document.get("id") != release_id or document.get("tag_name") != tag
+            or document.get("draft") is not draft or document.get("prerelease") is not prerelease or not assets.issubset(uploaded)):
+        raise ReleaseError(f"GitHub did not confirm the expected release status and all of the uploaded assets for `{tag}` (release {release_id}).")
+
+
+def replace_previous_release(part: dict, listed: list[dict], repository_url: str, token: str | None, published_id: int) -> str | None:
+    """Delete only the nearest older release of this kind that the part published and whose verified tag still exists."""
+    by_tag = {item["tag_name"]: item for item in listed if item.get("draft") is False}
+    for tag in part["replacement-tags"]:
+        previous = by_tag.get(tag["tag"])
+        if not owned_release(previous, part["kind"], tag):
+            continue
+        previous_id = previous["id"]
+        address = f"{repository_url}/releases/{previous_id}"
+        what = f"removing the previous release `{tag['tag']}` ({previous_id}) after publishing `{part['tag']}` ({published_id})"
+        try:
+            check_tag(repository_url, tag["tag"], tag["tag-object"], tag["commit"], token)
+            status, current = request("GET", address, token)
+            if status == 404:
+                return None
+            if not owned_release(current, part["kind"], tag) or current.get("id") != previous_id:
+                raise ReleaseError("the previous release changed before it could be removed")
+            status, _ = request("DELETE", address, token)
+            if status != 204:
+                raise ReleaseError(f"HTTP {status}")
+        except ReleaseError as error:
+            raise PostPublicationError(f"{what} failed: {error}") from error
+        return f"Removed the previous release of the tag `{tag['tag']}`."
+    return None
 
 
 def publish(part: dict, files: Path, repository: str, api_url: str, token: str | None) -> tuple[str, list[str], str]:
@@ -617,45 +765,91 @@ def publish(part: dict, files: Path, repository: str, api_url: str, token: str |
             raise ReleaseError(f"the file `{path}` is not among the collected files.")
     repository_url = f"{api_url.rstrip('/')}/repos/{repository}"
     releases = f"{repository_url}/releases"
+    kind = part.get("kind")
+    draft_only = part.get("draft", False)
+    prerelease = part.get("prerelease", False)
+    already_exists = f"a release of the tag `{tag}` exists. A release is published once; remove it before this run publishes again."
     try:
         status, _ = request("GET", f"{releases}/tags/{urllib.parse.quote(tag, safe='')}", token)
     except ReleaseError as error:
         raise ReleaseError(f"looking up the release of the tag `{tag}` failed: {error}.") from error
     if status != 404:
-        raise ReleaseError(f"a release of the tag `{tag}` exists. A release is published once; remove it before this run publishes again.")
+        raise ReleaseError(already_exists)
+    # The lookup by tag omits drafts. Include them when detecting duplicates for named releases.
+    listed = [item for page in release_pages(repository_url, token) for item in page] if kind else []
+    if any(item["tag_name"] == tag for item in listed):
+        raise ReleaseError(already_exists)
+    body_limit = NOTES_LIMIT - (RELEASE_MARKER_LENGTH if kind and not draft_only else 0)
     if part.get("notes"):
         body = published_notes(repository_url, part["commit"], str(part["notes"]), token)
         source = f"The release notes are the file `{part['notes']}` of the tagged commit."
     else:
-        previous = previous_release(repository_url, part.get("earlier-tags", []), token)
+        base = part.get("notes-base")
+        pages = iter([listed]) if kind else release_pages(repository_url, token)
+        previous = previous_release(part.get("earlier-tags", []), pages, part.get("notes-base-exclude-prereleases", False))
+        if base and previous is None:
+            raise ReleaseError(f"no reachable tag has a published release of the notes base kind `{display_name(base)}`. "
+                               "Set `notes` to a tracked release-notes file for the first release.")
         generated = generated_notes(repository_url, tag, part["commit"], previous, token)
-        body = release_body(generated, repository_owner(repository_url, token))
+        body = release_body(generated, repository_owner(repository_url, token), body_limit)
         source = (f"The list of changes starts after the release of the tag `{previous}`." if previous
                   else "The list of changes names no previous release.")
+    if len(body) > body_limit:
+        raise ReleaseError(f"the release notes exceed {body_limit} characters, the limit after reserving space for the publication marker.")
+    if kind and RELEASE_MARKER_END.search(body.rstrip()):
+        raise ReleaseError("the release notes end with a reserved publication marker. Remove that marker before preparing the release.")
+    creation = {"tag_name": tag, "name": part.get("title") or tag, "body": body, "draft": True}
+    if kind:
+        creation.update(prerelease=prerelease, make_latest="false")
     check_verdict(repository_url, part["commit"], token)
     check_tag(repository_url, tag, part["tag-object"], part["commit"], token)
     draft = step(f"creating the release of the tag `{tag}`", "POST", releases, token,
-                 json.dumps({"tag_name": tag, "name": part.get("title") or tag, "body": body, "draft": True}).encode("utf-8"))
-    if not isinstance(draft, dict) or not isinstance(draft.get("upload_url"), str) or "id" not in draft:
+                 json.dumps(creation).encode("utf-8"))
+    if not isinstance(draft, dict) or not isinstance(draft.get("upload_url"), str) or type(draft.get("id")) is not int:
         raise ReleaseError(f"creating the release of the tag `{tag}` failed: GitHub's answer names no release.")
     upload, draft_id = draft["upload_url"].split("{", 1)[0], draft["id"]
     kept = "The release stays a draft, which is not published; remove it before this run publishes again."
+    assets: set[int] = set()
     try:
         for held in collected.values():
-            step(f"uploading `{held.name}`", "POST", f"{upload}?{urllib.parse.urlencode({'name': held.name})}", token, held.read_bytes(), "application/octet-stream")
+            asset = step(f"uploading `{held.name}`", "POST", f"{upload}?{urllib.parse.urlencode({'name': held.name})}", token, held.read_bytes(), "application/octet-stream")
+            if kind:
+                if not isinstance(asset, dict) or type(asset.get("id")) is not int or asset["id"] in assets:
+                    raise ReleaseError(f"GitHub did not confirm the upload of `{held.name}`.")
+                assets.add(asset["id"])
     except ReleaseError as error:
         raise ReleaseError(f"{error} {kept}") from error
+    release_url = f"{releases}/{draft_id}"
+    if draft_only:
+        confirmed = step(f"reading the draft of the tag `{tag}`", "GET", release_url, token)
+        confirm_release(confirmed, draft_id, tag, True, prerelease, assets)
     try:
         # The uploads take time: the tag is read once more, right before the request that publishes.
         check_tag(repository_url, tag, part["tag-object"], part["commit"], token)
     except ReleaseError as error:
-        raise ReleaseError(f"{error} {delete_draft(f'{releases}/{draft_id}', token)}") from error
+        raise ReleaseError(f"{error} {delete_draft(release_url, token, verify_draft=bool(kind))}") from error
+    names = [held.name for held in collected.values()]
+    if draft_only:
+        return str(draft.get("html_url") or ""), names, source
+    publication: dict[str, bool | str] = {"draft": False}
+    if kind:
+        publication.update(make_latest="true" if part.get("latest") else "false",
+                           body=body + "\n\n" + release_marker(kind, draft_id, part))
     try:
-        published = step(f"publishing the release of the tag `{tag}`", "PATCH", f"{releases}/{draft_id}", token, json.dumps({"draft": False}).encode("utf-8"))
+        published = step(f"publishing the release of the tag `{tag}`", "PATCH", release_url, token, json.dumps(publication).encode("utf-8"))
     except ReleaseError as error:
         raise ReleaseError(f"{error} {kept}") from error
     address = published.get("html_url") if isinstance(published, dict) else None
-    return str(address or draft.get("html_url") or ""), [held.name for held in collected.values()], source
+    if kind:
+        try:
+            confirm_release(published, draft_id, tag, False, prerelease, assets)
+        except ReleaseError as error:
+            raise PostPublicationError(str(error)) from error
+        if part.get("replace-previous"):
+            removed = replace_previous_release(part, listed, repository_url, token, draft_id)
+            if removed:
+                source += " " + removed
+    return str(address or draft.get("html_url") or ""), names, source
 
 
 def run_publish(options: argparse.Namespace) -> int:
@@ -673,12 +867,17 @@ def run_publish(options: argparse.Namespace) -> int:
     title = "## Release"
     try:
         address, names, source = publish(part, Path(options.files), options.repository, options.api_url, os.environ.get("GITHUB_TOKEN"))
+    except PostPublicationError as error:
+        print(f"GitHub accepted publication, but a later check failed: {error}")
+        append(options.summary, f"{title}\n\n**Failed after GitHub accepted publication.** {error}\n")
+        return 1
     except ReleaseError as error:
         print(f"The release failed: {error}")
         append(options.summary, f"{title}\n\n**Failed.** Nothing is published: {error}\n")
         return 1
-    print(f"Published the release of the tag {part['tag']}: {address}")
-    append(options.summary, "\n".join([title, "", f"Published the release of the tag `{part['tag']}`: {address}", "", *[f"- `{name}`" for name in names], "", source]) + "\n")
+    action = "Prepared the draft release" if part.get("draft") else "Published the release"
+    print(f"{action} of the tag {part['tag']}: {address}")
+    append(options.summary, "\n".join([title, "", f"{action} of the tag `{part['tag']}`: {address}", "", *[f"- `{name}`" for name in names], "", source]) + "\n")
     return 0
 
 
