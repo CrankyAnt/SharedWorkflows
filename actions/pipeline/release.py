@@ -271,7 +271,7 @@ def make_plan(root: Path, schemas: Path, ref: str, default_branch: str, reposito
     else:
         historical = {"earlier-tags": [record.name for record in history if selected.matching_pattern(record.name)]}
     return {
-        "run": True,
+        "run": not bool(local),
         "reason": f"the tag `{tag}` matches `{selected.matching_pattern(tag)}` "
                   + ("and was selected by manual dispatch" if local else "and carries a valid signature of an allowed key"),
         "tag": tag,
@@ -1339,7 +1339,9 @@ def publish_local(part: dict, staged: dict, root: Path, default_branch: str, rep
 def load_publication_plan(path: str) -> dict:
     document = json.loads(Path(path).read_text(encoding="utf-8"))
     part = document["parts"][PART]
-    if part.get("run") is not True or not all(isinstance(part.get(key), str) and part[key] for key in ("tag", "tag-object", "commit", "files")):
+    if (part.get("run") is True) == (part.get("local-build") is True) or not all(
+        isinstance(part.get(key), str) and part[key] for key in ("tag", "tag-object", "commit", "files")
+    ):
         raise ValueError("the plan does not publish")
     earlier = part.get("earlier-tags", [])
     if not isinstance(earlier, list) or not all(isinstance(tag, str) and tag for tag in earlier):

@@ -9,13 +9,13 @@ import shutil
 import stat
 import struct
 import subprocess
-import tempfile
 import unittest
 import warnings
 import zlib
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
+from tests import temporary_support
 from tests.pipeline_fixtures import PART_FOLDER  # noqa: F401 (adds the part folder to the module path)
 
 import local_submission  # noqa: E402 (tests.pipeline_fixtures puts the part folder on the module path)
@@ -26,11 +26,10 @@ class NonSeekableOutput(io.BytesIO):
         raise OSError("fixture stream does not support seeking")
 
 
+@unittest.skipUnless(shutil.which("ssh-keygen"), "a signed submission needs ssh-keygen")
 class LocalSubmissionTests(unittest.TestCase):
     def setUp(self) -> None:
-        temporary = tempfile.TemporaryDirectory()
-        self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
+        self.root = temporary_support.make_directory(self.addCleanup, prefix="local-submission")
         self.staged = self.root / "draft"
         self.staged.mkdir()
         self.key = self.root / "fixture-key"

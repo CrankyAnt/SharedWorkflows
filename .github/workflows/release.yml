@@ -57,7 +57,7 @@ jobs:
 
   github-release-files:
     needs: plan
-    if: ${{ fromJSON(needs.plan.outputs.plan).parts['github-release'].run && !fromJSON(needs.plan.outputs.plan).parts['github-release']['local-build'] }}
+    if: ${{ fromJSON(needs.plan.outputs.plan).parts['github-release'].run }}
     runs-on: ${{ fromJSON(needs.plan.outputs.plan).parts['github-release'].runner }}
     permissions:
       contents: read
@@ -157,7 +157,7 @@ jobs:
 
   github-release:
     needs: [plan, github-release-files]
-    if: ${{ fromJSON(needs.plan.outputs.plan).parts['github-release'].run && !fromJSON(needs.plan.outputs.plan).parts['github-release']['local-build'] }}
+    if: ${{ fromJSON(needs.plan.outputs.plan).parts['github-release'].run }}
     runs-on: ubuntu-26.04
     permissions:
       attestations: write
@@ -191,7 +191,7 @@ jobs:
 
   stage-local-release:
     needs: plan
-    if: ${{ fromJSON(needs.plan.outputs.plan).parts['github-release'].run && fromJSON(needs.plan.outputs.plan).parts['github-release']['local-build'] }}
+    if: ${{ fromJSON(needs.plan.outputs.plan).parts['github-release']['local-build'] }}
     runs-on: ubuntu-26.04
     permissions:
       checks: read
@@ -222,7 +222,7 @@ jobs:
 
   verify-local-release:
     needs: [plan, stage-local-release]
-    if: ${{ fromJSON(needs.plan.outputs.plan).parts['github-release'].run && fromJSON(needs.plan.outputs.plan).parts['github-release']['local-build'] }}
+    if: ${{ fromJSON(needs.plan.outputs.plan).parts['github-release']['local-build'] }}
     runs-on: ubuntu-26.04
     permissions:
       contents: read
@@ -256,7 +256,7 @@ jobs:
 
   publish-local-release:
     needs: [plan, stage-local-release, verify-local-release]
-    if: ${{ fromJSON(needs.plan.outputs.plan).parts['github-release'].run && fromJSON(needs.plan.outputs.plan).parts['github-release']['local-build'] }}
+    if: ${{ fromJSON(needs.plan.outputs.plan).parts['github-release']['local-build'] }}
     runs-on: ubuntu-26.04
     permissions:
       checks: read

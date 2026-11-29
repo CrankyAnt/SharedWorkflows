@@ -15,7 +15,6 @@ from tests.ci_policy_support import read_workflow
 from tests.pipeline_fixtures import REPOSITORY_ROOT, git
 from tests.release_fixtures import (CHANGES, CONFIGURATION, CONSUMER, FULL_CHANGELOG, OWNER, PART, SIGNERS, SSH_KEYGEN, TOKEN, GitHubStandIn, Outcome, ReleaseFixture,
                                     configuration, release)
-from tests.test_pipeline_release_local_submission import LocalSubmissionTests  # noqa: F401 - covered by this release entry
 from tests.workflow_commands import script_invocations
 
 WORKFLOW = REPOSITORY_ROOT / ".github" / "workflows" / "release.yml"
@@ -1276,6 +1275,8 @@ class LocalPublicationFixture(ReleaseFixture):
         self.receipt_path = self.directory / "receipt.json"
         planned = self.plan("refs/heads/main", "--event-name", "workflow_dispatch", "--dispatch-tag", self.tag_name, *self.api_options())
         self.assertEqual(0, planned.status, planned.stdout + planned.stderr + planned.summary)
+        self.assertFalse(planned.part["run"])
+        self.assertTrue(planned.part["local-build"])
         self.plan_path.write_text(planned.outputs["plan"], encoding="utf-8")
 
     def signed_json(self, name: str, document: dict, namespace: str) -> tuple[bytes, bytes]:
