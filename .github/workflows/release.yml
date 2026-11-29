@@ -192,70 +192,15 @@ jobs:
   stage-local-release:
     needs: plan
     if: ${{ fromJSON(needs.plan.outputs.plan).parts['github-release']['local-build'] }}
-    runs-on: ubuntu-26.04
     permissions:
       checks: read
-      # GitHub requires push access to list drafts.
       contents: write
-    outputs:
-      receipt: ${{ steps.stage.outputs.receipt }}
-    steps:
-      - name: Load the release program from this workflow revision
-        id: resources
-        uses: $/actions/pipeline
-      - name: Check out the current signer policy and Git history
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: refs/heads/${{ github.event.repository.default_branch || 'main' }}
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Verify the submission and record the approved assets
-        id: stage
-        env:
-          RESOURCE_PATH: ${{ steps.resources.outputs.path }}
-          GITHUB_TOKEN: ${{ github.token }}
-          PLAN: ${{ needs.plan.outputs.plan }}
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch || 'main' }}
-        run: |
-          printf '%s' "$PLAN" > "$RUNNER_TEMP/release-plan.json"
-          PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" python3 "$RESOURCE_PATH/release.py" stage --plan "$RUNNER_TEMP/release-plan.json" --root . --default-branch "$DEFAULT_BRANCH" --files "$RUNNER_TEMP/release-files" --github-output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY"
-
-  verify-local-release:
-    needs: [plan, stage-local-release]
-    if: ${{ fromJSON(needs.plan.outputs.plan).parts['github-release']['local-build'] }}
-    runs-on: ubuntu-26.04
-    permissions:
-      contents: read
-    steps:
-      - name: Load the release program from this workflow revision
-        if: ${{ fromJSON(needs.plan.outputs.plan).parts['github-release'].verifier != '' }}
-        id: resources
-        uses: $/actions/pipeline
-      - name: Check out the consumer verifier from the tagged commit
-        if: ${{ fromJSON(needs.plan.outputs.plan).parts['github-release'].verifier != '' }}
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ fromJSON(needs.plan.outputs.plan).parts['github-release'].commit }}
-          persist-credentials: false
-      - name: Download the approved assets and verify their digests
-        if: ${{ fromJSON(needs.plan.outputs.plan).parts['github-release'].verifier != '' }}
-        id: download
-        env:
-          RESOURCE_PATH: ${{ steps.resources.outputs.path }}
-          GITHUB_TOKEN: ${{ github.token }}
-          RECEIPT: ${{ needs.stage-local-release.outputs.receipt }}
-        run: |
-          printf '%s' "$RECEIPT" > "$RUNNER_TEMP/release-receipt.json"
-          PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" python3 "$RESOURCE_PATH/release.py" download --receipt "$RUNNER_TEMP/release-receipt.json" --files "$RUNNER_TEMP/release-files"
-      - name: Run the consumer verifier on the approved assets
-        if: ${{ fromJSON(needs.plan.outputs.plan).parts['github-release'].verifier != '' }}
-        shell: bash
-        env:
-          VERIFIER: ${{ fromJSON(needs.plan.outputs.plan).parts['github-release'].verifier }}
-        run: bash -- "$VERIFIER" "$RUNNER_TEMP/release-files"
+    uses: $/.github/workflows/release-stage.yml
+    with:
+      plan: ${{ needs.plan.outputs.plan }}
 
   publish-local-release:
-    needs: [plan, stage-local-release, verify-local-release]
+    needs: [plan, stage-local-release]
     if: ${{ fromJSON(needs.plan.outputs.plan).parts['github-release']['local-build'] }}
     runs-on: ubuntu-26.04
     permissions:

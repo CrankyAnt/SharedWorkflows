@@ -119,7 +119,7 @@ Sign the exact release record bytes with the same key as the tag. The command wr
 
 1. Push the signed tag and confirm that its commit has a completed, passing `ci / verdict`. A tag push for a `local-build` kind leaves the draft unpublished.
 2. Stage one GitHub draft for the existing tag. Upload the declared player files, `release-record.json`, `release-record.json.sig`, `compatibility.intoto.json` and `compatibility.intoto.json.sig`. GitHub must retain the exact asset names. The workflow supplies `verification.json`.
-3. From the protected default branch, run the fixed release caller by hand with its `tag` input set to the existing tag. For a default branch named `main`, use `gh workflow run release.yml --ref main -f tag="$tag"`.
+3. From the protected default branch, run the fixed release caller by hand with its `tag` input set to the existing tag. For a default branch named `main`, use `gh workflow run release.yml --ref main -f tag="$tag"`. Leave Actions debug logging off when the kind uses a verifier so the one-time key for its encrypted file transfer stays out of the logs.
 4. Leave the draft and its assets untouched after dispatch. Keep the tag protected and immutability enabled until the outcome is settled. Only the release workflow writes to the draft and its assets during that time.
 5. Read the run summary. If the run was interrupted or its outcome is unclear, rerun for the same tag while the draft and tag stay untouched. The workflow reads GitHub state before resuming and reports any conflict. If a check failed before publication and the draft needs correction, wait for the final outcome before editing it. Recompute digests and sign the updated records if the submitted bytes change.
 

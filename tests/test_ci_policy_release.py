@@ -12,19 +12,24 @@ from tests.test_ci_policy_pipeline import SETUP_ACTIONS, needed, read_class_prob
 
 WORKFLOWS = REPOSITORY_ROOT / ".github" / "workflows"
 RELEASE = WORKFLOWS / "release.yml"
+RELEASE_STAGE = WORKFLOWS / "release-stage.yml"
+RELEASE_VERIFIER = WORKFLOWS / "release-verifier.yml"
 PIPELINE = WORKFLOWS / "pipeline.yml"
 CALLER = WORKFLOWS / "release-caller.yml"
 TEMPLATE = REPOSITORY_ROOT / "actions" / "pipeline" / "consumer-kit" / "release.yml"
 PREVIOUS_TEMPLATE = TEMPLATE.parent / "previous" / TEMPLATE.name
 PART = "github-release"
 PLAN, FILES = "plan", "github-release-files"
-STAGE, VERIFY, LOCAL = "stage-local-release", "verify-local-release", "publish-local-release"
+STAGE, LOCAL = "stage-local-release", "publish-local-release"
 PART_PLAN = f"fromJSON(needs.plan.outputs.plan).parts['{PART}']"
+STAGE_PLAN = f"fromJSON(inputs.plan).parts['{PART}']"
 HOSTED_RUNS = f"${{{{ {PART_PLAN}.run }}}}"
 LOCAL_RUNS = f"${{{{ {PART_PLAN}['local-build'] }}}}"
+VERIFIER_CONFIGURED = f"${{{{ {STAGE_PLAN}.verifier != '' }}}}"
 PUBLISHING_RIGHTS = {"attestations": "write", "checks": "read", "contents": "write", "id-token": "write"}
 LOCAL_RIGHTS = {"checks": "read", "contents": "write"}
 APP_KEY = "PUBLICATION_CHECKS_APP_PRIVATE_KEY"
+TRANSPORT_KEY = "RELEASE_TRANSPORT_KEY"
 LEVELS = {"none": 0, "read": 1, "write": 2}
 
 
@@ -62,8 +67,7 @@ def secret_problems(text: str, workflow: dict) -> list[str]:
             if "secrets." in contents and (name != LOCAL or not str(step.get("uses", "")).startswith("actions/create-github-app-token@")):
                 problems.append(f"{name}: the step {label} holds a secret outside the App token action")
             holds = any(word in contents for word in ("github.token", "GITHUB_TOKEN"))
-            if holds and (name == FILES or name == VERIFY and step.get("id") != "download"
-                          or name in (PART, LOCAL) and index != len(steps_of(job)) - 1):
+            if holds and (name == FILES or name in (PART, LOCAL) and index != len(steps_of(job)) - 1):
                 problems.append(f"{name}: the step {label} holds the run's token")
     return problems
 
@@ -88,8 +92,8 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual({"PUBLICATION_CHECKS_APP_PRIVATE_KEY": {"required": "false"}}, contract["secrets"])
 
     def test_hosted_and_local_release_jobs_are_separate(self) -> None:
-        self.assertEqual({PLAN, FILES, PART, STAGE, VERIFY, LOCAL}, set(self.jobs))
-        self.assertEqual([], [name for name, job in self.jobs.items() if "uses" in job], "no job calls a reusable workflow")
+        self.assertEqual({PLAN, FILES, PART, STAGE, LOCAL}, set(self.jobs))
+        self.assertEqual([STAGE], [name for name, job in self.jobs.items() if "uses" in job])
 
     def test_without_a_decision_to_publish_only_the_plan_runs(self) -> None:
         self.assertNotIn("if", self.jobs[PLAN])
@@ -99,7 +103,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(([PLAN, FILES], HOSTED_RUNS), (needed(self.jobs[PART]), self.jobs[PART]["if"]),
                          "both required jobs must succeed before the plan can start the publishing job")
         self.assertEqual(([PLAN], LOCAL_RUNS), (needed(self.jobs[STAGE]), self.jobs[STAGE]["if"]))
-        for name in (FILES, PART, STAGE, VERIFY, LOCAL):
+        for name in (FILES, PART, STAGE, LOCAL):
             self.assertNotRegex(self.jobs[name]["if"], r"always\(\)|cancelled\(\)|failure\(\)")
 
     def test_the_plan_decides_before_cloning_and_only_clones_when_a_tag_matches_a_release_part(self) -> None:
@@ -122,7 +126,8 @@ class WorkflowTests(unittest.TestCase):
         self.assertNotIn("continue-on-error", json.dumps(plan), "a tag without a valid signature fails the run")
 
     def test_the_program_comes_from_the_workflow_s_own_revision(self) -> None:
-        loaded = [step["uses"] for job in self.jobs.values() for step in steps_of(job) if str(step.get("uses", "")).startswith("$/")]
+        jobs = [*self.jobs.values(), *read_workflow(RELEASE_STAGE)[1]["jobs"].values(), *read_workflow(RELEASE_VERIFIER)[1]["jobs"].values()]
+        loaded = [step["uses"] for job in jobs for step in steps_of(job) if str(step.get("uses", "")).startswith("$/")]
         self.assertEqual(["$/actions/pipeline"] * 5, loaded)
         self.assertEqual([], [name for name in (FILES,) if any(str(step.get("uses", "")).startswith("$/") for step in steps_of(self.jobs[name]))])
 
@@ -132,8 +137,9 @@ class CacheAndSecretTests(unittest.TestCase):
         self.text, self.workflow = read_workflow(RELEASE)
 
     def test_no_job_restores_or_saves_a_cache(self) -> None:
-        self.assertEqual([], cache_problems(self.workflow))
-        self.assertNotIn("cache", self.text.lower().replace("pycache", ""), "apart from Python's bytecode directory, the workflow names no cache")
+        for text, workflow in ((self.text, self.workflow), read_workflow(RELEASE_STAGE), read_workflow(RELEASE_VERIFIER)):
+            self.assertEqual([], cache_problems(workflow))
+            self.assertNotIn("cache", text.lower().replace("pycache", ""), "apart from Python's bytecode directory, the workflow names no cache")
 
     def test_a_job_that_restores_a_cache_is_named(self) -> None:
         jobs = self.workflow["jobs"]
@@ -166,8 +172,8 @@ class CacheAndSecretTests(unittest.TestCase):
         self.assertEqual(["the workflow uses only the updater App key, once"],
                          secret_problems(self.text + "          KEY: ${{ secrets.RELEASE_KEY }}\n", self.workflow))
         leaking_secret = {"name": "A step with the App key", "run": "echo key", "env": {"KEY": f"${{{{ secrets.{APP_KEY} }}}}"}}
-        changed = {**self.workflow, "jobs": {**jobs, VERIFY: {**jobs[VERIFY], "steps": [*jobs[VERIFY]["steps"], leaking_secret]}}}
-        self.assertEqual([f"{VERIFY}: the step A step with the App key holds a secret outside the App token action"],
+        changed = {**self.workflow, "jobs": {**jobs, FILES: {**jobs[FILES], "steps": [*jobs[FILES]["steps"], leaking_secret]}}}
+        self.assertEqual([f"{FILES}: the step A step with the App key holds a secret outside the App token action"],
                          secret_problems(self.text, changed))
         leaking = {"name": "A step with the token", "run": "gh api user", "env": {"GH_TOKEN": "${{ github.token }}"}}
         changed = {**self.workflow, "jobs": {**jobs, FILES: {**jobs[FILES], "steps": [*jobs[FILES]["steps"], leaking]}}}
@@ -267,43 +273,79 @@ class PublishingJobTests(unittest.TestCase):
 
 class LocalBuildJobTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.text, self.workflow = read_workflow(RELEASE)
+        _, self.workflow = read_workflow(RELEASE)
         self.jobs = self.workflow["jobs"]
+        self.stage_text, self.stage_workflow = read_workflow(RELEASE_STAGE)
+        self.stage = self.stage_workflow["jobs"]["stage"]
+        self.verify_call = self.stage_workflow["jobs"]["verify"]
+        self.verifier_text, self.verifier_workflow = read_workflow(RELEASE_VERIFIER)
+        self.verifier = self.verifier_workflow["jobs"]["verify"]
 
     def test_the_consumer_verifier_only_runs_in_its_read_only_job(self) -> None:
-        job = self.jobs[VERIFY]
-        self.assertEqual(([PLAN, STAGE], LOCAL_RUNS), (needed(job), job["if"]))
-        self.assertEqual({"contents": "read"}, job["permissions"])
-        verifier = {**job, "steps": [step for step in job["steps"] if step.get("id") != "download"]}
-        self.assertEqual([], read_class_problems(VERIFY, verifier, self.workflow))
-        checkout = next(step for step in job["steps"] if str(step.get("uses", "")).startswith("actions/checkout@"))
-        self.assertEqual({"ref": f"${{{{ {PART_PLAN}.commit }}}}", "persist-credentials": "false"}, checkout["with"])
-        for step in job["steps"]:
-            self.assertEqual(f"${{{{ {PART_PLAN}.verifier != '' }}}}", step["if"])
-        script = job["steps"][-1]
-        self.assertEqual({"VERIFIER": f"${{{{ {PART_PLAN}.verifier }}}}"}, script["env"])
+        self.assertEqual((["stage"], VERIFIER_CONFIGURED), (needed(self.verify_call), self.verify_call["if"]))
+        self.assertEqual("$/.github/workflows/release-verifier.yml", self.verify_call["uses"])
+        self.assertEqual({"contents": "read"}, self.verify_call["permissions"])
+        self.assertEqual({"contents": "read"}, self.verifier["permissions"])
+        decrypt = self.verifier["steps"][2]
+        verifier = {**self.verifier, "steps": [step for step in self.verifier["steps"] if step is not decrypt]}
+        self.assertEqual([], read_class_problems("verify", verifier, self.verifier_workflow))
+        checkout, script = self.verifier["steps"][-2:]
+        self.assertTrue(str(checkout["uses"]).startswith("actions/checkout@"))
+        self.assertEqual({"ref": "${{ inputs.commit }}", "persist-credentials": "false"}, checkout["with"])
+        self.assertEqual({"VERIFIER": "${{ inputs.verifier }}"}, script["env"])
         self.assertEqual('bash -- "$VERIFIER" "$RUNNER_TEMP/release-files"', script["run"])
-        self.assertEqual([VERIFY], [name for name, job in self.jobs.items() if '"VERIFIER":' in json.dumps(job)])
+        self.assertNotIn("if", script)
+        self.assertNotIn("continue-on-error", json.dumps((self.verify_call, self.verifier)))
+        self.assertEqual({TRANSPORT_KEY: {"required": "true"}}, self.verifier_workflow["on"]["workflow_call"]["secrets"])
+        self.assertEqual([TRANSPORT_KEY], re.findall(r"\bsecrets\.([\w-]+)", self.verifier_text))
+        self.assertEqual(f"${{{{ secrets.{TRANSPORT_KEY} }}}}", decrypt["env"][TRANSPORT_KEY])
+        self.assertNotIn("github.token", self.verifier_text)
+        self.assertNotIn("GITHUB_TOKEN", self.verifier_text)
 
     def test_publication_passes_only_the_trusted_staging_receipt_and_requires_verification_success(self) -> None:
-        stage, verify, publish = (self.jobs[name] for name in (STAGE, VERIFY, LOCAL))
-        self.assertEqual({"receipt": "${{ steps.stage.outputs.receipt }}"}, stage["outputs"])
-        self.assertNotIn("outputs", verify)
-        self.assertEqual(([PLAN, STAGE, VERIFY], LOCAL_RUNS), (needed(publish), publish["if"]))
-        for job in (stage, publish):
+        stage_call, publish = (self.jobs[name] for name in (STAGE, LOCAL))
+        self.assertEqual("$/.github/workflows/release-stage.yml", stage_call["uses"])
+        self.assertEqual({"plan": "${{ needs.plan.outputs.plan }}"}, stage_call["with"])
+        self.assertEqual(LOCAL_RIGHTS, stage_call["permissions"])
+        self.assertNotIn("secrets", stage_call)
+        self.assertNotIn("secrets", self.stage_workflow["on"]["workflow_call"])
+        self.assertEqual({"receipt": {"value": "${{ jobs.stage.outputs.receipt }}"}}, self.stage_workflow["on"]["workflow_call"]["outputs"])
+        self.assertEqual("${{ steps.stage.outputs.receipt }}", self.stage["outputs"]["receipt"])
+        self.assertNotIn("outputs", self.verify_call)
+        self.assertNotIn("outputs", self.verifier_workflow["on"]["workflow_call"])
+        self.assertNotIn("outputs", self.verifier)
+        self.assertEqual(([PLAN, STAGE], LOCAL_RUNS), (needed(publish), publish["if"]))
+        for job in (self.stage, publish):
             self.assertEqual(LOCAL_RIGHTS, job["permissions"])
             checkout = next(step for step in job["steps"] if str(step.get("uses", "")).startswith("actions/checkout@"))
             self.assertEqual({"ref": "refs/heads/${{ github.event.repository.default_branch || 'main' }}", "fetch-depth": "0",
                               "persist-credentials": "false"}, checkout["with"])
             self.assertNotIn("continue-on-error", json.dumps(job))
-        self.assertEqual([], [step["uses"] for job in (stage, verify, publish) for step in job["steps"] if "artifact@" in step.get("uses", "")])
-        receipt = f"${{{{ needs.{STAGE}.outputs.receipt }}}}"
-        download = next(step for step in verify["steps"] if step.get("id") == "download")
-        self.assertEqual(receipt, download["env"]["RECEIPT"])
-        self.assertEqual(receipt, publish["steps"][-1]["env"]["RECEIPT"])
-        self.assertIn('release.py" download --receipt "$RUNNER_TEMP/release-receipt.json" --files "$RUNNER_TEMP/release-files"', download["run"])
+        self.assertEqual([], [step["uses"] for step in publish["steps"] if "artifact@" in step.get("uses", "")])
+        self.assertEqual(f"${{{{ needs.{STAGE}.outputs.receipt }}}}", publish["steps"][-1]["env"]["RECEIPT"])
         self.assertIn('--receipt "$RUNNER_TEMP/release-receipt.json"', publish["steps"][-1]["run"])
+        self.assertNotIn(APP_KEY, self.stage_text)
+        self.assertNotIn(APP_KEY, self.verifier_text)
 
+    def test_only_the_optional_verifier_receives_the_encrypted_artifact_and_key(self) -> None:
+        seal, upload = self.stage["steps"][-2:]
+        self.assertEqual(VERIFIER_CONFIGURED, seal["if"])
+        self.assertEqual(VERIFIER_CONFIGURED, upload["if"])
+        self.assertTrue(str(upload["uses"]).startswith("actions/upload-artifact@"))
+        self.assertEqual("${{ runner.temp }}/release-files.tar.enc", upload["with"]["path"])
+        self.assertEqual("${{ steps.upload.outputs.artifact-id }}", self.stage["outputs"]["artifact-id"])
+        self.assertEqual("${{ steps.seal.outputs.archive-sha256 }}", self.stage["outputs"]["archive-sha256"])
+        self.assertEqual("${{ steps.seal.outputs.transport-key }}", self.stage["outputs"]["transport-key"])
+        self.assertEqual({"commit": f"${{{{ {STAGE_PLAN}.commit }}}}", "verifier": f"${{{{ {STAGE_PLAN}.verifier }}}}",
+                          "receipt": "${{ needs.stage.outputs.receipt }}", "artifact-id": "${{ needs.stage.outputs.artifact-id }}",
+                          "archive-sha256": "${{ needs.stage.outputs.archive-sha256 }}"}, self.verify_call["with"])
+        self.assertEqual({TRANSPORT_KEY: "${{ needs.stage.outputs.transport-key }}"}, self.verify_call["secrets"])
+        _, download, decrypt, _, verify = self.verifier["steps"][:-2]
+        self.assertTrue(str(download["uses"]).startswith("actions/download-artifact@"))
+        self.assertEqual({"artifact-ids": "${{ inputs.artifact-id }}", "path": "${{ runner.temp }}/encrypted-release-files"}, download["with"])
+        self.assertEqual("${{ inputs.archive-sha256 }}", decrypt["env"]["ARCHIVE_SHA256"])
+        self.assertEqual("${{ inputs.receipt }}", verify["env"]["RECEIPT"])
+        self.assertIn('release.py" verify-staged --receipt "$RUNNER_TEMP/release-receipt.json" --files "$RUNNER_TEMP/release-files"', verify["run"])
 
 class CallerTests(unittest.TestCase):
     def setUp(self) -> None:

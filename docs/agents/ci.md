@@ -30,6 +30,8 @@ This repository calls its own shared workflows and shared steps by local path, `
 | Python language step | `pipeline.yml`, job `suite-selection-jobs`, shard 1 through `suite-jobs.yml`, and `python-verify` / `python-test` on `tests/fixtures/python_tests` | none | none |
 | Pipeline, the automation workflow | `automation-caller.yml` | none that a ruleset requires | the secret `PUBLICATION_CHECKS_APP_PRIVATE_KEY`; the configuration file switches on `dependabot-auto-merge`, `additions` and `full-recording` with `tests/suites.json`, and `issue-title` with a fixture category file |
 | Release | `release-caller.yml` | none that a ruleset requires | optional dispatch tag and `PUBLICATION_CHECKS_APP_PRIVATE_KEY` on a default-branch manual dispatch; this repository configures no release part |
+| Release staging (`release-stage.yml`) | `release.yml`, job `stage-local-release` | none that a ruleset requires | the release plan for a local-build kind |
+| Release verifier (`release-verifier.yml`) | `release-stage.yml`, job `verify` | none that a ruleset requires | the tagged commit, verifier path, staged receipt, encrypted artifact ID and digest, and the one-time transport key as a named secret |
 
 `docs/maintaining.md` describes what each part runs:
 

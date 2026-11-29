@@ -11,6 +11,7 @@ import subprocess
 import unittest
 from unittest import mock
 
+from tests import temporary_support
 from tests.ci_policy_support import read_workflow
 from tests.pipeline_fixtures import REPOSITORY_ROOT, git
 from tests.release_fixtures import (CHANGES, CONFIGURATION, CONSUMER, FULL_CHANGELOG, OWNER, PART, SIGNERS, SSH_KEYGEN, TOKEN, GitHubStandIn, Outcome, ReleaseFixture,
@@ -833,9 +834,9 @@ class InvocationTests(unittest.TestCase):
 
     def test_the_workflow_starts_preflight_the_plan_and_then_the_publishing_with_options_that_the_program_accepts(self) -> None:
         invocations = script_invocations(WORKFLOW, "release.py")
-        self.assertEqual(["preflight", "plan", "publish", "stage", "download", "publish"], [tokens[0] for tokens in invocations])
+        self.assertEqual(["preflight", "plan", "publish", "publish"], [tokens[0] for tokens in invocations])
         parsed = [release.parser().parse_args(tokens) for tokens in invocations]
-        preflighting, planning, publishing, staging, downloading, local_publication = parsed
+        preflighting, planning, publishing, local_publication = parsed
         self.assertEqual(str(release.plan.SCHEMAS), preflighting.schemas)
         for name in ("ref", "sha", "github_output", "summary"):
             self.assertEqual("x", getattr(preflighting, name), name)
@@ -843,9 +844,64 @@ class InvocationTests(unittest.TestCase):
         for name in ("ref", "default_branch", "github_output", "summary"):
             self.assertEqual("x", getattr(planning, name), name)
         self.assertEqual(("x/release-plan.json", "x/release-files", "x"), (publishing.plan, publishing.files, publishing.summary))
-        self.assertEqual(("x/release-plan.json", ".", "x"), (staging.plan, staging.root, staging.github_output))
-        self.assertEqual(("x/release-receipt.json", "x/release-files"), (downloading.receipt, downloading.files))
         self.assertEqual(("x/release-plan.json", "x/release-receipt.json", "."), (local_publication.plan, local_publication.receipt, local_publication.root))
+
+    def test_the_release_staging_workflow_records_a_receipt(self) -> None:
+        invocations = script_invocations(WORKFLOW.with_name("release-stage.yml"), "release.py")
+        self.assertEqual(["stage"], [tokens[0] for tokens in invocations])
+        staging = release.parser().parse_args(invocations[0])
+        self.assertEqual(("x/release-plan.json", ".", "x"), (staging.plan, staging.root, staging.github_output))
+
+    def test_the_release_verifier_checks_the_staged_files_against_the_receipt(self) -> None:
+        invocations = script_invocations(WORKFLOW.with_name("release-verifier.yml"), "release.py")
+        self.assertEqual(["verify-staged"], [tokens[0] for tokens in invocations])
+        checking = release.parser().parse_args(invocations[0])
+        self.assertEqual(("x/release-receipt.json", "x/release-files"), (checking.receipt, checking.files))
+
+
+@unittest.skipUnless(os.name != "nt" and all(shutil.which(tool) for tool in ("bash", "openssl", "tar", "sha256sum")),
+                     "the release handoff requires the Linux runner's shell and archive tools")
+class EncryptedHandoffTests(unittest.TestCase):
+    def test_the_workflow_verifies_encrypted_assets_before_extracting_and_stops_with_debug_logging(self) -> None:
+        root = temporary_support.make_directory(self.addCleanup, prefix="release-handoff")
+        stage, verifier = root / "stage", root / "verifier"
+        files = stage / "release-files"
+        files.mkdir(parents=True)
+        content = b"An unpublished fixture asset must not appear in the handoff artifact."
+        (files / "mod.zip").write_bytes(content)
+        outputs = stage / "outputs"
+        stage_jobs = read_workflow(WORKFLOW.with_name("release-stage.yml"))[1]["jobs"]
+        seal = next(step["run"] for step in stage_jobs["stage"]["steps"] if step.get("id") == "seal")
+        verify_jobs = read_workflow(WORKFLOW.with_name("release-verifier.yml"))[1]["jobs"]
+        open_archive = next(step["run"] for step in verify_jobs["verify"]["steps"] if "RELEASE_TRANSPORT_KEY" in step.get("env", {}))
+        environment = {**os.environ, "RUNNER_TEMP": str(stage), "GITHUB_OUTPUT": str(outputs), "RUNNER_DEBUG": "1", "RUNNER_DIAGNOSTICS": ""}
+        sealed_path = stage / "release-files.tar.enc"
+        debug = subprocess.run(["bash", "-eo", "pipefail", "-c", seal], env=environment, capture_output=True)
+        self.assertEqual(1, debug.returncode)
+        self.assertFalse(outputs.exists())
+        self.assertFalse(sealed_path.exists())
+
+        environment["RUNNER_DEBUG"] = ""
+        sealed = subprocess.run(["bash", "-eo", "pipefail", "-c", seal], env=environment, capture_output=True)
+        self.assertEqual(0, sealed.returncode, sealed.stderr.decode())
+        receipt = dict(line.split("=", 1) for line in outputs.read_text(encoding="utf-8").splitlines())
+        ciphertext = sealed_path.read_bytes()
+        self.assertFalse(content in ciphertext, "the staged bytes must be encrypted before the artifact is uploaded")
+        self.assertEqual(hashlib.sha256(ciphertext).hexdigest(), receipt["archive-sha256"])
+        downloaded = verifier / "encrypted-release-files" / sealed_path.name
+        downloaded.parent.mkdir(parents=True)
+        downloaded.write_bytes(ciphertext + b"corrupted")
+        environment.update(RUNNER_TEMP=str(verifier), ARCHIVE_SHA256=receipt["archive-sha256"],
+                           RELEASE_TRANSPORT_KEY=receipt["transport-key"])
+        rejected = subprocess.run(["bash", "-eo", "pipefail", "-c", open_archive], env=environment, capture_output=True)
+        self.assertEqual(1, rejected.returncode)
+        self.assertIn(b"differs from the staged archive", rejected.stdout)
+        self.assertFalse((verifier / "release-files").exists())
+
+        downloaded.write_bytes(ciphertext)
+        opened = subprocess.run(["bash", "-eo", "pipefail", "-c", open_archive], env=environment, capture_output=True)
+        self.assertEqual(0, opened.returncode, opened.stderr.decode())
+        self.assertEqual(content, (verifier / "release-files" / "mod.zip").read_bytes())
 
 
 @unittest.skipUnless(shutil.which("bash"), "the job's commands run in Bash")
@@ -1312,9 +1368,9 @@ class LocalPublicationFixture(ReleaseFixture):
 class LocalPublicationTests(LocalPublicationFixture):
     def test_publishes_existing_draft_exactly_once_and_records_the_verdict_and_policy(self) -> None:
         self.assert_staged()
-        verifier_files = self.directory / "verifier"
-        downloaded = self.run_program("download", "--receipt", str(self.receipt_path), "--files", str(verifier_files), *self.api_options())
-        self.assertEqual(0, downloaded.status, downloaded.stdout + downloaded.stderr)
+        verifier_files = self.directory / "staged"
+        checked = self.run_program("verify-staged", "--receipt", str(self.receipt_path), "--files", str(verifier_files))
+        self.assertEqual(0, checked.status, checked.stdout + checked.stderr)
         self.assertEqual(self.submitted, {path.name: path.read_bytes() for path in verifier_files.iterdir()})
         result = self.publish_draft()
         self.assertEqual(0, result.status, result.stdout + result.stderr + result.summary)
@@ -1338,6 +1394,24 @@ class LocalPublicationTests(LocalPublicationFixture):
         self.assertEqual(0, retried.status, retried.stdout + retried.stderr + retried.summary)
         self.assertIn("already holds this immutable release", retried.summary)
         self.assertEqual(1, sum(request.method == "PATCH" for request in self.github.requests))
+
+    def test_verifier_only_receives_the_exact_assets_attested_by_stage(self) -> None:
+        self.assert_staged()
+        files = self.directory / "staged"
+        player = files / "mod.txt"
+        arguments = ["--receipt", str(self.receipt_path), "--files", str(files)]
+        requests = self.github.requests.copy()
+        player.write_bytes(b"changed")
+        changed = self.run_program("verify-staged", *arguments)
+        self.assertEqual(1, changed.status)
+        self.assertIn("mod.txt", changed.stdout)
+        self.assertIn("digest", changed.stdout)
+        player.unlink()
+        (files / "extra.txt").write_bytes(b"extra")
+        reshaped = self.run_program("verify-staged", *arguments)
+        self.assertEqual(1, reshaped.status)
+        self.assertIn("Missing: mod.txt. Extra: extra.txt.", reshaped.stdout)
+        self.assertEqual(requests, self.github.requests)
 
     def test_no_or_multiple_drafts_stop_before_mutation(self) -> None:
         duplicate = self.github.hold_release(self.tag_name, draft=True)

@@ -236,7 +236,7 @@
       "runs": "Verifies the signed tag and its commit's CI verdict. A hosted kind collects tracked files or runs a package script. A local-build kind verifies a staged draft on manual dispatch and publishes the approved assets in an immutable release. A named kind can set a retention limit for its eligible predecessors.",
       "purpose": "Publishes configured GitHub release assets from a signed tag with a passing CI verdict and supports both hosted builds and verified local submissions.",
       "configuration": "actions/pipeline/schema/v1/parts/github-release.json",
-      "workflows": [".github/workflows/release.yml"],
+      "workflows": [".github/workflows/release.yml", ".github/workflows/release-stage.yml", ".github/workflows/release-verifier.yml"],
       "steps": ["actions/pipeline"],
       "required_checks": [],
       "needs": "The fixed caller release.yml and parts.github-release in .github/ci-config.yml with allowed-signers, the path of the SSH allowed signers file on the default branch. Use parts.github-release.release-kinds for separate tag patterns, local builds or retention. The schema fragment actions/pipeline/schema/v1/parts/github-release.json lists the settings. The release guide at actions/pipeline/consumer-kit/docs/agents/release.md describes local-build configuration, signing, staging and dispatch.",

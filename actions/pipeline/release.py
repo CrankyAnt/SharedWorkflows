@@ -1381,13 +1381,18 @@ def run_stage(options: argparse.Namespace) -> int:
     return 0
 
 
-def run_download(options: argparse.Namespace) -> int:
+def run_verify_staged(options: argparse.Namespace) -> int:
     try:
         receipt = read_receipt(options.receipt)
-        repository_url = f"{options.api_url.rstrip('/')}/repos/{options.repository}"
-        download_submission(receipt, Path(options.files), repository_url, os.environ.get("GITHUB_TOKEN"))
+        files = {path.name: path for path in Path(options.files).iterdir()}
+        asset_difference(set(files), set(receipt["files"]), receipt["release-id"])
+        for name, path in files.items():
+            if path.is_symlink() or not path.is_file():
+                raise ReleaseError(f"`{name}` is not a regular file.")
+            if sha256(path) != receipt["files"][name]["sha256"]:
+                raise ReleaseError(f"`{name}` has a different SHA-256 digest from the approved submission.")
     except (ReleaseError, OSError, ValueError) as error:
-        print(f"The submitted release assets could not be downloaded for verification: {error}")
+        print(f"The submitted release assets could not be handed to the verifier: {error}")
         return 1
     return 0
 
@@ -1456,12 +1461,13 @@ def parser() -> argparse.ArgumentParser:
     staging.add_argument("--plan", required=True)
     staging.add_argument("--github-output", help="the file that receives the trusted staged-submission receipt")
     staging.add_argument("--summary", help="the file that receives the Markdown summary")
-    downloading = commands.add_parser("download", help="give the read-only verifier the exact staged bytes")
-    downloading.add_argument("--receipt", required=True)
+    checking = commands.add_parser("verify-staged", help="check the handed-off files against the trusted staging receipt")
+    checking.add_argument("--receipt", required=True)
+    checking.add_argument("--files", required=True)
     for command in (staging, publishing):
         command.add_argument("--root", default=".", help="the repository's checkout, with its full history and tags")
         command.add_argument("--default-branch", default="main", help="the branch from which to read the active signer policy")
-    for command in (staging, downloading, publishing):
+    for command in (staging, publishing):
         command.add_argument("--files", required=True, help="the folder that holds each file under its release asset name")
         command.add_argument("--repository", default=os.environ.get("GITHUB_REPOSITORY", ""), help="the repository of the run, as OWNER/NAME")
         command.add_argument("--api-url", default=os.environ.get("GITHUB_API_URL", "https://api.github.com"), help="the address of the GitHub API")
@@ -1470,7 +1476,7 @@ def parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     options = parser().parse_args(argv)
-    return {"preflight": run_preflight, "plan": run_plan, "stage": run_stage, "download": run_download, "publish": run_publish}[options.command](options)
+    return {"preflight": run_preflight, "plan": run_plan, "stage": run_stage, "verify-staged": run_verify_staged, "publish": run_publish}[options.command](options)
 
 
 if __name__ == "__main__":

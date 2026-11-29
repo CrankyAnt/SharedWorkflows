@@ -267,6 +267,8 @@ class PageTests(CatalogueFixture):
         for part, fragment in self.fragments.items():
             with self.subTest(part=part):
                 expected = [f".github/workflows/{fragment['workflow']}"] if "workflow" in fragment else []
+                if part == "github-release":
+                    expected += [".github/workflows/release-stage.yml", ".github/workflows/release-verifier.yml"]
                 self.assertEqual(expected, self.entries[part]["workflows"])
                 self.assertEqual([], self.entries[part]["required_checks"], "the pipeline's verdict is the one required check")
 

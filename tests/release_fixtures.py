@@ -325,7 +325,7 @@ class ReleaseFixture(PipelineFixture):
         for path in (outputs, summary):
             path.unlink(missing_ok=True)
         options = ["--root", str(self.repository), "--schemas", str(self.schemas), "--github-output", str(outputs)] if command == "plan" else []
-        summary_options = ["--summary", str(summary)] if command != "download" else []
+        summary_options = ["--summary", str(summary)] if command != "verify-staged" else []
         return [command, *options, *summary_options, *arguments], outputs, summary
 
     def run_program(self, command: str, *arguments: str) -> Outcome:
