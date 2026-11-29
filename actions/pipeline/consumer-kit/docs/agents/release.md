@@ -59,10 +59,37 @@ Create `compatibility.intoto.json` with one [in-toto Statement v1](https://githu
 }
 ```
 
-Sign the statement's exact bytes in the compatibility namespace using an authorized SSH key. `ssh-keygen` writes `compatibility.intoto.json.sig` beside the statement. In the commands below, `$key` is the path to the signing key configured for Git. A public-key path also works if `ssh-agent` has its matching key loaded. See the [OpenSSH signing commands](https://man.openbsd.org/ssh-keygen#-Y).
+Use the identity configured in `user.signingkey` for both records so the release record and the tag carry the same key. Run these Bash commands from the repository under the owner's login. On Windows, use Git Bash.
 
 ```bash
-ssh-keygen -Y sign -f "$key" -n shared-workflows/compatibility compatibility.intoto.json
+key=$(git config --path --get user.signingkey)
+sign_options=()
+```
+
+If `user.signingkey` holds an inline public key, set `key` to the matching public-key file supplied by the owner and set `sign_options=(-U)` before continuing. Choose a signer that can use this identity. On Windows, either of the following routes can use the same key.
+
+- **Git's SSH signer.** Use `gpg.ssh.program` if set, or the `ssh-keygen` that Git resolves, including Git for Windows' bundled OpenSSH in Git Bash. A public-key path can use an agent that the signer can reach.
+
+  ```bash
+  signer=$(git config --get gpg.ssh.program || command -v ssh-keygen)
+  ```
+
+- **Windows SSH agent.** The owner starts the Windows `ssh-agent` service and loads the key. Use the System32 OpenSSH programs explicitly. Set `key` to the public-key file for the identity in `user.signingkey` and use `-U` to require the agent. Compare the fingerprint from `ssh-keygen -lf` with the identities reported by `ssh-add -l` before signing.
+
+  ```bash
+  windows_ssh="$(cygpath -u "$WINDIR")/System32/OpenSSH"
+  signer="$windows_ssh/ssh-keygen.exe"
+  # If Git names a private key file, use the corresponding public file.
+  [[ "$key" == *.pub ]] || key="$key.pub"
+  "$signer" -lf "$key"
+  "$windows_ssh/ssh-add.exe" -l
+  sign_options=(-U)
+  ```
+
+Keep private key material in the owner's signing setup. If either route is unavailable, use the other only after confirming it uses the same key. Sign the statement's exact bytes in the compatibility namespace. The signer writes `compatibility.intoto.json.sig` beside the statement. See the [OpenSSH signing commands](https://man.openbsd.org/ssh-keygen#-Y).
+
+```bash
+"$signer" "${sign_options[@]}" -Y sign -f "$key" -n shared-workflows/compatibility compatibility.intoto.json
 ```
 
 Create `release-record.json` with the repository's `owner/name`, the configured kind name, the exact annotated tag object from `git rev-parse "refs/tags/$tag"`, and its commit from `git rev-parse "refs/tags/$tag^{commit}"`. Use lowercase hexadecimal SHA-256 digests for each player file, the evidence statement and its signature. `redistribution: true` authorizes publication and states that the files in this submission may be redistributed. The signer must make that decision before signing.
@@ -85,7 +112,7 @@ Create `release-record.json` with the repository's `owner/name`, the configured 
 Sign the exact release record bytes with the same key as the tag. The command writes `release-record.json.sig`. Keep both JSON files unchanged after signing.
 
 ```bash
-ssh-keygen -Y sign -f "$key" -n shared-workflows/release-record release-record.json
+"$signer" "${sign_options[@]}" -Y sign -f "$key" -n shared-workflows/release-record release-record.json
 ```
 
 ## Stage the draft and dispatch
