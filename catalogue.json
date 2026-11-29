@@ -233,13 +233,13 @@
     },
     {
       "name": "github-release",
-      "runs": "Selects a matching signed tag and verifies its commit's CI verdict. Runs the optional build script and collects configured files, then creates a draft or publishes a release or prerelease. Public repositories attest build provenance.",
-      "purpose": "Verifies the signature of a matching tag and the CI verdict of its commit, then creates a draft or publishes a full release or prerelease with the configured files, with build provenance attested in public repositories.",
+      "runs": "Verifies the signed tag and its commit's CI verdict. A hosted kind collects tracked files or runs a package script. A local-build kind verifies a staged draft on manual dispatch and publishes the approved assets in an immutable release. A named kind can set a retention limit for its eligible predecessors.",
+      "purpose": "Publishes configured GitHub release assets from a signed tag with a passing CI verdict and supports both hosted builds and verified local submissions.",
       "configuration": "actions/pipeline/schema/v1/parts/github-release.json",
       "workflows": [".github/workflows/release.yml"],
       "steps": ["actions/pipeline"],
       "required_checks": [],
-      "needs": "The fixed caller release.yml and parts.github-release in .github/ci-config.yml with allowed-signers, the path of the SSH allowed signers file on the default branch. Set parts.github-release.release-kinds for named kinds with their own tag patterns, titles, files, package inputs, notes and publication flags. The single-release form takes tags and files directly under parts.github-release, with optional title, notes, script, setups and runner-label. The schema fragment actions/pipeline/schema/v1/parts/github-release.json describes every setting.",
+      "needs": "The fixed caller release.yml and parts.github-release in .github/ci-config.yml with allowed-signers, the path of the SSH allowed signers file on the default branch. Use parts.github-release.release-kinds for separate tag patterns, local builds or retention. The schema fragment actions/pipeline/schema/v1/parts/github-release.json lists the settings. The release guide at actions/pipeline/consumer-kit/docs/agents/release.md describes local-build configuration, signing, staging and dispatch.",
       "applies": "A repository that publishes files as a GitHub release from signed tags.",
       "consumer_kit": "actions/pipeline/consumer-kit",
       "audience": "consumer"
@@ -247,7 +247,7 @@
     {
       "name": "Sync",
       "runs": "Reads each reachable consumer's files, workflows and settings. Opens an auto-merge pull request for file differences and reports settings differences and unwanted workflows as issues; required checks must pass before merge.",
-      "purpose": "Compares every repository that the sync App is installed on with the templates of the fixed files and with the ruleset and merge settings, inspects .github/workflows/ for unregistered, obsolete or uncallable workflows, opens a pull request with auto-merge for file differences and reports settings differences and unwanted workflows as issues.",
+      "purpose": "Compares installed repositories with the fixed callers, managed guide sections, ruleset and merge settings, opens an auto-merging pull request for file differences, and reports settings differences and unwanted workflows as issues.",
       "configuration": null,
       "workflows": [".github/workflows/sync.yml"],
       "steps": ["actions/sync"],

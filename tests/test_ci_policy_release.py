@@ -1,6 +1,5 @@
-"""Text contract of the release workflow and of this repository's caller of it: nothing but the plan runs unless the plan
-decides to publish, no job restores a cache, no secret reaches the workflow, the job that runs code of the repository
-has the limits of the free job, and the job that publishes runs no code of the repository."""
+"""Policy of the release workflow and its caller. The workflow isolates consumer code from publication rights
+and the updater App key. Publication requires a successful plan and verification of the files it will publish."""
 
 from __future__ import annotations
 
@@ -16,11 +15,16 @@ RELEASE = WORKFLOWS / "release.yml"
 PIPELINE = WORKFLOWS / "pipeline.yml"
 CALLER = WORKFLOWS / "release-caller.yml"
 TEMPLATE = REPOSITORY_ROOT / "actions" / "pipeline" / "consumer-kit" / "release.yml"
+PREVIOUS_TEMPLATE = TEMPLATE.parent / "previous" / TEMPLATE.name
 PART = "github-release"
 PLAN, FILES = "plan", "github-release-files"
+STAGE, VERIFY, LOCAL = "stage-local-release", "verify-local-release", "publish-local-release"
 PART_PLAN = f"fromJSON(needs.plan.outputs.plan).parts['{PART}']"
-RUNS = f"${{{{ {PART_PLAN}.run }}}}"
+HOSTED_RUNS = f"${{{{ {PART_PLAN}.run && !{PART_PLAN}['local-build'] }}}}"
+LOCAL_RUNS = f"${{{{ {PART_PLAN}.run && {PART_PLAN}['local-build'] }}}}"
 PUBLISHING_RIGHTS = {"attestations": "write", "checks": "read", "contents": "write", "id-token": "write"}
+LOCAL_RIGHTS = {"checks": "read", "contents": "write"}
+APP_KEY = "PUBLICATION_CHECKS_APP_PRIVATE_KEY"
 LEVELS = {"none": 0, "read": 1, "write": 2}
 
 
@@ -44,18 +48,23 @@ def cache_problems(workflow: dict) -> list[str]:
 
 
 def secret_problems(text: str, workflow: dict) -> list[str]:
-    """Each way a secret reaches the workflow other than by name, or a token reaches the job that runs repository code
-    or a step of the publishing job other than its last step: the workflow declares no secret, so it reads none."""
+    """A secret outside local publication, or a token outside its declared step."""
     problems = []
-    if "secrets" in text:
-        problems.append("the workflow names secrets, and it declares none that a caller passes by name")
+    declarations = workflow["on"]["workflow_call"].get("secrets")
+    if declarations != {APP_KEY: {"required": "false"}}:
+        problems.append("the workflow accepts only the optional updater App key")
+    if re.findall(r"\bsecrets\.([\w-]+)", text) != [APP_KEY]:
+        problems.append("the workflow uses only the updater App key, once")
     for name, job in workflow.get("jobs", {}).items():
         for index, step in enumerate(steps_of(job)):
-            holds = any(word in json.dumps(step) for word in ("github.token", "GITHUB_TOKEN"))
-            if holds and name == FILES:
-                problems.append(f"{name}: the step {step.get('name') or step.get('uses')} holds the run's token")
-            elif holds and name == PART and index != len(steps_of(job)) - 1:
-                problems.append(f"{name}: the step {step.get('name') or step.get('uses')} holds the run's token")
+            contents = json.dumps(step)
+            label = step.get('name') or step.get('uses')
+            if "secrets." in contents and (name != LOCAL or not str(step.get("uses", "")).startswith("actions/create-github-app-token@")):
+                problems.append(f"{name}: the step {label} holds a secret outside the App token action")
+            holds = any(word in contents for word in ("github.token", "GITHUB_TOKEN"))
+            if holds and (name == FILES or name == VERIFY and step.get("id") != "download"
+                          or name in (PART, LOCAL) and index != len(steps_of(job)) - 1):
+                problems.append(f"{name}: the step {label} holds the run's token")
     return problems
 
 
@@ -72,23 +81,25 @@ class WorkflowTests(unittest.TestCase):
         self.text, self.workflow = read_workflow(RELEASE)
         self.jobs = self.workflow["jobs"]
 
-    def test_the_workflow_is_only_called_and_takes_no_input_and_no_secret(self) -> None:
-        self.assertIn("\non:\n  workflow_call:\n\npermissions: {}\n", self.text)
-        for word in ("inputs", "secrets", "pull_request_target"):
-            self.assertNotIn(word, self.text)
+    def test_the_workflow_is_only_called_with_an_optional_tag_and_app_key(self) -> None:
+        self.assertEqual({"workflow_call"}, set(self.workflow["on"]))
+        contract = self.workflow["on"]["workflow_call"]
+        self.assertEqual({"type": "string", "required": "false"}, contract["inputs"]["tag"])
+        self.assertEqual({"PUBLICATION_CHECKS_APP_PRIVATE_KEY": {"required": "false"}}, contract["secrets"])
 
-    def test_the_jobs_are_the_plan_the_job_that_collects_the_files_and_the_job_that_publishes(self) -> None:
-        self.assertEqual([PLAN, FILES, PART], list(self.jobs))
+    def test_hosted_and_local_release_jobs_are_separate(self) -> None:
+        self.assertEqual({PLAN, FILES, PART, STAGE, VERIFY, LOCAL}, set(self.jobs))
         self.assertEqual([], [name for name, job in self.jobs.items() if "uses" in job], "no job calls a reusable workflow")
 
     def test_without_a_decision_to_publish_only_the_plan_runs(self) -> None:
         self.assertNotIn("if", self.jobs[PLAN])
         self.assertNotIn("needs", self.jobs[PLAN])
         self.assertEqual({"plan": "${{ steps.plan.outputs.plan || steps.preflight.outputs.plan }}"}, self.jobs[PLAN]["outputs"])
-        self.assertEqual(([PLAN], RUNS), (needed(self.jobs[FILES]), self.jobs[FILES]["if"]))
-        self.assertEqual(([PLAN, FILES], RUNS), (needed(self.jobs[PART]), self.jobs[PART]["if"]),
+        self.assertEqual(([PLAN], HOSTED_RUNS), (needed(self.jobs[FILES]), self.jobs[FILES]["if"]))
+        self.assertEqual(([PLAN, FILES], HOSTED_RUNS), (needed(self.jobs[PART]), self.jobs[PART]["if"]),
                          "both required jobs must succeed before the plan can start the publishing job")
-        for name in (FILES, PART):
+        self.assertEqual(([PLAN], LOCAL_RUNS), (needed(self.jobs[STAGE]), self.jobs[STAGE]["if"]))
+        for name in (FILES, PART, STAGE, VERIFY, LOCAL):
             self.assertNotRegex(self.jobs[name]["if"], r"always\(\)|cancelled\(\)|failure\(\)")
 
     def test_the_plan_decides_before_cloning_and_only_clones_when_a_tag_matches_a_release_part(self) -> None:
@@ -96,21 +107,23 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual({"checks": "read", "contents": "read"}, plan["permissions"])
         preflight, checkout, step = plan["steps"][1], plan["steps"][2], plan["steps"][3]
         self.assertEqual("preflight", preflight["id"])
-        self.assertEqual({"RESOURCE_PATH": "${{ steps.resources.outputs.path }}", "GITHUB_TOKEN": "${{ github.token }}",
-                          "REF": "${{ github.ref }}", "SHA": "${{ github.sha }}"}, preflight["env"])
-        self.assertIn('release.py" preflight --ref "$REF" --sha "$SHA" --github-output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY"', preflight["run"])
+        self.assertEqual("${{ github.sha }}", preflight["env"]["SHA"])
         self.assertTrue(str(checkout["uses"]).startswith("actions/checkout@"))
         self.assertEqual("${{ steps.preflight.outputs.match == 'true' }}", checkout["if"], "no clone starts for a tag that no release part matches")
-        self.assertEqual({"fetch-depth": "0", "persist-credentials": "false"}, checkout["with"])
+        self.assertEqual({"ref": "${{ steps.preflight.outputs.checkout || github.sha }}", "fetch-depth": "0", "persist-credentials": "false"}, checkout["with"])
         self.assertEqual("${{ steps.preflight.outputs.match == 'true' }}", step["if"])
-        self.assertEqual({"RESOURCE_PATH": "${{ steps.resources.outputs.path }}", "GITHUB_TOKEN": "${{ github.token }}",
-                          "REF": "${{ github.ref }}", "DEFAULT_BRANCH": "${{ github.event.repository.default_branch || 'main' }}"}, step["env"])
-        self.assertIn('release.py" plan --root . --ref "$REF" --default-branch "$DEFAULT_BRANCH" --github-output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY"', step["run"])
+        for stage, command in ((preflight, "preflight"), (step, "plan")):
+            self.assertLessEqual({"RESOURCE_PATH": "${{ steps.resources.outputs.path }}", "GITHUB_TOKEN": "${{ github.token }}",
+                                  "REF": "${{ github.ref }}", "DEFAULT_BRANCH": "${{ github.event.repository.default_branch || 'main' }}",
+                                  "EVENT_NAME": "${{ github.event_name }}", "TAG": "${{ inputs.tag }}"}.items(), stage["env"].items())
+            self.assertIn('--event-name "$EVENT_NAME" --dispatch-tag "$TAG"', stage["run"])
+            self.assertIn(f'release.py" {command} ', stage["run"])
+            self.assertIn('--default-branch "$DEFAULT_BRANCH"', stage["run"])
         self.assertNotIn("continue-on-error", json.dumps(plan), "a tag without a valid signature fails the run")
 
     def test_the_program_comes_from_the_workflow_s_own_revision(self) -> None:
         loaded = [step["uses"] for job in self.jobs.values() for step in steps_of(job) if str(step.get("uses", "")).startswith("$/")]
-        self.assertEqual(["$/actions/pipeline", "$/actions/pipeline"], loaded)
+        self.assertEqual(["$/actions/pipeline"] * 5, loaded)
         self.assertEqual([], [name for name in (FILES,) if any(str(step.get("uses", "")).startswith("$/") for step in steps_of(self.jobs[name]))])
 
 
@@ -136,18 +149,26 @@ class CacheAndSecretTests(unittest.TestCase):
         self.assertEqual([f"{PART} requests cache-mode write"], cache_problems({**self.workflow, "jobs": {**jobs, PART: {**jobs[PART], "cache-mode": "write"}}}))
         self.assertEqual(["the workflow requests cache-mode read"], cache_problems({**self.workflow, "cache-mode": "read"}))
 
-    def test_the_workflow_reads_no_secret_and_the_files_job_holds_no_token(self) -> None:
+    def test_only_the_app_token_step_receives_the_private_key(self) -> None:
         self.assertEqual([], secret_problems(self.text, self.workflow))
-        step = self.workflow["jobs"][PART]["steps"][-1]
-        self.assertEqual("${{ github.token }}", step["env"]["GITHUB_TOKEN"])
-        self.assertEqual(3, self.text.count("github.token"))
+        steps = self.workflow["jobs"][LOCAL]["steps"]
+        app, publish = steps[-2:]
+        self.assertTrue(str(app["uses"]).startswith("actions/create-github-app-token@"))
+        self.assertEqual({"client-id": "${{ vars.PUBLICATION_CHECKS_APP_CLIENT_ID }}",
+                          "private-key": f"${{{{ secrets.{APP_KEY} }}}}",
+                          "permission-administration": "read"}, app["with"])
+        self.assertEqual("${{ steps.app-token.outputs.token }}", publish["env"]["RELEASE_ADMIN_TOKEN"])
+        self.assertEqual("${{ github.token }}", publish["env"]["GITHUB_TOKEN"])
+        self.assertEqual(1, self.text.count("steps.app-token.outputs.token"))
 
     def test_a_secret_or_a_token_in_the_files_job_or_earlier_publishing_step_is_named(self) -> None:
         jobs = self.workflow["jobs"]
-        self.assertEqual(["the workflow names secrets, and it declares none that a caller passes by name"],
-                         secret_problems(self.text.replace("  workflow_call:\n", "  workflow_call:\n    secrets:\n      RELEASE_KEY:\n        required: false\n"), self.workflow))
-        self.assertEqual(["the workflow names secrets, and it declares none that a caller passes by name"],
+        self.assertEqual(["the workflow uses only the updater App key, once"],
                          secret_problems(self.text + "          KEY: ${{ secrets.RELEASE_KEY }}\n", self.workflow))
+        leaking_secret = {"name": "A step with the App key", "run": "echo key", "env": {"KEY": f"${{{{ secrets.{APP_KEY} }}}}"}}
+        changed = {**self.workflow, "jobs": {**jobs, VERIFY: {**jobs[VERIFY], "steps": [*jobs[VERIFY]["steps"], leaking_secret]}}}
+        self.assertEqual([f"{VERIFY}: the step A step with the App key holds a secret outside the App token action"],
+                         secret_problems(self.text, changed))
         leaking = {"name": "A step with the token", "run": "gh api user", "env": {"GH_TOKEN": "${{ github.token }}"}}
         changed = {**self.workflow, "jobs": {**jobs, FILES: {**jobs[FILES], "steps": [*jobs[FILES]["steps"], leaking]}}}
         self.assertEqual([f"{FILES}: the step A step with the token holds the run's token"], secret_problems(self.text, changed))
@@ -209,7 +230,7 @@ class PublishingJobTests(unittest.TestCase):
         self.job = self.workflow["jobs"][PART]
         self.steps = self.job["steps"]
 
-    def test_only_the_publishing_job_holds_a_writing_right(self) -> None:
+    def test_the_hosted_publishing_job_holds_only_the_rights_needed_for_hosted_publication(self) -> None:
         self.assertEqual(PUBLISHING_RIGHTS, self.job["permissions"])
         self.assertEqual({"checks": "read", "contents": "read"}, self.workflow["jobs"][PLAN]["permissions"])
         self.assertEqual({"contents": "read"}, self.workflow["jobs"][FILES]["permissions"])
@@ -241,6 +262,47 @@ class PublishingJobTests(unittest.TestCase):
     def test_named_publications_share_one_group_and_legacy_publications_keep_their_ref_group(self) -> None:
         group = f"${{{{ {PART_PLAN}.kind != '' && 'github-release-kinds' || format('github-release-{{0}}', github.ref) }}}}"
         self.assertEqual({"group": group, "cancel-in-progress": "false"}, self.job["concurrency"])
+        self.assertEqual({"group": "github-release-kinds", "cancel-in-progress": "false"}, self.workflow["jobs"][LOCAL]["concurrency"])
+
+
+class LocalBuildJobTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.text, self.workflow = read_workflow(RELEASE)
+        self.jobs = self.workflow["jobs"]
+
+    def test_the_consumer_verifier_only_runs_in_its_read_only_job(self) -> None:
+        job = self.jobs[VERIFY]
+        self.assertEqual(([PLAN, STAGE], LOCAL_RUNS), (needed(job), job["if"]))
+        self.assertEqual({"contents": "read"}, job["permissions"])
+        verifier = {**job, "steps": [step for step in job["steps"] if step.get("id") != "download"]}
+        self.assertEqual([], read_class_problems(VERIFY, verifier, self.workflow))
+        checkout = next(step for step in job["steps"] if str(step.get("uses", "")).startswith("actions/checkout@"))
+        self.assertEqual({"ref": f"${{{{ {PART_PLAN}.commit }}}}", "persist-credentials": "false"}, checkout["with"])
+        for step in job["steps"]:
+            self.assertEqual(f"${{{{ {PART_PLAN}.verifier != '' }}}}", step["if"])
+        script = job["steps"][-1]
+        self.assertEqual({"VERIFIER": f"${{{{ {PART_PLAN}.verifier }}}}"}, script["env"])
+        self.assertEqual('bash -- "$VERIFIER" "$RUNNER_TEMP/release-files"', script["run"])
+        self.assertEqual([VERIFY], [name for name, job in self.jobs.items() if '"VERIFIER":' in json.dumps(job)])
+
+    def test_publication_passes_only_the_trusted_staging_receipt_and_requires_verification_success(self) -> None:
+        stage, verify, publish = (self.jobs[name] for name in (STAGE, VERIFY, LOCAL))
+        self.assertEqual({"receipt": "${{ steps.stage.outputs.receipt }}"}, stage["outputs"])
+        self.assertNotIn("outputs", verify)
+        self.assertEqual(([PLAN, STAGE, VERIFY], LOCAL_RUNS), (needed(publish), publish["if"]))
+        for job in (stage, publish):
+            self.assertEqual(LOCAL_RIGHTS, job["permissions"])
+            checkout = next(step for step in job["steps"] if str(step.get("uses", "")).startswith("actions/checkout@"))
+            self.assertEqual({"ref": "refs/heads/${{ github.event.repository.default_branch || 'main' }}", "fetch-depth": "0",
+                              "persist-credentials": "false"}, checkout["with"])
+            self.assertNotIn("continue-on-error", json.dumps(job))
+        self.assertEqual([], [step["uses"] for job in (stage, verify, publish) for step in job["steps"] if "artifact@" in step.get("uses", "")])
+        receipt = f"${{{{ needs.{STAGE}.outputs.receipt }}}}"
+        download = next(step for step in verify["steps"] if step.get("id") == "download")
+        self.assertEqual(receipt, download["env"]["RECEIPT"])
+        self.assertEqual(receipt, publish["steps"][-1]["env"]["RECEIPT"])
+        self.assertIn('release.py" download --receipt "$RUNNER_TEMP/release-receipt.json" --files "$RUNNER_TEMP/release-files"', download["run"])
+        self.assertIn('--receipt "$RUNNER_TEMP/release-receipt.json"', publish["steps"][-1]["run"])
 
 
 class CallerTests(unittest.TestCase):
@@ -251,21 +313,23 @@ class CallerTests(unittest.TestCase):
 
     def test_this_repository_s_caller_differs_from_the_template_only_in_the_local_path(self) -> None:
         self.assertEqual(self.text, self.template.replace("CrankyAnt/SharedWorkflows/.github/workflows/release.yml@v1", "$/.github/workflows/release.yml"))
-        for word in ("@v1", "run:", "secrets", "with:", "pull_request_target"):
+        for word in ("@v1", "run:", "pull_request_target"):
             self.assertNotIn(word, self.text)
 
     def test_the_template_and_this_repository_s_caller_let_every_job_of_the_release_workflow_start(self) -> None:
-        for label, text in (("template", self.template), ("caller", self.text)):
+        previous = PREVIOUS_TEMPLATE.read_text(encoding="utf-8")
+        for label, text in (("template", self.template), ("caller", self.text), ("previous template", previous)):
             with self.subTest(version=label):
                 caller = ci_definition().read_yaml(text, label)
                 self.assertEqual([], reach_problems(caller, self.release))
-                self.assertEqual(PUBLISHING_RIGHTS, caller["jobs"]["release"]["permissions"], "the caller grants what the release workflow needs and nothing else")
+                self.assertEqual(PUBLISHING_RIGHTS, caller["jobs"]["release"]["permissions"], "the caller grants what the release workflow needs")
 
     def test_a_caller_that_keeps_a_job_from_starting_is_named(self) -> None:
         older = ci_definition().read_yaml(self.template.replace("      id-token: write\n", ""), "an invented older version")
         self.assertEqual([f"the job {PART} needs id-token: write, which the caller does not grant"], reach_problems(older, self.release))
         reading = ci_definition().read_yaml(self.template.replace("      contents: write\n", "      contents: read\n"), "an invented older version")
-        self.assertEqual([f"the job {PART} needs contents: write, which the caller does not grant"], reach_problems(reading, self.release))
+        self.assertEqual([f"the job {job} needs contents: write, which the caller does not grant" for job in (PART, STAGE, LOCAL)],
+                         reach_problems(reading, self.release))
 
     def test_no_other_workflow_of_this_repository_calls_the_release_workflow(self) -> None:
         callers = [path for path in sorted(tracked_files(REPOSITORY_ROOT, [".github/workflows"]))

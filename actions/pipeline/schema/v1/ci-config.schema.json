@@ -159,7 +159,7 @@
           }
         },
         "github-release": {
-          "description": "The shared workflow release.yml publishes a GitHub release with the declared files for a matching pushed tag. The tag must carry a valid SSH signature from a key in the allowed-signers file on the default branch and name a commit with a passing CI verdict. Configure a single release directly or use `release-kinds` to give each kind its own settings. The workflow passes without publishing when the part is absent or no pattern matches. It fails when a tag matches more than one kind.",
+          "description": "The shared workflow release.yml publishes a GitHub release for a matching signed tag whose commit has a passing CI verdict. Configure a single hosted release directly or use `release-kinds` to give each kind its own settings. A named kind with `local-build` requires a manual dispatch and a staged draft with signed records. The workflow fails when a tag matches more than one kind.",
           "type": "object",
           "additionalProperties": false,
           "required": [
@@ -217,8 +217,7 @@
                 "additionalProperties": false,
                 "required": [
                   "name",
-                  "tags",
-                  "files"
+                  "tags"
                 ],
                 "properties": {
                   "name": {
@@ -272,70 +271,168 @@
                     "description": "After publishing this release with its assets, delete the previous published release of this kind that the shared workflow created. Both Git tags remain. Requires `draft` and `latest` to be false.",
                     "type": "boolean",
                     "default": false
-                  }
-                },
-                "if": {
-                  "required": [
-                    "draft"
-                  ],
-                  "properties": {
-                    "draft": {
-                      "const": true
-                    }
-                  }
-                },
-                "then": {
-                  "properties": {
-                    "latest": {
-                      "const": false
-                    },
-                    "replace-previous": {
-                      "const": false
-                    }
-                  }
-                },
-                "else": {
-                  "allOf": [
-                    {
-                      "if": {
-                        "required": [
-                          "prerelease"
-                        ],
-                        "properties": {
-                          "prerelease": {
-                            "const": true
+                  },
+                  "keep-releases": {
+                    "description": "After confirmed publication, retain this release and its newest eligible predecessors of the same kind, up to this limit. Only workflow-published releases with provably older signed tags in the publishing tag's Git history qualify for removal. Git tags remain. Requires `draft`, `latest` and `replace-previous` to be false.",
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "local-build": {
+                    "description": "Publish a staged draft with player files built outside GitHub Actions. A manual dispatch selects its signed tag and the workflow verifies the draft before publishing. The draft must contain a signed release record and signed compatibility evidence. This setting takes the place of `files`, `script`, `setups` and `runner-label` on the kind. Requires `draft` to be false.",
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "files",
+                      "claims"
+                    ],
+                    "properties": {
+                      "files": {
+                        "description": "The exact player file names expected in the draft. Start with an ASCII letter or digit and use ASCII letters, digits, underscores, hyphens and interior dots. File names must differ even when compared without case. Signed records and the hosted verification record have fixed names and do not appear here.",
+                        "type": "array",
+                        "minItems": 1,
+                        "uniqueItems": true,
+                        "items": {
+                          "type": "string",
+                          "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9_-])?(?![\\s\\S])"
+                        }
+                      },
+                      "archives": {
+                        "description": "The exact list of regular file paths inside each archived player file, keyed by its name in `files`. The workflow can check ZIP contents. Use case-sensitive paths with `/` separators. List every file, including required executables, and omit directory entries.",
+                        "type": "object",
+                        "propertyNames": {
+                          "$ref": "#/properties/parts/properties/github-release/properties/release-kinds/items/properties/local-build/properties/files/items"
+                        },
+                        "additionalProperties": {
+                          "type": "array",
+                          "minItems": 1,
+                          "uniqueItems": true,
+                          "items": {
+                            "type": "string",
+                            "minLength": 1
                           }
                         }
                       },
-                      "then": {
-                        "properties": {
-                          "latest": {
-                            "const": false
-                          }
+                      "claims": {
+                        "description": "Compatibility claim IDs that the signed evidence statement must report as passing for the submitted player files.",
+                        "type": "array",
+                        "minItems": 1,
+                        "uniqueItems": true,
+                        "items": {
+                          "type": "string",
+                          "pattern": "\\S"
+                        }
+                      },
+                      "verifier": {
+                        "$ref": "#/$defs/relative-path",
+                        "description": "A tracked Bash script at the tagged commit. The workflow passes it the absolute path of the submitted files directory in a separate job with no publication permissions or App key. A nonzero exit stops publication."
+                      }
+                    }
+                  }
+                },
+                "allOf": [
+                  {
+                    "if": {
+                      "required": [
+                        "local-build"
+                      ]
+                    },
+                    "then": {
+                      "properties": {
+                        "files": false,
+                        "script": false,
+                        "setups": false,
+                        "runner-label": false,
+                        "draft": {
+                          "const": false
                         }
                       }
                     },
-                    {
-                      "if": {
-                        "required": [
-                          "latest"
-                        ],
-                        "properties": {
-                          "latest": {
-                            "const": true
-                          }
+                    "else": {
+                      "required": [
+                        "files"
+                      ]
+                    }
+                  },
+                  {
+                    "if": {
+                      "required": [
+                        "draft"
+                      ],
+                      "properties": {
+                        "draft": {
+                          "const": true
                         }
-                      },
-                      "then": {
-                        "properties": {
-                          "replace-previous": {
-                            "const": false
-                          }
+                      }
+                    },
+                    "then": {
+                      "properties": {
+                        "latest": {
+                          "const": false
+                        },
+                        "replace-previous": {
+                          "const": false
+                        },
+                        "keep-releases": false
+                      }
+                    }
+                  },
+                  {
+                    "if": {
+                      "required": [
+                        "prerelease"
+                      ],
+                      "properties": {
+                        "prerelease": {
+                          "const": true
+                        }
+                      }
+                    },
+                    "then": {
+                      "properties": {
+                        "latest": {
+                          "const": false
                         }
                       }
                     }
-                  ]
-                }
+                  },
+                  {
+                    "if": {
+                      "required": [
+                        "latest"
+                      ],
+                      "properties": {
+                        "latest": {
+                          "const": true
+                        }
+                      }
+                    },
+                    "then": {
+                      "properties": {
+                        "replace-previous": {
+                          "const": false
+                        },
+                        "keep-releases": false
+                      }
+                    }
+                  },
+                  {
+                    "if": {
+                      "required": [
+                        "replace-previous"
+                      ],
+                      "properties": {
+                        "replace-previous": {
+                          "const": true
+                        }
+                      }
+                    },
+                    "then": {
+                      "properties": {
+                        "keep-releases": false
+                      }
+                    }
+                  }
+                ]
               }
             }
           },

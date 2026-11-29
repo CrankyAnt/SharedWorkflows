@@ -16,7 +16,7 @@ Each caller sets `permissions: {}` at the top, holds one job named after its fil
 
 - `ci.yml` is the read caller. Its job `ci` holds `actions: read`, `contents: read`, `issues: read` and `pull-requests: read` and passes no secret. The pipeline's verdict reports as the check `ci / verdict`. The part `dependabot-auto-merge` merges with the workflow's own token, and such a merge starts no push run, so it sends a `repository_dispatch` of type `dependabot-merged` with the merged commit: on it the pipeline runs for that commit as for a push of it, after it checked that the commit is on the default branch.
 - `automation.yml` is the write caller. Its job holds `actions: read`, `contents: write`, `issues: write` and `pull-requests: write` and passes the secret `PUBLICATION_CHECKS_APP_PRIVATE_KEY` under its own name. [The parts of the automation workflow](#the-parts-of-the-automation-workflow) names what it runs.
-- `release.yml` is the release caller. Its job holds `attestations: write`, `checks: read`, `contents: write` and `id-token: write` and passes no secret. Without release configuration it publishes nothing and starts no clone, as [The release part](#the-release-part) says.
+- `release.yml` is the release caller. Its job holds `attestations: write`, `checks: read`, `contents: write` and `id-token: write`. On a manual dispatch from the default branch it passes `PUBLICATION_CHECKS_APP_PRIVATE_KEY` by name for the `local-build` immutability check. Without release configuration it publishes nothing and starts no clone, as [The release part](#the-release-part) says.
 
 No caller starts on `pull_request_target`, and none inherits secrets.
 
@@ -167,6 +167,8 @@ The job changes the title of the opened issue and nothing else. It fails, with t
 
 The part `github-release` creates GitHub releases for signed tags. The release caller starts on every pushed tag and the part selects a release by its tag pattern. Use the single-release form under `parts` when all matching tags share the same settings.
 
+For a kind that publishes files built outside GitHub Actions, put `local-build` on a named kind and follow the [release guide](docs/agents/release.md). Sync installs the guide at `docs/agents/release.md` for repositories that use `github-release` and maintains its shared instructions. Put the repository's own tests and distribution instructions below `## Repository instructions`.
+
 ```yaml
 parts:
   github-release:
@@ -205,7 +207,7 @@ A request for the list, for the previous release or for the owner of the reposit
 
 ### Named release kinds
 
-Use `release-kinds` when tags need different assets, build scripts or publication settings. Keep `allowed-signers` beside `release-kinds` so every kind uses the same keys. Put the other release settings inside each kind. Give each kind a unique `name` and a list of `tags` and `files`. A tag that matches several kinds fails the run and the job summary names the matching kinds.
+Use `release-kinds` when tags need different assets, build scripts or publication settings. Keep `allowed-signers` beside `release-kinds` so every kind uses the same policy. Put the other release settings inside each kind. Give each kind a unique `name` and a list of `tags`. A hosted kind declares `files`. A kind using a staged draft declares `local-build`. A tag that matches several kinds fails the run and the job summary names the matching kinds.
 
 ```yaml
 parts:
@@ -229,7 +231,7 @@ parts:
         replace-previous: true
 ```
 
-Each kind can set `title`, `notes`, `script`, `setups` and `runner-label` as described above. Without a script, each declared asset must be a regular file tracked at the tagged commit. A failed script or missing asset stops the run before the publishing job starts.
+Each kind can set `title` and `notes` as described above. A hosted kind can also set `script`, `setups` and `runner-label`. Without a script, each declared asset must be a regular file tracked at the tagged commit. A failed script or missing asset stops the run before the publishing job starts.
 
 | Setting | Meaning |
 | --- | --- |
@@ -238,12 +240,13 @@ Each kind can set `title`, `notes`, `script`, `setups` and `runner-label` as des
 | `latest` | Set `true` to make a published full release latest. The default is `false`. Drafts and prereleases cannot set `latest: true`. |
 | `notes-base` | The kind whose published releases can start the generated notes. The default is the selected kind. |
 | `replace-previous` | Set `true` for a published kind that uses `latest: false`. The default is `false`. |
+| `keep-releases` | Set a positive limit for a published kind that uses `latest: false`. Keep `replace-previous` at `false`. Both hosted and local-build kinds can use this setting. |
 
 Generated notes use the closest reachable tag with a published release of the base kind. A full-release base kind excludes prereleases and drafts. If no eligible release exists, set `notes` to a tracked file for the first release. The run fails before it creates a draft if it has neither an eligible base nor a notes file. You can remove `notes` from the configuration once the base kind has an eligible published release.
 
 The workflow verifies the tag's SSH signature and the tagged commit's passing verdict for every kind. It checks that the tag has stayed the same immediately before creating the release and again after uploading the assets, before publishing the release or completing a configured draft.
 
-Give each replacement a new signed tag. After GitHub confirms that the successor is published with every declared asset, the workflow can remove an older published release of the same kind that it previously created. The earlier release must point to an ancestor of the successor's commit and have an earlier signed tag time. An earlier signed tag on the same commit also qualifies. The workflow preserves both Git tags. A failed upload or publication leaves the previous release available. If removal fails, the job summary names both releases and reports the cleanup error.
+Give each release a new signed tag. Once GitHub confirms publication with the approved assets, `replace-previous: true` can remove one prior release. `keep-releases: N` keeps the current release and up to `N - 1` of its newest eligible predecessors. An eligible release was published by the shared workflow for the same kind and has an earlier signed tag in the publishing tag's Git history. An earlier signed tag on the same commit qualifies. Releases on diverging histories can leave more than `N` releases available. The workflow preserves manual releases, other kinds and Git tags. It reports each removal and any cleanup failure. Removing a release also removes its attached records and evidence. A failed or unconfirmed publication leaves earlier releases available. Omit both settings to keep all earlier releases.
 
 Named releases in the same repository publish one at a time. If several publishing jobs are ready at once, GitHub can cancel a waiting job when another joins the queue. Rerun the canceled workflow to resume publication.
 

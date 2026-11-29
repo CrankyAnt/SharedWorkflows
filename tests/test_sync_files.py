@@ -6,7 +6,7 @@ from __future__ import annotations
 import unittest
 
 from tests.consumer_checks_fixtures import SHARED, SYNC_BRANCH, WORKFLOWS, template
-from tests.pipeline_fixtures import CONFIGURATION, PART_FOLDER, write
+from tests.pipeline_fixtures import CONFIGURATION, PART_FOLDER, SCHEMAS, write
 from tests.sync_fixtures import APP_TOKEN, CONSUMER, DEPENDABOT, MANAGEMENT, OTHER, RUN_TOKEN, CI_GUIDE, CI_GUIDE_TEXT, SyncFixture
 from tests.test_pipeline_dependabot import GENERATED, STATED
 
@@ -172,6 +172,44 @@ class RepositoryChoicesTests(SyncFixture):
         consumer = self.consumer({CI_GUIDE: None})
         self.assertEqual(0, self.run_sync().status)
         self.assertEqual(self.TEMPLATE, consumer.files(SYNC_BRANCH)[CI_GUIDE])
+
+
+class ReleaseGuideTests(SyncFixture):
+    GUIDE = "docs/agents/release.md"
+    CONFIGURATION = "version: 1\nparts:\n  github-release:\n    tags: [v*]\n    allowed-signers: .github/allowed_signers\n    files: [mod.zip]\n"
+    INSTRUCTIONS = "\n### Game tests\n\nLoad the package in the game and record the loader version.\n"
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.schemas = SCHEMAS
+        self.template = (PART_FOLDER / "consumer-kit" / self.GUIDE).read_text(encoding="utf-8")
+        write(self.kit, self.GUIDE, self.template)
+
+    def test_sync_updates_the_managed_release_instructions_and_preserves_the_game_instructions(self) -> None:
+        previous = self.template.split("\n", 1)[0] + "\n# Release procedure\n\nPreviously managed instructions.\n\n## Repository instructions\n"
+        consumer = self.consumer({CONFIGURATION: self.CONFIGURATION, self.GUIDE: previous + self.INSTRUCTIONS})
+        synced = self.run_sync()
+        self.assertEqual(0, synced.status, synced.stdout + synced.stderr)
+        self.assertEqual(1, len(consumer.pulls))
+        self.assertEqual(self.template + self.INSTRUCTIONS, consumer.files(SYNC_BRANCH)[self.GUIDE])
+
+    def test_sync_installs_the_guide_for_the_release_part(self) -> None:
+        consumer = self.consumer({CONFIGURATION: self.CONFIGURATION})
+        other = self.consumer(name=OTHER)
+        synced = self.run_sync()
+        self.assertEqual(0, synced.status, synced.stdout + synced.stderr)
+        self.assertEqual(self.template, consumer.files(SYNC_BRANCH)[self.GUIDE])
+        self.assertEqual([], other.pulls)
+
+    def test_sync_preserves_an_existing_unmanaged_guide_and_does_not_open_a_second_pull_request(self) -> None:
+        instructions = "# Our release procedure\n\nBuild locally and attach the ZIP.\n\n## Repository instructions\n" + self.INSTRUCTIONS
+        consumer = self.consumer({self.GUIDE: instructions})
+        synced = self.run_sync()
+        self.assertEqual(0, synced.status, synced.stdout + synced.stderr)
+        self.assertEqual(self.template + "\n" + instructions, consumer.files(SYNC_BRANCH)[self.GUIDE])
+        consumer.push({self.GUIDE: consumer.files(SYNC_BRANCH)[self.GUIDE]})
+        self.assertEqual(0, self.run_sync().status)
+        self.assertEqual(1, len(consumer.pulls))
 
 
 class GeneratedDependabotTests(SyncFixture):

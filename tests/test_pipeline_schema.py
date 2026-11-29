@@ -11,7 +11,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
 from tests import temporary_support
-from tests.pipeline_fixtures import CONFIGURATION, SCHEMAS, PipelineFixture, copy_schemas, plan_program
+from tests.pipeline_fixtures import CONFIGURATION, PART_FOLDER, SCHEMAS, PipelineFixture, copy_schemas, plan_program
 
 
 def run_schema(*arguments: str) -> tuple[int, str]:
@@ -59,6 +59,65 @@ class AssembledSchemaTests(unittest.TestCase):
                 status, output = run_schema("--schemas", str(self.copy), "--check")
                 self.assertEqual(2, status)
                 self.assertIn(message, output)
+
+
+class LocalReleaseSchemaTests(unittest.TestCase):
+    BASE = (
+        "version: 1\n"
+        "parts:\n"
+        "  github-release:\n"
+        "    allowed-signers: .github/allowed_signers\n"
+        "    release-kinds:\n"
+        "      - name: preview\n"
+        "        tags: [preview/*]\n"
+    )
+    LOCAL = "        local-build:\n          files: [Install.txt]\n          claims: [loads-in-game]\n"
+
+    def test_a_local_build_kind_declares_the_submitted_files_without_hosted_packaging(self) -> None:
+        versions = plan_program.schema_versions(SCHEMAS)
+        guide = (PART_FOLDER / "consumer-kit/docs/agents/release.md").read_text(encoding="utf-8")
+        example = guide.split("```yaml\n", 1)[1].split("\n```", 1)[0]
+        configuration, _ = plan_program.checked_configuration(example, versions)
+        self.assertEqual({
+            "name": "preview", "tags": ["preview/*"], "prerelease": True, "keep-releases": 3, "notes": "docs/preview-notes.md",
+            "local-build": {"files": ["ExampleMod.zip"], "archives": {"ExampleMod.zip": ["manifest.json", "plugins/ExampleMod.dll"]},
+                            "claims": ["loads-in-game"], "verifier": "ci/verify-release.sh"},
+        }, configuration["parts"]["github-release"]["release-kinds"][0])
+
+    def test_a_local_build_cannot_set_hosted_package_options_or_publish_to_a_draft(self) -> None:
+        versions = plan_program.schema_versions(SCHEMAS)
+        for setting in ("files: [dist/mod.zip]", "script: ci/build.sh", "setups: [dotnet-10]", "runner-label: windows-2025", "draft: true"):
+            with self.subTest(setting=setting), self.assertRaisesRegex(plan_program.PlanError, rf"\.{setting.split(':')[0]}:"):
+                plan_program.checked_configuration(self.BASE + self.LOCAL + f"        {setting}\n", versions)
+        full, _ = plan_program.checked_configuration(self.BASE + self.LOCAL + "        latest: true\n", versions)
+        self.assertIs(True, full["parts"]["github-release"]["release-kinds"][0]["latest"])
+
+    def test_retention_requires_a_positive_integer_and_a_published_kind_that_does_not_become_latest(self) -> None:
+        versions = plan_program.schema_versions(SCHEMAS)
+        hosted = "        files: [dist/mod.zip]\n"
+        for files in (hosted, self.LOCAL):
+            with self.subTest(files=files):
+                configuration, _ = plan_program.checked_configuration(self.BASE + files + "        keep-releases: 1\n", versions)
+                self.assertEqual(1, configuration["parts"]["github-release"]["release-kinds"][0]["keep-releases"])
+        for changes in ("keep-releases: 0", "keep-releases: true", "keep-releases: 2\n        latest: true",
+                        "keep-releases: 2\n        draft: true", "keep-releases: 2\n        replace-previous: true"):
+            with self.subTest(changes=changes), self.assertRaisesRegex(plan_program.PlanError, r"\.keep-releases:"):
+                plan_program.checked_configuration(self.BASE + hosted + f"        {changes}\n", versions)
+
+    def test_a_local_build_rejects_asset_names_or_archive_declarations_that_cannot_match_a_draft(self) -> None:
+        versions = plan_program.schema_versions(SCHEMAS)
+        for files, declaration, error in (
+            ("[folder/mod.txt]", "", "does not match the pattern"),
+            ("[Mod.txt, mod.txt]", "", "duplicates a player file name"),
+            ("[Verification.json]", "", "reserved for a release record or evidence"),
+            ("[mod.zip]", "", "requires an archive declaration"),
+            ("[mod.zip]", "            mod.zip: [manifest.json]\n            Mod.zip: [manifest.json]\n", "must name an exact player file"),
+        ):
+            with self.subTest(files=files, declaration=declaration), self.assertRaisesRegex(plan_program.PlanError, error):
+                local = self.LOCAL.replace("[Install.txt]", files)
+                if declaration:
+                    local += "          archives:\n" + declaration
+                plan_program.checked_configuration(self.BASE + local, versions)
 
 
 class RepositoryHygieneTests(PipelineFixture):
