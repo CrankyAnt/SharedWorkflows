@@ -57,18 +57,18 @@
     },
     "zizmor": {
       "repository": "zizmorcore/zizmor",
-      "version": "1.32.0",
+      "version": "1.33.1",
       "checksums": null,
       "platforms": {
         "linux-x64": {
           "asset": "zizmor-x86_64-unknown-linux-gnu.tar.gz",
           "binary": "zizmor",
-          "sha256": "bb110cc765eca9cd7efb2e284a956be5974c60027b0970f16397d86208a9957b"
+          "sha256": "3e6a301c7a820a2501915f5a9de8c0486da82bdec7965f068477538a98743d43"
         },
         "windows-x64": {
           "asset": "zizmor-x86_64-pc-windows-msvc.zip",
           "binary": "zizmor.exe",
-          "sha256": "d284a16e09d9df4ce2c000357e7b59bd531be093bea5718a1ce225b449b59d49"
+          "sha256": "f02ebeedf651da468b4de19d31f0609050af74e11be41dc46d82e355cf44f68b"
         }
       }
     }
@@ -76,7 +76,7 @@
   "python": {
     "mypy": {
       "requirement": "mypy",
-      "version": "2.4.0",
+      "version": "2.4.1",
       "build": [
         "ast-serialize",
         "librt",
@@ -101,47 +101,47 @@
           ]
         },
         "librt": {
-          "version": "0.16.0",
+          "version": "0.17.0",
           "sha256": [
-            "14ed6ebe3e4f85f326d7920011ad30ff49ed9334e62cf88caef9ba973d9e3a92",
-            "17bac7f7a16b328fff77e440287693eb017abde913595b5827ebccbc21ecd8a6",
-            "25a58a19ea8d83b68209f04912df765e9260635ef77646542ed4b4abe6bc7940",
-            "36e53948e99bbe3ffea257124cfcae1cfb01831555c9a9c903c9f9a72db7fd07",
-            "3f0b8114c44b2ac06ff5dacd08e07e8e807ff4f46083f2a1602685122559be41",
-            "4e29522c62e28595ff7e324c6834ade51127707f0e255b18d1c1cf03d39c1048",
-            "ac38d6d8d66bf3d744148dbbc0b8e193e195a51e364ed55e224631f5721891fc",
-            "bc02954b1295de798bbdb0b4e2d8a28c2117de8b5c73dcbeb27dc32572dfb971",
-            "bd3150023d3dc2bc70f3784e59ffa1140d56ddba3d8125b3d6f9f85221279bfc",
-            "c43bd6e642d8a248c114327f98dd25ac5a7cb5aa168ef02f0559b91874df16b8",
-            "ca8052401c55d7511dda6760719fda7618067e83535d7d0010096d216c34b667",
-            "d46ca272b251d033dd4527b0dec5f261a28a52bd5fa0f99c117b0a1f8588cc2d",
-            "e56aaf8c167548dc8e5d6f3bd0f48dcdd299a23c73be3f744aab79d99e9c7f5d"
+            "0025ba147ad6b9fce960fd1cdbd6874fc2b6b2b423deeee16e1ed4319b490bde",
+            "012f8d82d1c6c7d682f607fa2d550fbbd8331b3c4788fe5b49d44a9040dc2b15",
+            "1c172aef403e2f26d0ea7c68201e8137cc0f349773202bea6bfbe82777bcdb91",
+            "42a03a994c352193eea319779a11b7e96962de59c19189f5fd902515cef57401",
+            "9c67ede964192c970426aa09d6a7ccfb6a5e41b75462309d93547c6a11e15b10",
+            "a91a9bf401629d570614308a04625d9b66fb6e6edda57b90551b5d62e0d69fa9",
+            "afa8a6a1916f155e6f35c48d6cb547849af79e07060e36b6aaec1d1c63dc3c7e",
+            "b88cc48007dae6f2efff4636cbf4cc59eca733aa39472d757f95c694a3a7bfcb",
+            "de7dd4d3ec15cf15299cd30839773f58d6dc109a057cb2c797bb11fba478721b",
+            "dfbee84c9e0bf961781e45201e1ad110dc4e85d9ad3bad266193300d61f842ef",
+            "e3dad4792d84979f5f1aaa46d22cd062b15f4551bcadc7d2b695d42aac971bf5",
+            "fc93f5a5ce10be674b0707dec0e33fc5f0beb14a5077d103179f3518fcb48a9a",
+            "fd18d1f708f78577556a7d76505048b9e3ad6ff61b8d9c91616a5a3f1e6c770b"
           ]
         },
         "mypy": {
-          "version": "2.4.0",
+          "version": "2.4.1",
           "sha256": [
-            "172e30b8fea631fe310f0c665477f52d9ea40bb4e99e0c81dc30118563b13710",
-            "20e9a5cd875837520c43db98dea0b6d0c2197833d95c30127d8f570fb9b1f00b",
-            "2106b55105ba5ea9be4f53a24517fc5fa927ff1585edc9bc1a975abb72caef89",
-            "236e0d68f6941992b0811128e652590f590db444ab29ad8f1324765b9298b946",
-            "295ecf2e57542cd836ca537486951289678c8c7d1ee6ad74ebe29b2168a003cf",
-            "29eb0b9427a6b11b992e452f6cceb8af724f4dceb47e779d0b35e405e996ea5e",
-            "6be721bd4bd57576193653b75b4af3461c9d0bf7dd8b528f782e9be210dc75bb",
-            "77bdaebd452f43fcfc4cc3ba94352a3ea537cd01e3f2d0879f48673d2ec00d6e",
-            "7f38f57d344f8b6accb40e01c3d83cfc590498231724d16c07ffb7940f157818",
-            "970b221ed5842213d98e3c480c08f795ace4b1f81fb21e1b126bd0476bce1c34",
-            "a3f86fd1313dd69d013e265f1fdcd12ea7a9d606f9875b2a3db946cd334555f3",
-            "a6e851b82c0661f69f1630fc16172c68787a6a9cf0991e7c6437d60976cdcd76",
-            "d01c5d26a352acc6d5cf3128225477e1e8465e8d3029d4c345807fbf7f3cf093",
-            "f9b028548b3af480e2b1ed8df14ccaac86f99c9f600d1580770ab7ba3dcd40f0"
+            "080cf64a60b90a73435542feecf4171904cc5710658165b40c6869115d4aa100",
+            "1784648d6ec8c2b5465e3f26241b845a0b3cb4e56c993c64abe16989e7698999",
+            "1fb70621535c22fd4b1a0450d37ed1d6c5eb39656a1cebfb189084c12de54ba7",
+            "4c194c5d878130fca1ae662dfb1feb6274afbab0b40032c80147377e0ea803d5",
+            "51f742d4154824837ca6e92aa81f00eec222700a3c337bd258e5562a3880d75a",
+            "63b590965691e540a335fa74dadf31a7069142f6b72e234689bbd244edf55623",
+            "63c6ff0e7ea546943001a91639c9f0c64b60d239268fa5d29e4a6c87f82c2373",
+            "a20ff6cd2af7a670c64f089bfa5fbcebe8ff3bf896c5e6ac7c9862c7960e4494",
+            "a2d4a51db92059eecc2c33b2a5194b28585ebfd917292c015fe87a77dbff6cd2",
+            "acdd82cb3a2eb10720e87706a128d75785d005a8c47e36a4973221524f41fc56",
+            "beb254fec368c4e7f7f82a5f310c6470b893ec88a90b66426da971c6826b0453",
+            "c3a4d0c47053cc90035dd3a2c321112b593ad42935d0cbfd747288e1564fa8ca",
+            "d6e081b466e88d4343adffe11aff0f02df34b5b9070b4b700053a0b7294c0be1",
+            "de95648e0a6d46fa9929b956ed2c87c5dc9933d4d59945e6390e9d753c74e7c1"
           ]
         },
         "mypy-extensions": {
-          "version": "1.1.0",
+          "version": "1.2.0",
           "sha256": [
-            "1be4cccdb0f2482337c4743e60421de3a356cd97508abadd57d47403e94f5505",
-            "52e68efc3284861e772bbcd66823fde5ae21fd2fdb51c62a211403730b916558"
+            "993e7a20aa5671eb41a7132cf555af30062da99729601601b9a8382b11cae768",
+            "c6e275a07f1c2fc096b62940452d0eaa3f3af7de45d704787866240a7c6d5a51"
           ]
         },
         "pathspec": {
@@ -159,17 +159,17 @@
           ]
         },
         "types-psutil": {
-          "version": "7.2.2.20260906",
+          "version": "7.2.2.20261122",
           "sha256": [
-            "93abf22cf9a62b915f724e433bde702995ac274865425fd4a76d1d9b5828da1a",
-            "db00baf7f96c3f63421c4d3d68d373923094a0dfddf13e922c5c5fbc42488159"
+            "30879c88d871c99f4a632cb17826ce8ec55de2c4884ed84e4f8f293b91c6439e",
+            "ee60d47cddb6ecace68aeb5326bce47fef706a00f728df7ec27dae31d4ed8472"
           ]
         },
         "types-setuptools": {
-          "version": "84.0.0.20261006",
+          "version": "84.2.0.20261122",
           "sha256": [
-            "0f123655f44390a15ec62c9fa30b57f6dafe53014524d28b62cab1edbc303059",
-            "f435ec88f8f2319316969e37b5a1ca49496b276889124de249b422b061b492fe"
+            "5c513edc18ac4e5feb11204c379e15c26b849127f569e8d5284e380986cbdcc8",
+            "b8cec8f40ad925233859f59922d6cf3df069f31530394a429604cb9521b69ea7"
           ]
         },
         "typing-extensions": {
@@ -301,7 +301,7 @@
     },
     "ruff": {
       "requirement": "ruff",
-      "version": "0.17.5",
+      "version": "0.17.6",
       "build": [
         "maturin"
       ],
@@ -315,11 +315,11 @@
           ]
         },
         "ruff": {
-          "version": "0.17.5",
+          "version": "0.17.6",
           "sha256": [
-            "40ca8afaac309b41a5b2e09e4e7beb1f824826b93c25697c4d74f573324fba4e",
-            "625e57d80cd43352d12ea81690f3eac46cddc8c0f35026d137fb0f157f94592e",
-            "aa415d57c244299279901d776607fee3df7831c2a7435433fbfacde8632c6550"
+            "2b04276561331300325040bdca21460770029ec574d4c479099e39e8ad1ed43c",
+            "9cd2fd9923e9806b8b6b67a3469e2258e84bd4d21e45d5a1a690afdfb9c8e57d",
+            "aa3b08254a732acba246891089a152c47c5733dc36b8ecb76ce8602f8326e5e4"
           ]
         }
       }
