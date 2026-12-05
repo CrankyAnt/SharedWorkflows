@@ -23,8 +23,10 @@ Default to `merge`: the builder merges after independent receipt and the pre-mer
 
 **Delivery path:** dedicated-branch
 **Publish boundary:** merge
-**Required validation:** the commands and workflows under `## Testing instructions` in `AGENTS.md`
+**Required validation:** the relevant commands and workflows under `## Testing instructions` in `AGENTS.md`, scoped by `## Testing policy`
 **Reason:** every change touches the shared surface or this repository's own CI, and CI on the pull request is the only gate; a merge to `main` reaches consumers only when `v1` moves.
+
+Changes follow `## Code style` in `AGENTS.md`.
 
 - CI is the only gate. While building, run the entry files of the changed behaviour, as "Validation" in `docs/maintaining.md` states; no local copy of the suite selection runs before a push.
 - Additions that a pull request's recording check reports are applied to the suite list `tests/suites.json` in the same pull request.

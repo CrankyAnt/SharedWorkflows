@@ -93,5 +93,5 @@ The label `shared-ci` belongs to the consumers' trackers. No issue of this repos
 - Use one `planning:map` issue with child decision tickets labelled by planning type.
 - Use native sub-issues and issue dependencies. If the purpose-built integration lacks a required relationship operation, use `gh`; add body relationship fallbacks only when GitHub itself lacks the native relationship.
 - Claim a planning ticket by assigning it to the driving developer before work.
-- The frontier is the ordered set of open, unblocked, unassigned children.
+- The frontier is the ordered set of open, unblocked, unassigned children (first in map order wins). Query native sub-issues through the active GitHub integration first. When falling back to `gh` (reporting the fallback), run `gh api --paginate repos/{owner}/{repo}/issues/<map>/sub_issues --jq '.[] | select(.state == "open" and (.assignees | length) == 0 and .issue_dependencies_summary.blocked_by == 0) | "#\(.number) \(.title)"'`. Where GitHub itself lacks sub-issues, read children from the map's task list and drop any with an assignee or an open issue in its `Blocked by` line.
 - Resolve with a professional evidence-based comment, close the child, and append only a gist and link to the map's decision index.
