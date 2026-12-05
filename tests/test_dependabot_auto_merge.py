@@ -34,6 +34,7 @@ UPDATER = "crankyant-publication-checks[bot]"
 THIS_REPOSITORY = "CrankyAnt/SharedWorkflows"
 FIRST = "d" * 40
 REBUILD = "chore: rebuild the ETW consumer"
+BASE_MOVED = "Base branch was modified. Review and try the merge again."
 CONSUMER_BUILD = "actions/recording/etw-consumer/build/"
 REBUILT = [f"{CONSUMER_BUILD}EtwConsumer.dll", f"{CONSUMER_BUILD}EtwConsumer.deps.json", "tests/suites.json"]
 OWN_SCOPE = auto_merge.updater_scope("tests/suites.json", (CONSUMER_BUILD,))
@@ -72,7 +73,7 @@ def commit(login: str | None = BOT, text: str = LODASH, verified: bool = True, s
 
 def pull(user: str = BOT, branch: str = BRANCH, title: str = "chore(deps): bump lodash from 1.0.0 to 1.0.1", auto_merge_state: dict | None = None) -> dict:
     return {"number": 7, "html_url": URL, "title": title, "user": {"login": user}, "base": {"ref": "main"}, "head": {"ref": branch, "sha": HEAD},
-            "auto_merge": auto_merge_state, "merged": False}
+            "state": "open", "draft": False, "auto_merge": auto_merge_state, "merged": False}
 
 
 def dependency(name: str, update_type: str, ecosystem: str = "npm_and_yarn"):
@@ -574,6 +575,78 @@ class WorkflowRunTests(unittest.TestCase):
         self.assertEqual(("open_pull_requests", REPOSITORY, f"CrankyAnt:{BRANCH}"), github.calls[0])
         self.assertIn(f"**Action:** merged `aaaaaaa` with the squash method as `{MERGED}`, sent `dependabot-merged` and confirmed a `repository_dispatch` run for `{MERGED}`.", result.summary)
 
+    def test_a_base_move_retries_the_same_head_and_dispatches_only_the_successful_squash(self) -> None:
+        github = FakeGitHub(pull_request=pull() | {"base": {"ref": "main", "sha": "d" * 40}},
+                             merge_errors=[refused(405, BASE_MOVED)])
+        github.pull = pull() | {"base": {"ref": "main", "sha": "c" * 40}}
+        with mock.patch.object(auto_merge.time, "sleep"):
+            result = merge_run(github)
+
+        self.assertEqual(0, result.exit_code, result.summary)
+        self.assertTrue(github.pull["merged"])
+        merge = ("merge", REPOSITORY, 7, HEAD, "squash")
+        self.assertEqual([merge, merge, ("dispatch", REPOSITORY, "dependabot-merged", MERGED)], mutations(github))
+        first_merge = github.calls.index(merge)
+        second_merge = github.calls.index(merge, first_merge + 1)
+        self.assertIn(("pull_request", REPOSITORY, 7), github.calls[first_merge + 1:second_merge])
+        self.assertIn(("branch_rules", REPOSITORY, "main"), github.calls[first_merge + 1:second_merge])
+        self.assertEqual(("dispatch_runs", REPOSITORY, MERGED), github.calls[-1])
+
+    def test_three_base_move_refusals_fail_without_dispatch(self) -> None:
+        github = FakeGitHub(merge_errors=[refused(405, BASE_MOVED)] * 3)
+        with mock.patch.object(auto_merge.time, "sleep"):
+            result = merge_run(github)
+
+        self.assertEqual(1, result.exit_code)
+        self.assertFalse(github.pull["merged"])
+        self.assertEqual([("merge", REPOSITORY, 7, HEAD, "squash")] * 3, mutations(github))
+        self.assertEqual(2, github.calls.count(("pull_request", REPOSITORY, 7)))
+        self.assertEqual(3, github.calls.count(("branch_rules", REPOSITORY, "main")))
+
+    def test_a_changed_pull_request_stops_the_retry_without_dispatch(self) -> None:
+        for changed in ({"state": "closed"}, {"draft": True}, {"head": {"ref": BRANCH, "sha": "c" * 40}},
+                        {"base": {"ref": "release"}}, {"state": "closed", "merged": True}, {"user": {"login": "octocat"}}):
+            with self.subTest(changed=changed):
+                github = FakeGitHub(merge_errors=[refused(405, BASE_MOVED)])
+                github.pull = pull() | changed
+                with mock.patch.object(auto_merge.time, "sleep"):
+                    result = merge_run(github)
+
+                self.assertEqual(1 if "user" in changed else 0, result.exit_code, result.summary)
+                self.assertEqual([("merge", REPOSITORY, 7, HEAD, "squash")], mutations(github))
+
+    def test_the_job_stops_if_rules_or_reads_prevent_retrying_the_merge(self) -> None:
+        for change, outcome in (({"rules": []}, "blocked"), ({"failures": ("pull_request",)}, "error"),
+                                ({"failures": ("branch_rules",)}, "error")):
+            with self.subTest(change=change):
+                github = FakeGitHub(merge_errors=[refused(405, BASE_MOVED)])
+
+                def change_remote_state(_seconds: float) -> None:
+                    for name, value in change.items():
+                        setattr(github, name, value)
+
+                with mock.patch.object(auto_merge.time, "sleep", side_effect=change_remote_state):
+                    result = merge_run(github)
+
+                self.assertEqual(1, result.exit_code, result.summary)
+                self.assertEqual(outcome, result.decision.outcome)
+                self.assertEqual([("merge", REPOSITORY, 7, HEAD, "squash")], mutations(github))
+
+    def test_a_different_refusal_after_a_base_move_ends_retries_without_dispatch(self) -> None:
+        for status, explanation, exit_code in ((405, "Required status check is pending", 0), (405, "Required status check is failing", 0),
+                                               (405, "Pull Request is still a draft", 0), (405, "Pull Request is not mergeable", 0),
+                                               (409, "Head branch was modified. Review and try the merge again.", 0),
+                                               (405, f"Repository rule violations found: {BASE_MOVED}", 1),
+                                               (403, BASE_MOVED, 1)):
+            with self.subTest(status=status, explanation=explanation):
+                github = FakeGitHub(merge_errors=[refused(405, BASE_MOVED), refused(status, explanation)])
+                with mock.patch.object(auto_merge.time, "sleep"):
+                    result = merge_run(github)
+
+                self.assertEqual(exit_code, result.exit_code, result.summary)
+                self.assertFalse(github.pull["merged"])
+                self.assertEqual([("merge", REPOSITORY, 7, HEAD, "squash")] * 2, mutations(github))
+
     def test_a_pending_or_failed_required_check_refuses_the_merge_and_the_run_succeeds_without_a_dispatch(self) -> None:
         for text in ("Repository rule violations found\\n\\nRequired status check \\\"validate\\\" is expected.", "Required status check \\\"hygiene / hygiene\\\" is failing."):
             with self.subTest(text=text):
@@ -639,8 +712,8 @@ class WorkflowRunTests(unittest.TestCase):
                 self.assertEqual([], [call for call in mutations(github) if call[0] in ("merge", "dispatch")])
 
     def test_any_other_merge_or_dispatch_failure_fails_the_run_naming_the_step_and_the_response(self) -> None:
-        for github, fragment in ((FakeGitHub(merge_errors=[refused(405, "Base branch was modified. Review and try the merge again.")]),
-                                  'the merge request failed: gh: Base branch was modified. Review and try the merge again. (HTTP 405) {"message": "Base branch was modified.'),
+        for github, fragment in ((FakeGitHub(merge_errors=[refused(405, "Repository rule violations found")]),
+                                  'the merge request failed: gh: Repository rule violations found (HTTP 405) {"message": "Repository rule violations found"'),
                                  (FakeGitHub(merge_errors=[refused(403, "Resource not accessible by integration")]),
                                   'the merge request failed: gh: Resource not accessible by integration (HTTP 403) {"message": "Resource not accessible by integration", "status": "403"}'),
                                  (FakeGitHub(failures=("dispatch",)), f"merged `aaaaaaa` with the squash method as `{MERGED}`, but the `dependabot-merged` dispatch failed: dispatch failed: HTTP 500")):
