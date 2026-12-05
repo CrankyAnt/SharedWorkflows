@@ -25,7 +25,8 @@ fails with the reason.
 ``workflow-run`` decides for each open Dependabot pull request of the head branch and, on an automatic decision,
 requests a squash merge bound to the head commit that the decision read. A merge refused because a required check is
 pending or failed, because the head moved, because the pull request is a draft or has conflicts, or because it is
-already merged ends the run successfully. After a merge it made itself, it sends one ``repository_dispatch`` event of
+already merged ends the run successfully. A base-moved refusal allows up to three total attempts, with a fresh
+decision on the same head and base branch before each retry. After a merge it made itself, it sends one ``repository_dispatch`` event of
 type ``dependabot-merged`` with the merged commit and confirms that a run for that commit started. With
 ``--disable-auto-merge``, it also disables any auto-merge that a pull request still has before attempting the merge.
 """
@@ -52,6 +53,9 @@ ACTIONS_OWNER = "actions"
 MERGE_METHOD = "squash"
 DISPATCH_EVENT = "dependabot-merged"
 REQUIRED_CHECK = "ci / verdict"
+BASE_MOVED_MESSAGE = "Base branch was modified. Review and try the merge again."
+MERGE_ATTEMPTS = 3
+MERGE_DELAY_SECONDS = 2.0
 DISPATCH_ATTEMPTS = 3
 DISPATCH_POLLS = 3
 DISPATCH_DELAY_SECONDS = 2.0
@@ -667,6 +671,30 @@ def _refusal(github: GitHub, repository: str, number: int, error: GitHubError) -
     return None
 
 
+def _base_moved(error: GitHubError) -> bool:
+    if error.status != 405:
+        return False
+    try:
+        response = json.loads(error.response)
+    except json.JSONDecodeError:
+        return error.response in (BASE_MOVED_MESSAGE, f"gh: {BASE_MOVED_MESSAGE} (HTTP 405)")
+    return isinstance(response, dict) and response.get("message") == BASE_MOVED_MESSAGE
+
+
+def _retry_stop_reason(original: dict, refreshed: dict, head: str) -> str | None:
+    if refreshed.get("merged"):
+        return "the pull request is already merged."
+    if refreshed.get("state") != "open":
+        return "the pull request is no longer open."
+    if refreshed.get("draft"):
+        return "the pull request is a draft."
+    if (refreshed.get("head") or {}).get("sha") != head:
+        return "the head moved after the decision read it."
+    if (refreshed.get("base") or {}).get("ref") != (original.get("base") or {}).get("ref"):
+        return "the pull request targets a different base branch."
+    return None
+
+
 def _is_transient(error: GitHubError) -> bool:
     return error.status is None or error.status >= 500 or error.status == 429
 
@@ -721,13 +749,31 @@ def _merge(github: GitHub, repository: str, pull_request: dict, suite_list: str 
         return Result(decision, f"{prefix}nothing merged and nothing dispatched.")
     if not reading.head:
         return Result(decision, f"{disabled}nothing merged and nothing dispatched; the head moved while the decision read the commits.")
-    try:
-        merged = github.merge(repository, number, reading.head, MERGE_METHOD)
-    except GitHubError as error:
-        refusal = _refusal(github, repository, number, error)
-        if refusal is not None:
-            return Result(decision, f"{disabled}nothing merged and nothing dispatched; GitHub refused the merge: {refusal}")
-        return Result(decision.failed(), f"{disabled}the merge request failed: {error}")
+    for attempt in range(1, MERGE_ATTEMPTS + 1):
+        try:
+            merged = github.merge(repository, number, reading.head, MERGE_METHOD)
+            break
+        except GitHubError as error:
+            if not _base_moved(error):
+                refusal = _refusal(github, repository, number, error)
+                if refusal is not None:
+                    return Result(decision, f"{disabled}nothing merged and nothing dispatched; GitHub refused the merge: {refusal}")
+                return Result(decision.failed(), f"{disabled}the merge request failed: {error}")
+            if attempt == MERGE_ATTEMPTS:
+                return Result(decision.failed(), f"{disabled}the squash merge of pull request #{number} failed after {MERGE_ATTEMPTS} attempts: {error}")
+        time.sleep(MERGE_DELAY_SECONDS)
+        try:
+            refreshed = github.pull_request(repository, number)
+        except GitHubError as error:
+            return Result(decision.failed(), f"{disabled}could not refresh pull request #{number} before retrying the merge: {error}")
+        stop = _retry_stop_reason(pull_request, refreshed, reading.head)
+        if stop is not None:
+            return Result(decision, f"{disabled}nothing merged and nothing dispatched; retry stopped because {stop}")
+        current = _read_and_decide(github, repository, refreshed, suite_list, updater_paths)
+        if current.decision.outcome is not Outcome.AUTOMATIC:
+            return Result(current.decision, f"{disabled}nothing merged and nothing dispatched.")
+        if current.head != reading.head:
+            return Result(decision, f"{disabled}nothing merged and nothing dispatched; the head moved while the decision read the commits.")
     sha = str(merged.get("sha") or "")
     try:
         confirmation = _dispatch_and_confirm(github, repository, sha)
