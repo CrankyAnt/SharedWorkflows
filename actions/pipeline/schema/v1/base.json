@@ -17,13 +17,38 @@
       "properties": {}
     },
     "dependabot": {
-      "description": "The repository's Dependabot ecosystems, each under its name with the directories of its package files; a directory starts with `/`. `.github/dependabot.yml` is generated from it, one entry per ecosystem in this order; an ecosystem with several directories gets one entry that lists them, with one group that combines each update of a dependency across them into one pull request, and repository hygiene fails while the file differs. Without ecosystems the repository holds no Dependabot configuration. Invented example: {\"github-actions\": [\"/\"], \"pip\": [\"/\", \"/tools/report\"]}.",
+      "description": "The repository's Dependabot ecosystems in the order they appear in `.github/dependabot.yml`. Each ecosystem takes a directory list or a mapping with `directories` and optional `groups`. Repository hygiene compares the generated file with the file in the repository. Without ecosystems the repository holds no Dependabot configuration.",
       "type": "object",
       "additionalProperties": {
-        "type": "array",
-        "minItems": 1,
-        "uniqueItems": true,
-        "items": {"type": "string", "pattern": "^/"}
+        "if": {"type": "object"},
+        "then": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["directories"],
+          "properties": {
+            "directories": {"$ref": "#/$defs/dependabot-directories"},
+            "groups": {
+              "description": "Named groups of version updates, in first-match order before the generated default. An identifier starts and ends with a letter and may contain letters, underscores, hyphens and pipes. The names `minor-and-patch` and `per-dependency` are reserved.",
+              "type": "object",
+              "minProperties": 1,
+              "propertyNames": {"pattern": "^(?!(?:minor-and-patch|per-dependency)$)[A-Za-z](?:[A-Za-z|_-]*[A-Za-z])?(?![\\s\\S])"},
+              "additionalProperties": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["patterns"],
+                "properties": {
+                  "patterns": {
+                    "description": "Dependency names or patterns containing the GitHub wildcard `*`. Matching dependencies are eligible for major, minor and patch version updates.",
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {"type": "string", "minLength": 1}
+                  }
+                }
+              }
+            }
+          }
+        },
+        "else": {"$ref": "#/$defs/dependabot-directories"}
       }
     },
     "local-workflows": {
@@ -55,6 +80,13 @@
     }
   },
   "$defs": {
+    "dependabot-directories": {
+      "description": "The directories of the ecosystem's package files, in the order listed in the generated file. Each directory starts with `/`.",
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {"type": "string", "pattern": "^/"}
+    },
     "paths": {
       "description": "The part runs only when a changed path matches one of these patterns, when its own configuration changed, or when the changed files are unknown. A pattern is a path relative to the repository root with `/` separators: one that ends in `/` matches everything under that folder, `*` matches within one path segment, `?` matches one character of a segment, `**` matches any number of segments, and any other pattern matches that one path. Invented example: [\"src/\", \"tests/**/*.py\", \"pyproject.toml\"].",
       "type": "array",

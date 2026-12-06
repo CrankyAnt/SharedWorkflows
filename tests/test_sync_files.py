@@ -8,7 +8,7 @@ import unittest
 from tests.consumer_checks_fixtures import SHARED, SYNC_BRANCH, WORKFLOWS, template
 from tests.pipeline_fixtures import CONFIGURATION, PART_FOLDER, SCHEMAS, write
 from tests.sync_fixtures import APP_TOKEN, CONSUMER, DEPENDABOT, MANAGEMENT, OTHER, RUN_TOKEN, CI_GUIDE, CI_GUIDE_TEXT, SyncFixture
-from tests.test_pipeline_dependabot import GENERATED, STATED
+from tests.test_pipeline_dependabot import GENERATED, GENERATED_GROUPED, GROUPED, STATED
 
 CI = f"{WORKFLOWS}/ci.yml"
 
@@ -213,6 +213,19 @@ class ReleaseGuideTests(SyncFixture):
 
 
 class GeneratedDependabotTests(SyncFixture):
+    def test_sync_repairs_named_group_drift_and_leaves_matching_bytes_alone(self) -> None:
+        self.schemas = SCHEMAS
+        stale = self.consumer({CONFIGURATION: GROUPED, DEPENDABOT: GENERATED_GROUPED.replace('"toolkit-addon"', '"old-addon"')})
+        matching = self.consumer({CONFIGURATION: GROUPED, DEPENDABOT: GENERATED_GROUPED}, name=OTHER)
+        matching_head = matching.refs["heads/main"]
+
+        synced = self.run_sync()
+
+        self.assertEqual(0, synced.status, synced.stdout + synced.stderr)
+        self.assertEqual(GENERATED_GROUPED, stale.files(SYNC_BRANCH)[DEPENDABOT])
+        self.assertEqual([], matching.pulls)
+        self.assertEqual({"heads/main": matching_head}, matching.refs)
+
     def test_a_dependabot_configuration_that_differs_from_the_generated_one_is_replaced_in_the_pull_request(self) -> None:
         consumer = self.consumer({CONFIGURATION: STATED, DEPENDABOT: GENERATED.replace("weekly", "daily")})
         self.assertEqual(0, self.run_sync().status)

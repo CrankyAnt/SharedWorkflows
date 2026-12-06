@@ -266,14 +266,36 @@ Repository hygiene runs in every run of the pipeline and checks the files of thi
 
 The generated `.github/dependabot.yml` holds one `updates` entry per ecosystem, in the order of the configuration file, each with a weekly schedule and a cooldown of seven days:
 
-- An ecosystem with one directory has one group for minor and patch updates; a major update arrives as a pull request of its own.
-- An ecosystem with several directories lists them under `directories`, in the order of the configuration file, and has one group, `per-dependency`, with `group-by: dependency-name` for every dependency and update type: each update of a package arrives as one pull request across the directories that declare it. Directories whose version constraints for the package do not agree get separate pull requests.
+- An ecosystem with one directory gets the default group `minor-and-patch`. A major update that matches no named group arrives on its own.
+- An ecosystem with several directories lists them in configuration order and gets the default group `per-dependency`. It groups version updates of the same dependency across directories with compatible version constraints. Incompatible constraints can produce separate pull requests.
 
 The entry of `github-actions` ignores `CrankyAnt/SharedWorkflows`, which the callers follow at `v1`, in either shape. When the check fails, the job summary holds the expected content of the file.
 
 A finding fails a pull request. On a pull request whose author is `dependabot[bot]`, and on a push, a finding is a notice in the job summary and the check passes.
 
 A workflow that fails the local-workflows check follows the decision rule in the [catalogue](../../../catalogue.json): a shared part, the free job with a request, or a registered local workflow.
+
+### Group Dependabot version updates
+
+When packages need to update together, use `dependabot.<ecosystem>.groups` in `.github/ci-config.yml`. Keep the ecosystem's directories under `directories` and give each group a name and a list of dependency patterns.
+
+```yaml
+version: 1
+dependabot:
+  npm:
+    directories: [/web]
+    groups:
+      toolkit:
+        patterns: ["@example/toolkit", "@example/toolkit-plugin"]
+      example-packages:
+        patterns: ["@example/*"]
+```
+
+Dependabot uses the first matching group. The generator keeps your order and puts the default group after the named groups. In this example `toolkit` takes precedence over `example-packages`. Each named group covers major, minor and patch version updates. GitHub determines which matching updates can resolve together and may fail to update some members of a group. [Dependabot group options](https://docs.github.com/en/code-security/reference/supply-chain-security/dependabot-options-reference#groups) · [Grouped update failures](https://docs.github.com/en/code-security/reference/supply-chain-security/troubleshoot-dependabot/dependabot-errors#failed-to-update-dependency-in-grouped-pull-request)
+
+1. Check that the [configuration schema at `v1`](https://github.com/CrankyAnt/SharedWorkflows/blob/v1/actions/pipeline/schema/v1/ci-config.schema.json) exposes `groups` for a Dependabot ecosystem.
+2. Add the group in a pull request. Run CI and copy the expected `.github/dependabot.yml` from the generated Dependabot configuration check's job summary into the same pull request. Check that repository hygiene passes with the generated file.
+3. After merge, check the next hosted Dependabot run that has applicable updates. Check the dependencies in its pull request and inspect the Dependabot run if an expected update is missing.
 
 ## Requests for shared CI
 

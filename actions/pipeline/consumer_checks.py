@@ -41,9 +41,9 @@ removed from the configuration while its file remains in the checkout. On pushes
 pipeline runs ``register --workarounds-only`` for these notices.
 
 ``dependabot`` compares ``.github/dependabot.yml`` with the file generated from ``dependabot`` in the configuration
-file: one ``updates`` entry per ecosystem, in the file's order, with its directory or, for several, its directories
-and a group that combines each dependency across them. Without ecosystems the repository holds no Dependabot
-configuration. The summary holds the expected content.
+file: one ``updates`` entry per ecosystem, in the file's order. Each entry holds its directories, with named groups
+ahead of the default group. Without ecosystems the repository holds no Dependabot configuration. The summary holds
+the expected content.
 
 A finding fails a run of a pull request whose author is not Dependabot. On any other run, a Dependabot pull request or
 a push, a finding is a notice and the command passes. In the repository that the templates call, the repository of the
@@ -65,8 +65,10 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from typing import NotRequired, TypedDict
 
 PART_FOLDER = Path(__file__).resolve().parent
 sys.path.insert(0, str(PART_FOLDER))
@@ -682,31 +684,41 @@ UPDATE_SCHEDULE = """    schedule:
     cooldown:
       default-days: 7
 """
-MINOR_AND_PATCH_GROUP = """    groups:
-      minor-and-patch:
+MINOR_AND_PATCH_GROUP = """      minor-and-patch:
         patterns: ["*"]
         update-types: [minor, patch]
 """
-PER_DEPENDENCY_GROUP = """    groups:
-      per-dependency:
+PER_DEPENDENCY_GROUP = """      per-dependency:
         group-by: dependency-name
         patterns: ["*"]
 """
 
 
-def dependabot_text(ecosystems: dict[str, list[str]], shared: str) -> str:
-    """The Dependabot configuration of a consumer: one entry per ecosystem, in the order of the configuration file.
-    An ecosystem with one directory has the group of minor and patch updates, so a major update arrives on its own; an
-    ecosystem with several directories lists them in their order and has one group that combines each update of a
-    dependency across them, whatever its update type. The entry of GitHub Actions leaves the shared workflows alone,
-    which a consumer calls at v1."""
+class DependabotGroup(TypedDict):
+    patterns: list[str]
+
+
+class DependabotEcosystem(TypedDict):
+    directories: list[str]
+    groups: NotRequired[dict[str, DependabotGroup]]
+
+
+def dependabot_text(ecosystems: Mapping[str, list[str] | DependabotEcosystem], shared: str) -> str:
+    """Generate one entry per ecosystem in configuration order, with any named groups before the default."""
     text = "version: 2\nupdates:\n"
-    for ecosystem, directories in ecosystems.items():
+    for ecosystem, settings in ecosystems.items():
+        directories = settings if isinstance(settings, list) else settings["directories"]
         if len(directories) == 1:
-            place, group = f"    directory: {directories[0]}\n", MINOR_AND_PATCH_GROUP
+            place, default_group = f"    directory: {directories[0]}\n", MINOR_AND_PATCH_GROUP
         else:
-            place, group = "    directories:\n" + "".join(f"      - {directory}\n" for directory in directories), PER_DEPENDENCY_GROUP
-        text += f"  - package-ecosystem: {ecosystem}\n" + place + UPDATE_SCHEDULE + group
+            place = "    directories:\n" + "".join(f"      - {directory}\n" for directory in directories)
+            default_group = PER_DEPENDENCY_GROUP
+        text += f"  - package-ecosystem: {ecosystem}\n" + place + UPDATE_SCHEDULE + "    groups:\n"
+        if isinstance(settings, dict):
+            for name, rule in settings.get("groups", {}).items():
+                patterns = json.dumps(rule["patterns"], ensure_ascii=False)
+                text += f"      {json.dumps(name)}:\n        patterns: {patterns}\n"
+        text += default_group
         if ecosystem == "github-actions":
             text += f"    ignore:\n      - dependency-name: {shared}\n"
     return text
