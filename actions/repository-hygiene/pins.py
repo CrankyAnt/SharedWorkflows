@@ -78,10 +78,14 @@ def validate_pins(pins: object) -> dict:
             _require(PLATFORM_KEY.fullmatch(key) is not None, f"tool {name} has an invalid platform key {key!r}")
             where = f"tool {name} platform {key}"
             _require(isinstance(platform, dict), f"{where} must be an object")
-            _require(set(platform) == {"asset", "binary", "sha256"}, f"{where} must hold exactly asset, binary and sha256")
+            required = {"asset", "binary", "sha256"}
+            _require(required <= set(platform) <= required | {"binary-sha256"},
+                     f"{where} must hold asset, binary and sha256 and may hold binary-sha256")
             _require_string(platform, "asset", where)
             _require_string(platform, "binary", where)
             _require_string(platform, "sha256", where, SHA256)
+            if "binary-sha256" in platform:
+                _require_string(platform, "binary-sha256", where, SHA256)
     python = pins.get("python", {})
     _require(isinstance(python, dict), "python must be an object")
     for name, tool in python.items():

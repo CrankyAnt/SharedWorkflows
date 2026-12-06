@@ -23,11 +23,25 @@ class PinsFileTests(unittest.TestCase):
         self.assertEqual(pins_module.TOOL_VERSION.pattern, schema["$defs"]["tool"]["properties"]["version"]["pattern"])
         self.assertEqual(pins_module.DEFAULT_TAG_PREFIX, schema["$defs"]["tool"]["properties"]["tag-prefix"]["default"])
         self.assertEqual(pins_module.SHA256.pattern, schema["$defs"]["sha256"]["pattern"])
+        self.assertEqual(64, schema["$defs"]["sha256"]["maxLength"])
+        self.assertEqual("#/$defs/sha256", schema["$defs"]["platform"]["properties"]["binary-sha256"]["$ref"])
         self.assertEqual("./pins.schema.json", json.loads((RESOURCES / "pins.json").read_text(encoding="utf-8"))["$schema"])
         self.assertEqual(["requirement", "version", "build", "packages"], schema["$defs"]["python-tool"]["required"])
         self.assertEqual(["version", "sha256"], schema["$defs"]["python-package"]["required"])
         self.assertEqual(pins_module.PACKAGE_NAME.pattern, schema["properties"]["python"]["propertyNames"]["pattern"])
         self.assertEqual(pins_module.PACKAGE_VERSION.pattern, schema["$defs"]["python-package"]["properties"]["version"]["pattern"])
+
+    def test_the_loader_accepts_an_optional_binary_sha256(self) -> None:
+        pins = pins_module.load_pins()
+        entry = pins["tools"]["luau-compile"]["platforms"]["windows-x64"]
+        entry.pop("binary-sha256", None)
+        self.assertEqual(pins, pins_module.validate_pins(pins))
+        entry["binary-sha256"] = "a0" * 32
+        self.assertEqual(pins, pins_module.validate_pins(pins))
+        for invalid in (None, 42, "a" * 63, "a" * 65, "A" * 64, "g" * 64, "a" * 64 + "\n"):
+            with self.subTest(digest=invalid), self.assertRaisesRegex(pins_module.PinsError, "binary-sha256"):
+                entry["binary-sha256"] = invalid
+                pins_module.validate_pins(pins)
 
     def test_reuse_is_pinned_with_its_whole_hash_locked_closure(self) -> None:
         reuse = pins_module.load_pins()["python"]["reuse"]

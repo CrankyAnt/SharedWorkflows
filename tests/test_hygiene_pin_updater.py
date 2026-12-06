@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import io
 import json
 import subprocess
 import sys
 import unittest
+import zipfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -507,6 +509,69 @@ class CommandLineTests(unittest.TestCase):
         self.assertEqual("2.1.0", json.loads(self.pins_path.read_text(encoding="utf-8"))["tools"]["beta"]["version"])
         self.assertIn("| beta | 2.0.0 | 2.1.0 |", body.read_text(encoding="utf-8"))
         self.assertEqual("changed=true\nfailed=false\n", apply_output.read_text(encoding="utf-8"))
+
+    def test_binary_sha256_plan_and_retry_keep_the_release_and_its_digests_together(self) -> None:
+        def zip_asset(member: str, content: bytes) -> bytes:
+            buffer = io.BytesIO()
+            with zipfile.ZipFile(buffer, "w") as archive:
+                archive.writestr(member, content)
+            return buffer.getvalue()
+
+        def upstream_script(windows: bytes, checksums: dict[str, str] | None = None) -> str:
+            upstream = Upstream()
+            upstream.alpha_release("1.3.0", 10, windows=windows)
+            if checksums is not None:
+                upstream.checksums("fixture/alpha", "1.3.0", "alpha_1.3.0_checksums.txt", checksums)
+            urls = [
+                update_pins.RELEASES_URL.format(repository="fixture/alpha"),
+                update_pins.RELEASES_URL.format(repository="fixture/beta"),
+                update_pins.NODE_INDEX_URL,
+                *upstream.assets,
+            ]
+            responses = {url: upstream.fetch(url) for url in urls}
+            return f"responses = {responses!r}\ndef fetch(url):\n    return responses.pop(url)\n"
+
+        pins = pins_document()
+        entry = pins["tools"]["alpha"]["platforms"]["windows-x64"]
+        entry["binary"] = "alpha-{version}.exe"
+        entry["binary-sha256"] = "0" * 64
+        before = pins_module.dump_pins(pins)
+        self.pins_path.write_text(before, encoding="utf-8")
+        plan_file = self.root / "plan.json"
+        archive_name = "alpha_1.3.0_windows.zip"
+        invalid_archive = b"not a zip archive"
+        for asset, checksums, failure in (
+            (invalid_archive, {"alpha_1.3.0_linux.tar.gz": hashlib.sha256(b"linux").hexdigest(), archive_name: "0" * 64},
+             f"{archive_name} downloaded with sha256"),
+            (invalid_archive, None, f"{archive_name}"),
+            (zip_asset("other.exe", b"abc"), None, "alpha-1.3.0.exe"),
+            (zip_asset("alpha-1.3.0.exe", b"abc").replace(b"abc", b"abd"), None, "CRC"),
+        ):
+            with self.subTest(failure=failure, checksums=checksums):
+                result = self.run_cli("--write-plan", str(plan_file), fetch_script=upstream_script(asset, checksums))
+                self.assertEqual(1, result.returncode, result.stdout + result.stderr)
+                self.assertIn("::error::alpha 1.3.0:", result.stderr)
+                self.assertIn(failure, result.stderr)
+                self.assertFalse(plan_file.exists())
+                self.assertEqual(before, self.pins_path.read_text(encoding="utf-8"))
+
+        archive = zip_asset("alpha-1.3.0.exe", b"abc")
+        result = self.run_cli("--write-plan", str(plan_file), fetch_script=upstream_script(archive))
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertEqual(before, self.pins_path.read_text(encoding="utf-8"))
+        result = self.run_cli("--apply-plan", str(plan_file), fetch_script="def fetch(url):\n    raise AssertionError(url)\n")
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        tool = pins_module.load_pins(self.pins_path)["tools"]["alpha"]
+        self.assertEqual("1.3.0", tool["version"])
+        self.assertEqual(
+            {**entry, "sha256": hashlib.sha256(archive).hexdigest(),
+             "binary-sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"},
+            tool["platforms"]["windows-x64"],
+        )
+        self.assertEqual(
+            {**pins["tools"]["alpha"]["platforms"]["linux-x64"], "sha256": hashlib.sha256(b"linux").hexdigest()},
+            tool["platforms"]["linux-x64"],
+        )
 
 
 if __name__ == "__main__":

@@ -66,7 +66,7 @@
         "tests/test_ci_policy_additions.py": 0.54,
         "tests/test_ci_policy_auto_merge_caller.py": 0.42,
         "tests/test_ci_policy_automation.py": 1.43,
-        "tests/test_ci_policy_catalogue.py": 1.07,
+        "tests/test_ci_policy_catalogue.py": 1.63,
         "tests/test_ci_policy_entry_files.py": 0.75,
         "tests/test_ci_policy_etw_consumer.py": 0.91,
         "tests/test_ci_policy_fixed_callers.py": 0.54,
@@ -89,7 +89,7 @@
         "tests/test_ci_policy_reuse.py": 0.6,
         "tests/test_ci_policy_shared_surface.py": 2.62,
         "tests/test_ci_policy_suite_jobs.py": 0.92,
-        "tests/test_ci_policy_sync.py": 0.7,
+        "tests/test_ci_policy_sync.py": 1.33,
         "tests/test_ci_policy_temporary_files.py": 2.24,
         "tests/test_ci_policy_tool_pins.py": 0.68,
         "tests/test_ci_policy_zizmor.py": 0.42
@@ -7714,7 +7714,7 @@
         "tests/test_suite_selection_rules.py": 28.88,
         "tests/test_suite_selection_setups.py": 8.73,
         "tests/test_suite_selection_shards.py": 14.06,
-        "tests/test_suite_selection_unrecorded.py": 79.84,
+        "tests/test_suite_selection_unrecorded.py": 116.92,
         "tests/test_suite_selection_workflow.py": 4.61,
         "tests/test_suite_selection_workflow_reader.py": 0.83
       },
@@ -14608,17 +14608,17 @@
         "tests/test_hygiene_actionlint.py": 3.62,
         "tests/test_hygiene_changes.py": 57.56,
         "tests/test_hygiene_dependabot_coverage.py": 6.52,
-        "tests/test_hygiene_gitleaks.py": 13.28,
+        "tests/test_hygiene_gitleaks.py": 20.84,
         "tests/test_hygiene_installer.py": 19.39,
         "tests/test_hygiene_link_check.py": 7.52,
-        "tests/test_hygiene_pin_updater.py": 2.19,
-        "tests/test_hygiene_pins_schema.py": 0.63,
+        "tests/test_hygiene_pin_updater.py": 4.07,
+        "tests/test_hygiene_pins_schema.py": 0.8,
         "tests/test_hygiene_push_and_reuse.py": 19.0,
         "tests/test_hygiene_repository_hygiene.py": 0.63,
         "tests/test_hygiene_reuse.py": 5.44,
         "tests/test_hygiene_v1_promotion.py": 21.13,
         "tests/test_hygiene_v1_promotion_manual.py": 67.3,
-        "tests/test_hygiene_zizmor.py": 2.15,
+        "tests/test_hygiene_zizmor.py": 2.82,
         "tests/test_hygiene_zizmor_configuration.py": 2.55,
         "tests/test_hygiene_zizmor_surface.py": 3.45
       },
@@ -14724,6 +14724,7 @@
         ],
         "tests/test_hygiene_pin_updater.py": [
           ".github/workflows/update-ci-pins.yml",
+          "actions/repository-hygiene/install_tools.py",
           "actions/repository-hygiene/pins.py",
           "actions/repository-hygiene/update_pins.py",
           "actions/suite-selection/ci_definition.py",
@@ -14866,10 +14867,6 @@
         ]
       },
       "existence_reads": [
-        {
-          "path": "<unknown>",
-          "kind": "any"
-        },
         {
           "path": "actions",
           "kind": "directory"
@@ -16022,6 +16019,22 @@
             "kind": "directory"
           },
           {
+            "path": "actions/repository-hygiene/install_tools",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/repository-hygiene/install_tools.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/repository-hygiene/install_tools.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/repository-hygiene/install_tools.so",
+            "kind": "any"
+          },
+          {
             "path": "actions/repository-hygiene/pins",
             "kind": "directory"
           },
@@ -16311,10 +16324,6 @@
           }
         ],
         "tests/test_hygiene_repository_hygiene.py": [
-          {
-            "path": "<unknown>",
-            "kind": "any"
-          },
           {
             "path": "actions",
             "kind": "directory"
@@ -17338,7 +17347,7 @@
         "gitleaks"
       ],
       "entry_durations": {
-        "tests/test_suite_jobs_pinned_tools.py": 0.88
+        "tests/test_suite_jobs_pinned_tools.py": 1.25
       },
       "paths": [
         "actions/repository-hygiene/pins.json",
@@ -18009,9 +18018,9 @@
         "tests/test_pipeline_release.py": 99.25,
         "tests/test_pipeline_release_local_submission.py": 4.68,
         "tests/test_pipeline_schema.py": 9.1,
-        "tests/test_pipeline_steps_shell.py": 9.79,
+        "tests/test_pipeline_steps_shell.py": 15.7,
         "tests/test_pipeline_verdict.py": 2.22,
-        "tests/test_pipeline_workflow.py": 16.11
+        "tests/test_pipeline_workflow.py": 11.74
       },
       "entry_selection": true,
       "paths": [
@@ -23958,7 +23967,7 @@
         ]
       },
       "entry_durations": {
-        "tests/test_publication_author.py": 0.82,
+        "tests/test_publication_author.py": 1.14,
         "tests/test_publication_branch.py": 2.21,
         "tests/test_publication_checks.py": 0.89,
         "tests/test_publication_commits.py": 8.36,
@@ -23966,7 +23975,7 @@
         "tests/test_publication_spec_fixture.py": 0.98,
         "tests/test_publication_spec_update.py": 1.91,
         "tests/test_publication_spec_workflow.py": 0.76,
-        "tests/test_publication_titles.py": 8.18
+        "tests/test_publication_titles.py": 15.73
       },
       "entry_selection": true,
       "paths": [

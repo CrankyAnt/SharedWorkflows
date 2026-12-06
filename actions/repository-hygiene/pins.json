@@ -52,7 +52,8 @@
         "windows-x64": {
           "asset": "luau-windows.zip",
           "binary": "luau-compile.exe",
-          "sha256": "69801e99955eb93a9cb01c74d6deb6ab289f80d61fe53a46c2d09abb75a17327"
+          "sha256": "69801e99955eb93a9cb01c74d6deb6ab289f80d61fe53a46c2d09abb75a17327",
+          "binary-sha256": "30967930946ff7994880489a5e020a279f01ad1dbb860270cc130e67acc4eb3b"
         }
       }
     },
