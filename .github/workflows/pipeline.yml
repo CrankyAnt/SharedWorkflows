@@ -466,8 +466,9 @@ jobs:
         working-directory: ${{ runner.temp }}
         env:
           RESOURCE_PATH: ${{ steps.fs25.outputs.path }}
+          PACKAGE_DIRECTORY: ${{ fromJSON(needs.plan.outputs.plan).parts['fs25-verify'].config['working-directory'] || '.' }}
           FILES: ${{ toJSON(fromJSON(needs.plan.outputs.plan).parts['fs25-verify'].config.files) }}
-        run: PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" python3 "$RESOURCE_PATH/verify.py" --root "$GITHUB_WORKSPACE" --files "$FILES" --luau "$RUNNER_TEMP/fs25-tools/luau-compile"
+        run: PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" python3 "$RESOURCE_PATH/verify.py" --root "$GITHUB_WORKSPACE" --working-directory="$PACKAGE_DIRECTORY" --files "$FILES" --luau "$RUNNER_TEMP/fs25-tools/luau-compile"
 
   node-test:
     needs: plan

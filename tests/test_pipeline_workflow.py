@@ -106,6 +106,13 @@ class PipelineInvocationTests(unittest.TestCase):
         installer = next(tokens for tokens in script_invocations(WORKFLOW, "install_tools.py") if "luau-compile" in tokens)
         options = install_tools.build_parser().parse_args(installer)
         self.assertEqual(("linux-x64", ["luau-compile"]), (options.platform, options.tools))
+        run = job["steps"][-1]
+        self.assertEqual(
+            "${{ fromJSON(needs.plan.outputs.plan).parts['fs25-verify'].config['working-directory'] || '.' }}",
+            run["env"]["PACKAGE_DIRECTORY"],
+        )
+        self.assertIn('--working-directory="$PACKAGE_DIRECTORY"', run["run"])
+        self.assertIn("fs25-verify", workflow["jobs"]["verdict"]["needs"])
 
     def test_an_edited_pull_request_runs_only_title_and_description_checks(self) -> None:
         _, workflow = read_workflow(WORKFLOW)

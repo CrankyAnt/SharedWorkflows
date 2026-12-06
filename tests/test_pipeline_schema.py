@@ -62,7 +62,22 @@ class AssembledSchemaTests(unittest.TestCase):
 
 
 class Fs25SchemaTests(PipelineFixture):
-    def test_the_package_file_list_is_nonempty_unique_and_root_relative(self) -> None:
+    def test_the_package_directory_is_optional_and_repository_relative(self) -> None:
+        version = plan_program.schema_versions(SCHEMAS)[1]
+        configuration = 'version: 1\nparts:\n  fs25-verify:\n    files: [modDesc.xml, "scripts/[main].lua"]\n'
+        for directory in (None, ".", "Mods/My mod"):
+            with self.subTest(directory=directory):
+                setting = "" if directory is None else f"    working-directory: {json.dumps(directory)}\n"
+                plan_program.checked_configuration(configuration + setting, {1: version})
+        for directory in (
+            "", "/Mods/My mod", "C:Mods", "C:/Mods", "Mods//Package", "Mods/", "Mods\\Package",
+            "./Mods", "Mods/.", "Mods/./Package", "../Mods", "Mods/..", "Mods/../Package",
+            "Mods/\0Package", "Mods/\tPackage", "Mods/Package\n", "Mods/\x7fPackage",
+        ):
+            with self.subTest(directory=directory), self.assertRaisesRegex(plan_program.PlanError, r"\.working-directory:"):
+                plan_program.checked_configuration(configuration + f"    working-directory: {json.dumps(directory)}\n", {1: version})
+
+    def test_the_package_file_list_is_nonempty_unique_and_package_relative(self) -> None:
         self.schemas = SCHEMAS
         unsafe = ("", "/icon.dds", "C:/icon.dds", "../icon.dds", "./icon.dds", "assets/./icon.dds",
                   "assets/../icon.dds", "assets//icon.dds", "assets/", "assets\\icon.dds")

@@ -17,6 +17,7 @@ CHECKER = Path(__file__).resolve().parents[1] / "actions" / "fs25-verify" / "ver
 FIXTURE = Path(__file__).with_name("fixtures") / "fs25_verify"
 FILES = ("modDesc.xml", "icon.dds", "scripts/main.lua", "items/item.xml", "items/item.i3d")
 INVALID_LUA = b"local =\n"
+NESTED_DIRECTORY = "Mods/My mod"
 
 
 class PackageTests(unittest.TestCase):
@@ -57,11 +58,19 @@ class PackageTests(unittest.TestCase):
     def git(self, *args: str) -> None:
         subprocess.run(["git", "-c", "core.autocrlf=false", "-C", str(self.root), *args], check=True, capture_output=True)
 
-    def verify(self, files: object = FILES) -> subprocess.CompletedProcess[str]:
+    def verify(self, files: object = FILES, *, working_directory: str | None = None) -> subprocess.CompletedProcess[str]:
+        directory_option = [] if working_directory is None else [f"--working-directory={working_directory}"]
         return subprocess.run(
-            [sys.executable, str(CHECKER), "--root", str(self.root), "--files", json.dumps(files), "--luau", self.luau],
+            [sys.executable, str(CHECKER), "--root", str(self.root), "--files", json.dumps(files), "--luau", self.luau,
+             *directory_option],
             capture_output=True, text=True, encoding="utf-8", check=False,
         )
+
+    def create_nested_package(self) -> Path:
+        package = self.root / NESTED_DIRECTORY
+        shutil.copytree(FIXTURE, package)
+        self.git("add", NESTED_DIRECTORY)
+        return package
 
     def assert_rejected(self, result: subprocess.CompletedProcess[str], *, named_file: str | None = None) -> None:
         self.assertEqual(1, result.returncode, result.stdout + result.stderr)
@@ -71,6 +80,59 @@ class PackageTests(unittest.TestCase):
     def test_passes_a_package_with_an_older_descriptor_and_no_submission_languages(self) -> None:
         result = self.verify()
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+
+    def test_selects_the_nested_package_or_explicit_checkout_root(self) -> None:
+        self.create_nested_package()
+        for directory in (".", NESTED_DIRECTORY):
+            with self.subTest(directory=directory):
+                result = self.verify(working_directory=directory)
+                self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assert_rejected(self.verify([f"{NESTED_DIRECTORY}/{name}" for name in FILES], working_directory=NESTED_DIRECTORY))
+
+    def test_checks_nested_package_contents_and_references(self) -> None:
+        package = self.create_nested_package()
+        for name, invalid in (("items/item.i3d", b"<i3D>"), ("scripts/main.lua", INVALID_LUA)):
+            with self.subTest(name=name):
+                path = package / name
+                original = path.read_bytes()
+                path.write_bytes(invalid)
+                self.assert_rejected(self.verify(working_directory=NESTED_DIRECTORY), named_file=name)
+                path.write_bytes(original)
+        without_item = [name for name in FILES if name != "items/item.xml"]
+        self.assert_rejected(self.verify(without_item, working_directory=NESTED_DIRECTORY), named_file="items/item.xml")
+
+    def test_requires_an_exact_case_tracked_file_in_the_nested_package_and_recovers(self) -> None:
+        package = self.create_nested_package()
+        entry = "items/item.xml"
+        checkout_name = f"{NESTED_DIRECTORY}/{entry}"
+        self.git("rm", "--cached", checkout_name)
+        self.assert_rejected(self.verify(working_directory=NESTED_DIRECTORY), named_file=checkout_name)
+        self.git("add", checkout_name)
+        for directory in ("Mods/Absent", "Mods/my mod"):
+            with self.subTest(directory=directory):
+                self.assert_rejected(self.verify(working_directory=directory), named_file=directory)
+        script_directory = package / "scripts"
+        script_directory.rename(package / "other")
+        self.assert_rejected(self.verify(working_directory=NESTED_DIRECTORY), named_file="scripts/main.lua")
+        (package / "other").rename(package / "Scripts")
+        self.assert_rejected(self.verify(working_directory=NESTED_DIRECTORY), named_file="scripts/main.lua")
+        (package / "Scripts").rename(package / "other")
+        (package / "other").rename(script_directory)
+        result = self.verify(working_directory=NESTED_DIRECTORY)
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+
+    @unittest.skipIf(os.name == "nt", "creating symlinks may require Windows privileges")
+    def test_rejects_symlinks_in_the_package_directory_or_entry_path(self) -> None:
+        package = self.create_nested_package()
+        for path in (package.parent, package, package / "scripts", package / "modDesc.xml"):
+            with self.subTest(path=path):
+                target = path.rename(path.with_name("actual"))
+                path.symlink_to(target.name, target_is_directory=target.is_dir())
+                result = self.verify(working_directory=NESTED_DIRECTORY)
+                self.assert_rejected(result)
+                self.assertIn("symbolic links", result.stderr)
+                path.unlink()
+                target.rename(path)
 
     def test_rejects_an_invalid_file_list(self) -> None:
         for files in ([], {"modDesc.xml": "icon.dds"}, [None]):

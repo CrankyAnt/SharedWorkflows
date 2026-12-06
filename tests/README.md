@@ -24,7 +24,7 @@ The `pipeline` suite (`tests/test_pipeline_*.py`) runs the plan program of the p
 
 The promotion of `v1` has its program tests in `tests/test_hygiene_v1_promotion.py` and `tests/test_hygiene_v1_promotion_manual.py`: the decision by promotion class and the leased tag push run on fixture repositories in temporary directories, the deploy-key setup of those pushes runs with the function that pushes replaced, the CI on `main` is read from a stand-in for the GitHub API, and the read and the write of the management repository's caller and the start of the sync go to a stand-in for the `gh` CLI. `tests/test_ci_policy_shared_surface.py` holds the promotion class of every path of the shared surface, and `tests/test_ci_policy_hygiene_promotion.py` the contract of `promote-v1.yml`.
 
-The `fs25-verify` suite (`tests/test_fs25_verify.py`) exercises the package checker on temporary Git checkouts of a fixture package. It uses a compiler stand-in by default. The pipeline's `fs25-verify` job uses the pinned Luau on the fixture with the root `modDesc.xml`.
+The `fs25-verify` suite (`tests/test_fs25_verify.py`) checks root and nested fixture packages in temporary Git checkouts. It uses a compiler stand-in by default. The pipeline's `fs25-verify` job uses pinned Luau on the package in `tests/fixtures/fs25_verify/`.
 
 `tests/test_pipeline_fs25_testrunner.py` exercises `actions/pipeline/fs25_testrunner.py` with controlled TestRunner and GDN fixtures, including subprocess outcomes, report and receipt checks, changed inputs and claim validation. It needs only Python and does not run GIANTS software.
 

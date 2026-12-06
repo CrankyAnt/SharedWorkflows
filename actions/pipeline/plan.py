@@ -800,7 +800,7 @@ def decide(name: str, version: SchemaVersion, parts: dict, base_parts: dict, cha
     if identical_reason is not None:
         return False, identical_reason, True
     config = parts[name]
-    package_files = set(config["files"]) if name == FS25_VERIFY else None
+    package_files = config["files"] if name == FS25_VERIFY else None
     patterns = config.get("paths")
     if patterns is None and package_files is None:
         return (True, INPUTS_UNKNOWN_REASON, False) if supports_paths(name, version) else (True, "switched on", False)
@@ -809,7 +809,10 @@ def decide(name: str, version: SchemaVersion, parts: dict, base_parts: dict, cha
     if base_parts.get(name) != parts[name] or (tested_base_parts is not None and tested_base_parts.get(name) != parts[name]):
         return True, "its configuration changed", False
     if package_files is not None:
-        matched = next((path for path in changed if path in package_files), None)
+        directory = config.get("working-directory", ".")
+        prefix = "" if directory == "." else f"{directory}/"
+        checkout_paths = {prefix + entry for entry in package_files}
+        matched = next((path for path in changed if path in checkout_paths), None)
         unchanged = "no declared package file changed"
     else:
         matched = first_match([*patterns, *declared_input_patterns(name, config)], changed)

@@ -148,7 +148,7 @@
       "workflows": [],
       "steps": ["actions/fs25-verify", "actions/repository-hygiene"],
       "required_checks": [],
-      "needs": "The pipeline and parts.fs25-verify.files in .github/ci-config.yml. List the exact, case-sensitive paths of the tracked files, including modDesc.xml at the repository root. Use forward slashes. Use the same entry names when assembling the ZIP. Use fs25-verify as the waits-for target. The schema fragment actions/pipeline/schema/v1/parts/fs25-verify.json defines the setting.",
+      "needs": "The pipeline and parts.fs25-verify.files in .github/ci-config.yml. Set working-directory to the case-sensitive path of the package directory relative to the checkout root. Omit it or use . for the checkout root. List tracked files with their exact case, relative to both the package directory and the ZIP root, and include modDesc.xml. Use forward slashes. The waits-for target for this setting is fs25-verify.working-directory. The schema fragment actions/pipeline/schema/v1/parts/fs25-verify.json defines both settings.",
       "applies": "A repository that ships a Farming Simulator 25 mod and uses the pipeline. Base-game references and submission policy remain with GIANTS and the local TestRunner run.",
       "consumer_kit": null,
       "audience": "consumer"

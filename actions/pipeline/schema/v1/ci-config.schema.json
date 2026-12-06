@@ -149,8 +149,14 @@
             "files"
           ],
           "properties": {
+            "working-directory": {
+              "description": "The package directory relative to the checkout root. Use its exact case and forward slashes. Omit this setting or use . for the checkout root.",
+              "type": "string",
+              "default": ".",
+              "pattern": "^(?:\\.|(?!(?:[^/]+/)*\\.{1,2}(?:/|$))(?:[^/\\\\:\\x00-\\x1f\\x7f]+/)*[^/\\\\:\\x00-\\x1f\\x7f]+)(?![\\s\\S])"
+            },
             "files": {
-              "description": "The tracked package files. Each path is case-sensitive and relative to both the repository root and the ZIP root.",
+              "description": "The tracked package files, including modDesc.xml. Each path is case-sensitive and relative to both the package directory and the ZIP root.",
               "type": "array",
               "minItems": 1,
               "uniqueItems": true,
