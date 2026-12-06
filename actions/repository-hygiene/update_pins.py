@@ -6,8 +6,9 @@ For each tool the newest stable GitHub release that is at least the cooldown old
 proposed; for Node.js the newest release of the pinned major line that is at least the cooldown old. A proposed
 tool release refreshes every platform entry: each asset is downloaded and its sha256 taken from the upstream
 checksums file and checked against the download, or computed from the download when the upstream publishes no
-checksums file. A checksum mismatch fails the run and proposes nothing. An unreachable upstream leaves that pin
-unchanged and is listed in the summary. Without ``--apply`` nothing is written.
+checksums file. Platforms that publish a binary-sha256 get a new digest of the named executable from that same
+archive. A checksum mismatch or unreadable executable fails the run and proposes nothing. An unreachable
+upstream leaves that pin unchanged and is listed in the summary. Without ``--apply`` nothing is written.
 
 For each Python tool the newest stable PyPI release under the same rule is proposed. pip resolves the tool's
 requirement at that version, and the build requirements of its sdist, in a temporary virtual environment; every
@@ -21,6 +22,7 @@ import argparse
 import hashlib
 import io
 import json
+import lzma
 import os
 import re
 import subprocess
@@ -30,12 +32,15 @@ import tempfile
 import tomllib
 import urllib.error
 import urllib.request
+import zipfile
+import zlib
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from install_tools import extract_binary  # noqa: E402
 from pins import DEFAULT_TAG_PREFIX, PINS_PATH, TOOL_VERSION, PinsError, asset_url, dump_pins, load_pins, render, validate_pins, version_key  # noqa: E402
 
 COOLDOWN_DAYS = 7
@@ -85,6 +90,10 @@ class Unreachable(RuntimeError):
 
 class ChecksumMismatch(RuntimeError):
     """A downloaded asset differs from the upstream checksums file."""
+
+
+class BinaryReadError(RuntimeError):
+    """The executable to hash could not be read from its release archive."""
 
 
 def fetch(url: str) -> bytes:
@@ -165,7 +174,7 @@ def parse_checksums(text: str) -> dict[str, str]:
 
 
 def refresh_tool(name: str, tool: dict, new_version: str, fetcher: Fetcher) -> Proposal:
-    """Download every platform asset of ``new_version`` and establish its sha256."""
+    """Download every platform asset of ``new_version`` and refresh its published digests."""
     repository = tool["repository"]
     tag_prefix = tool.get("tag-prefix", DEFAULT_TAG_PREFIX)
     checksums: dict[str, str] | None = None
@@ -177,14 +186,23 @@ def refresh_tool(name: str, tool: dict, new_version: str, fetcher: Fetcher) -> P
     platforms: dict[str, dict[str, str]] = {}
     for key, entry in tool["platforms"].items():
         asset = render(entry["asset"], new_version)
-        digest = hashlib.sha256(_read(fetcher, asset_url(repository, new_version, asset, tag_prefix=tag_prefix))).hexdigest()
+        archive = _read(fetcher, asset_url(repository, new_version, asset, tag_prefix=tag_prefix))
+        digest = hashlib.sha256(archive).hexdigest()
         if checksums is not None:
             expected = checksums.get(asset)
             if expected is None:
                 raise ChecksumMismatch(f"{name} {new_version}: the upstream checksums file lists no entry for {asset}")
             if expected != digest:
                 raise ChecksumMismatch(f"{name} {new_version}: {asset} downloaded with sha256 {digest}, the upstream checksums file says {expected}")
-        platforms[key] = {"asset": entry["asset"], "binary": entry["binary"], "sha256": digest}
+        platform = {**entry, "sha256": digest}
+        if "binary-sha256" in entry:
+            member = render(entry["binary"], new_version)
+            try:
+                binary = extract_binary(archive, asset, member)
+            except (RuntimeError, ValueError, OSError, EOFError, zipfile.BadZipFile, zlib.error, lzma.LZMAError) as error:
+                raise BinaryReadError(f"{name} {new_version}: cannot read {member} from {asset}: {error}") from error
+            platform["binary-sha256"] = hashlib.sha256(binary).hexdigest()
+        platforms[key] = platform
     return Proposal(name, tool["version"], new_version, source, platforms)
 
 
@@ -504,7 +522,7 @@ def plan(pins: dict, fetcher: Fetcher = fetch, now: datetime | None = None, cool
         except Unreachable as error:
             result.unreachable.append(f"{name}: {error}")
             continue
-        except ChecksumMismatch as error:
+        except (ChecksumMismatch, BinaryReadError) as error:
             result.failures.append(str(error))
             continue
         except ValueError as error:

@@ -50,7 +50,8 @@
     },
     "sha256": {
       "type": "string",
-      "pattern": "^[0-9a-f]{64}$"
+      "pattern": "^[0-9a-f]{64}$",
+      "maxLength": 64
     },
     "tool": {
       "type": "object",
@@ -164,6 +165,11 @@
           "minLength": 1
         },
         "sha256": {
+          "description": "The SHA-256 of the release archive.",
+          "$ref": "#/$defs/sha256"
+        },
+        "binary-sha256": {
+          "description": "The SHA-256 of the executable bytes at binary inside the release archive.",
           "$ref": "#/$defs/sha256"
         }
       }

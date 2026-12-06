@@ -89,10 +89,12 @@ class InstallerTests(unittest.TestCase):
 
     def test_a_checksum_mismatch_installs_nothing(self) -> None:
         sha_a = self._release("fixture/alpha", "1.2.3", "alpha_1.2.3_test.tar.gz", {"alpha": b"alpha"})
-        self._release("fixture/beta", "2.0.0", "beta-v2.0.0.tar.xz", {"beta-v2.0.0/beta": b"beta"})
+        self._release("fixture/beta", "2.0.0", "beta-v2.0.0.tar.xz", {"unrelated": b"beta"})
         destination = self.root / "tools"
         pins_path = self.root / "pins.json"
-        pins_path.write_text(json.dumps(self._pins(sha_a, "0" * 64)), encoding="utf-8")
+        pins = self._pins(sha_a, "0" * 64)
+        pins["tools"]["beta"]["platforms"]["test-x64"]["binary-sha256"] = hashlib.sha256(b"beta").hexdigest()
+        pins_path.write_text(json.dumps(pins), encoding="utf-8")
         result = subprocess.run(
             [sys.executable, str(RESOURCES / "install_tools.py"), "--pins", str(pins_path), "--platform", "test-x64", "--destination", str(destination), "--release-base-url", self.releases.as_uri()],
             capture_output=True, text=True, check=False,

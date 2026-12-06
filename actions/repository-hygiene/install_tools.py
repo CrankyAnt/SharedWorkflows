@@ -52,16 +52,18 @@ def extract_binary(archive: bytes, asset: str, member: str) -> bytes:
     if asset.endswith(".zip"):
         with zipfile.ZipFile(io.BytesIO(archive)) as bundle:
             try:
-                return bundle.read(member)
+                info = bundle.getinfo(member)
             except KeyError as error:
                 raise InstallError(f"{asset} holds no member {member}") from error
+            if info.is_dir():
+                raise InstallError(f"{asset} member {member} is not a file")
+            return bundle.read(info)
     try:
         with tarfile.open(fileobj=io.BytesIO(archive), mode="r:*") as bundle:
             try:
-                info = bundle.getmember(member)
+                extracted = bundle.extractfile(bundle.getmember(member))
             except KeyError as error:
                 raise InstallError(f"{asset} holds no member {member}") from error
-            extracted = bundle.extractfile(info)
             if extracted is None:
                 raise InstallError(f"{asset} member {member} is not a file")
             return extracted.read()
