@@ -48,12 +48,13 @@ parts:
       - tests/fixtures/dotnet_reference/
       - actions/dotnet-test/
   fs25-verify:
+    working-directory: tests/fixtures/fs25_verify
     files:
       - modDesc.xml
-      - tests/fixtures/fs25_verify/icon.dds
-      - tests/fixtures/fs25_verify/items/item.i3d
-      - tests/fixtures/fs25_verify/items/item.xml
-      - tests/fixtures/fs25_verify/scripts/main.lua
+      - icon.dds
+      - items/item.i3d
+      - items/item.xml
+      - scripts/main.lua
   node-test:
     projects:
       - working-directory: tests/fixtures/node_test

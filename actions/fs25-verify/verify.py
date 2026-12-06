@@ -23,12 +23,19 @@ class PackageError(Exception):
     """The package failed verification."""
 
 
-def package_paths(root: Path, names: object) -> dict[str, Path]:
+def is_relative_path(path: str) -> bool:
+    return not UNSAFE_PATH_CHARACTERS.search(path) and all(part not in ("", ".", "..") for part in path.split("/"))
+
+
+def package_paths(root: Path, working_directory: str, names: object) -> dict[str, Path]:
+    if working_directory != "." and not is_relative_path(working_directory):
+        raise PackageError(f"unsafe working directory {working_directory!r}")
+    prefix = "" if working_directory == "." else f"{working_directory}/"
     if not isinstance(names, list) or not names or not all(isinstance(name, str) for name in names):
         raise PackageError("files must be a nonempty array of package entry paths")
     seen: set[str] = set()
     for name in names:
-        if UNSAFE_PATH_CHARACTERS.search(name) or any(part in ("", ".", "..") for part in name.split("/")):
+        if not is_relative_path(name):
             raise PackageError(f"unsafe package entry {name!r}")
         if name in seen:
             raise PackageError(f"duplicate package entry {name!r}")
@@ -50,21 +57,22 @@ def package_paths(root: Path, names: object) -> dict[str, Path]:
     package = {}
     directory_names: dict[str, set[str]] = {}
     for name in names:
-        if name not in tracked:
-            raise PackageError(f"{name!r} is absent from the Git index as a regular file with that spelling")
+        checkout_name = prefix + name
+        if checkout_name not in tracked:
+            raise PackageError(f"{checkout_name!r} is absent from the Git index as a regular file with that spelling")
         path = root
-        parts = name.split("/")
+        parts = checkout_name.split("/")
         for position, part in enumerate(parts):
             directory = str(path)
             if directory not in directory_names:
                 directory_names[directory] = {entry.name for entry in path.iterdir()}
             if part not in directory_names[directory]:
-                raise PackageError(f"{name!r} is missing from the checkout with that spelling")
+                raise PackageError(f"{checkout_name!r} is missing from the checkout with that spelling")
             path = path / part
             info = path.lstat()
             check_type = stat.S_ISREG if position == len(parts) - 1 else stat.S_ISDIR
             if not check_type(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
-                raise PackageError(f"{name!r} must be a regular file without symbolic links in its path")
+                raise PackageError(f"{checkout_name!r} must be a regular file without symbolic links in its path")
         package[name] = path
     return package
 
@@ -109,10 +117,10 @@ def verify_descriptor(document: ET.Element, package: dict[str, Path]) -> None:
                 raise PackageError(f"{DESCRIPTOR}: {selector}@{attribute} target {name!r} is absent from the package")
 
 
-def verify(root: Path, names: object, luau: Path) -> None:
+def verify(root: Path, working_directory: str, names: object, luau: Path) -> None:
     if not luau.is_absolute():
         raise PackageError("the path to luau-compile must be absolute")
-    package = package_paths(root, names)
+    package = package_paths(root, working_directory, names)
     for name, path in package.items():
         lowercase_name = name.lower()
         if lowercase_name.endswith((".xml", ".i3d")):
@@ -124,7 +132,7 @@ def verify(root: Path, names: object, luau: Path) -> None:
                 verify_descriptor(document.getroot(), package)
         elif lowercase_name.endswith(".lua"):
             result = subprocess.run(
-                [str(luau), "--null", "--only-parse", str(path)], cwd=root,
+                [str(luau), "--null", "--only-parse", str(path)], cwd=root / working_directory,
                 stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, check=False,
             )
             if result.returncode:
@@ -135,11 +143,12 @@ def verify(root: Path, names: object, luau: Path) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, required=True)
+    parser.add_argument("--working-directory", default=".", help="package directory relative to the checkout root")
     parser.add_argument("--files", required=True, help="JSON array of declared package files")
     parser.add_argument("--luau", type=Path, required=True, help="absolute path to the pinned luau-compile executable")
     args = parser.parse_args()
     try:
-        verify(args.root.resolve(), json.loads(args.files), args.luau)
+        verify(args.root.resolve(), args.working_directory, json.loads(args.files), args.luau)
     except (PackageError, OSError, ValueError) as error:
         print(f"fs25-verify: {error}", file=sys.stderr)
         return 1

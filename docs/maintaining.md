@@ -912,11 +912,11 @@ python3 node_test.py test --working-directory <directory> [--root <checkout>]
 
 #### FS25 mod package verification
 
-`parts.fs25-verify.files` lists the tracked files that ship in a Farming Simulator 25 mod. Use each file's exact case-sensitive path, relative to both the repository root and the ZIP root. Include the root `modDesc.xml`. Use the same entry names when assembling the ZIP.
+`parts.fs25-verify.working-directory` selects the package directory relative to the checkout root. Use its exact case and forward slashes. Omit the setting or use `.` for the checkout root. `parts.fs25-verify.files` lists the tracked files that ship in the mod. Use each file's exact case-sensitive path relative to both the package directory and the ZIP root. Include `modDesc.xml` and use the same entry names when assembling the ZIP.
 
 The Linux job checks well-formed XML and I3D, Lua syntax with pinned Luau, and the descriptor's icon, extra source files and store items. It looks up local references in the declared files and leaves `$data/` and `$dataS/` base-game references to GIANTS. The descriptor must name a packaged DDS icon with a readable 512 by 512 header. Run GIANTS TestRunner during local release preparation for submission policy, including descriptor versions, description languages and permitted Lua constructs.
 
-The plan selects the job when a declared path or the file list changes, when the shared checker or Luau pin changes, or when the changed paths are unknown. The job reports to `ci / verdict`. This repository opts in with the root `modDesc.xml` and files under `tests/fixtures/fs25_verify/` as its hosted fixture.
+The plan selects the job when a declared file in the package directory changes, when the directory setting or file list changes, when the shared checker or Luau pin changes, or when the changed paths are unknown. The job reports to `ci / verdict`. This repository uses the package in `tests/fixtures/fs25_verify/` as its hosted fixture.
 
 #### PowerShell tests
 

@@ -26,8 +26,8 @@ def needs(plan: str = "success", outputs: dict | None = None, **jobs: str) -> di
 class VerdictTests(PipelineFixture):
     def test_the_fs25_verdict_requires_a_pass_only_when_the_package_check_is_selected(self) -> None:
         self.schemas = SCHEMAS
-        self.commit({CONFIGURATION: "version: 1\nparts:\n  fs25-verify:\n    files: [modDesc.xml]\n",
-                     "modDesc.xml": "<modDesc/>\n"})
+        self.commit({CONFIGURATION: "version: 1\nparts:\n  fs25-verify:\n    working-directory: Mods/Package\n    files: [modDesc.xml]\n",
+                     "Mods/Package/modDesc.xml": "<modDesc/>\n"})
         planned = self.plan()
         self.assertEqual(0, planned.status, planned.summary)
         self.assertTrue(planned.plan["parts"]["fs25-verify"]["run"])

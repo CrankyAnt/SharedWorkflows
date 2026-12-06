@@ -176,6 +176,32 @@ class PartDecisionTests(PipelineFixture):
                 run, reason = self.decision(self.plan("--base", base, "--head", head, "--shared-lookup", str(lookup)), "fs25-verify")
                 self.assertEqual(runs, run, reason)
 
+    def test_fs25_package_selection_uses_the_configured_directory(self) -> None:
+        self.schemas = SCHEMAS
+        configuration = (
+            "version: 1\nparts:\n  fs25-verify:\n    working-directory: Mods/[package]\n"
+            "    files: [modDesc.xml, scripts/main.lua, new.lua]\n"
+        )
+        script = "Mods/[package]/scripts/main.lua"
+        added = "Mods/[package]/new.lua"
+        elsewhere = "Mods/Other/scripts/main.lua"
+        base = self.commit({CONFIGURATION: configuration, "Mods/[package]/modDesc.xml": "<modDesc/>", script: "-- old\n"})
+        for label, files, runs in (
+            ("addition", {added: "-- new\n"}, True),
+            ("edit", {script: "-- changed\n"}, True),
+            ("removal", {script: None}, True),
+            ("rename out", {script: None, elsewhere: "-- old\n"}, True),
+            ("same entry elsewhere", {"scripts/main.lua": "-- elsewhere\n", elsewhere: "-- elsewhere\n"}, False),
+            ("undeclared entry", {"Mods/[package]/scripts/other.lua": "-- other\n"}, False),
+            ("different case", {"Mods/[package]/New.lua": "-- other\n"}, False),
+            ("directory setting", {CONFIGURATION: configuration.replace("[package]", "Other")}, True),
+        ):
+            with self.subTest(change=label):
+                git(self.repository, "reset", "--quiet", "--hard", base)
+                head = self.commit(files)
+                run, reason = self.decision(self.plan("--base", base, "--head", head), "fs25-verify")
+                self.assertEqual(runs, run, reason)
+
     def test_a_part_with_paths_runs_only_when_a_changed_path_matches_them(self) -> None:
         base = self.commit({CONFIGURATION: self.CONFIGURATION_WITH_PATHS, "src/app/main.py": "", "tests/unit/test_main.py": "", "docs/guide/use.md": ""})
         for path, runs in (("src/app/main.py", True), ("src/new.py", True), ("tests/unit/test_main.py", True), ("tests/unit/data.json", False),
