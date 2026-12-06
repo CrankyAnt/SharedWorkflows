@@ -154,7 +154,7 @@ VERSION_FOLDER = re.compile(r"^v([1-9][0-9]*)$")
 WORKFLOW_FILE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*\.yml$")
 # The schema keywords that say nothing about a value, and those the check reads; any other keyword fails the check.
 ANNOTATIONS = {"$schema", "$id", "$defs", "title", "description", "examples", "default"}
-KEYWORDS = {"type", "const", "enum", "pattern", "minLength", "minimum", "minItems", "maxItems", "uniqueItems", "items", "properties", "required",
+KEYWORDS = {"type", "const", "enum", "pattern", "minLength", "minimum", "minItems", "maxItems", "uniqueItems", "items", "minProperties", "properties", "required",
             "additionalProperties", "propertyNames", "oneOf", "allOf", "if", "then", "else", "$ref"}
 TYPES = {"object": dict, "array": list, "string": str, "integer": int, "boolean": bool, "null": type(None)}
 TYPE_NAMES = {"object": "a mapping", "array": "a list", "string": "a string", "integer": "a whole number", "boolean": "true or false", "null": "nothing"}
@@ -365,6 +365,9 @@ def problems(value: object, schema: dict | bool, root: dict, path: tuple = ()) -
             for index, item in enumerate(value):
                 found += problems(item, schema["items"], root, (*path, index))
     if isinstance(value, dict):
+        minimum = schema.get("minProperties", 0)
+        if len(value) < minimum:
+            found.append(Problem(path, f"needs at least {minimum} {'entry' if minimum == 1 else 'entries'}"))
         properties = schema.get("properties", {})
         found += [Problem((*path, key), "is required", "structure") for key in schema.get("required", []) if key not in value]
         for key, item in value.items():
