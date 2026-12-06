@@ -66,7 +66,7 @@
         "tests/test_ci_policy_additions.py": 0.54,
         "tests/test_ci_policy_auto_merge_caller.py": 0.42,
         "tests/test_ci_policy_automation.py": 1.43,
-        "tests/test_ci_policy_catalogue.py": 0.84,
+        "tests/test_ci_policy_catalogue.py": 1.07,
         "tests/test_ci_policy_entry_files.py": 0.75,
         "tests/test_ci_policy_etw_consumer.py": 0.91,
         "tests/test_ci_policy_fixed_callers.py": 0.54,
@@ -79,7 +79,7 @@
         "tests/test_ci_policy_measurement.py": 1.07,
         "tests/test_ci_policy_off_path_runners.py": 0.74,
         "tests/test_ci_policy_pipeline.py": 3.0,
-        "tests/test_ci_policy_pipeline_parts.py": 0.49,
+        "tests/test_ci_policy_pipeline_parts.py": 0.88,
         "tests/test_ci_policy_publication.py": 0.67,
         "tests/test_ci_policy_publication_document.py": 0.71,
         "tests/test_ci_policy_python_language_step.py": 0.92,
@@ -88,8 +88,8 @@
         "tests/test_ci_policy_release.py": 0.73,
         "tests/test_ci_policy_reuse.py": 0.6,
         "tests/test_ci_policy_shared_surface.py": 2.62,
-        "tests/test_ci_policy_suite_jobs.py": 1.46,
-        "tests/test_ci_policy_sync.py": 1.02,
+        "tests/test_ci_policy_suite_jobs.py": 0.92,
+        "tests/test_ci_policy_sync.py": 0.7,
         "tests/test_ci_policy_temporary_files.py": 2.24,
         "tests/test_ci_policy_tool_pins.py": 0.68,
         "tests/test_ci_policy_zizmor.py": 0.42
@@ -143,6 +143,7 @@
         "actions/pipeline/consumer-kit/previous/release.yml",
         "actions/pipeline/consumer-kit/release.yml",
         "actions/pipeline/consumer_checks.py",
+        "actions/pipeline/fs25_testrunner.py",
         "actions/pipeline/local_submission.py",
         "actions/pipeline/plan.py",
         "actions/pipeline/release.py",
@@ -323,6 +324,7 @@
         "tests/test_pipeline_callers.py",
         "tests/test_pipeline_custom.py",
         "tests/test_pipeline_dependabot.py",
+        "tests/test_pipeline_fs25_testrunner.py",
         "tests/test_pipeline_issue_title.py",
         "tests/test_pipeline_parts.py",
         "tests/test_pipeline_plan.py",
@@ -703,6 +705,7 @@
           "actions/node-test/node_test.py",
           "actions/pipeline/action.yml",
           "actions/pipeline/consumer_checks.py",
+          "actions/pipeline/fs25_testrunner.py",
           "actions/pipeline/local_submission.py",
           "actions/pipeline/plan.py",
           "actions/pipeline/release.py",
@@ -992,6 +995,7 @@
           "tests/test_pipeline_callers.py",
           "tests/test_pipeline_custom.py",
           "tests/test_pipeline_dependabot.py",
+          "tests/test_pipeline_fs25_testrunner.py",
           "tests/test_pipeline_issue_title.py",
           "tests/test_pipeline_parts.py",
           "tests/test_pipeline_plan.py",
@@ -1121,6 +1125,7 @@
         "actions/pipeline/consumer-kit/previous/**",
         "actions/pipeline/consumer-kit/previous/docs",
         "actions/pipeline/consumer-kit/previous/docs/agents",
+        "actions/pipeline/fs25_testrunner.py/**",
         "actions/pipeline/missing.json/**",
         "actions/pipeline/schema",
         "actions/pipeline/schema/v1",
@@ -1241,6 +1246,7 @@
           "actions/pipeline/consumer-kit/README.md/**",
           "actions/pipeline/consumer-kit/docs/agents/ci.md/**",
           "actions/pipeline/consumer-kit/docs/agents/release.md/**",
+          "actions/pipeline/fs25_testrunner.py/**",
           "actions/pipeline/missing.json/**",
           "actions/pipeline/schema",
           "actions/pipeline/schema/v1/ci-config.schema.json/**",
@@ -1667,6 +1673,10 @@
         },
         {
           "path": "actions/pipeline/consumer_checks.so",
+          "kind": "any"
+        },
+        {
+          "path": "actions/pipeline/fs25_testrunner.py",
           "kind": "any"
         },
         {
@@ -2966,6 +2976,10 @@
           },
           {
             "path": "actions/pipeline/consumer-kit/docs/agents/release.md",
+            "kind": "any"
+          },
+          {
+            "path": "actions/pipeline/fs25_testrunner.py",
             "kind": "any"
           },
           {
@@ -6008,11 +6022,11 @@
       "entry_durations": {
         "tests/test_consumer_kit_automation_additions.py": 50.36,
         "tests/test_consumer_kit_automation_full_recording.py": 4.78,
-        "tests/test_consumer_kit_fixed_callers.py": 0.67,
+        "tests/test_consumer_kit_fixed_callers.py": 0.49,
         "tests/test_consumer_kit_install_by_need.py": 0.87,
         "tests/test_consumer_kit_own_dependabot.py": 0.64,
         "tests/test_consumer_kit_publication.py": 0.61,
-        "tests/test_consumer_kit_templates.py": 0.62,
+        "tests/test_consumer_kit_templates.py": 0.81,
         "tests/test_consumer_kit_validation_workflow.py": 1.16
       },
       "entry_selection": true,
@@ -7686,22 +7700,22 @@
         "tests/test_suite_selection_code_boundary.py": 0.45,
         "tests/test_suite_selection_part_boundary.py": 0.49,
         "tests/test_suite_selection_recording_apply.py": 81.85,
-        "tests/test_suite_selection_recording_check.py": 57.77,
+        "tests/test_suite_selection_recording_check.py": 41.73,
         "tests/test_suite_selection_recording_classification.py": 12.49,
         "tests/test_suite_selection_recording_etw.py": 27.12,
-        "tests/test_suite_selection_recording_full.py": 40.05,
+        "tests/test_suite_selection_recording_full.py": 56.29,
         "tests/test_suite_selection_recording_full_close.py": 6.97,
         "tests/test_suite_selection_recording_lookups.py": 1.87,
         "tests/test_suite_selection_recording_pathspecs.py": 30.18,
-        "tests/test_suite_selection_recording_setups.py": 30.63,
+        "tests/test_suite_selection_recording_setups.py": 19.72,
         "tests/test_suite_selection_reuse.py": 45.44,
         "tests/test_suite_selection_reuse_decisions.py": 33.81,
         "tests/test_suite_selection_reuse_lookup.py": 23.07,
         "tests/test_suite_selection_rules.py": 28.88,
         "tests/test_suite_selection_setups.py": 8.73,
         "tests/test_suite_selection_shards.py": 14.06,
-        "tests/test_suite_selection_unrecorded.py": 109.22,
-        "tests/test_suite_selection_workflow.py": 3.36,
+        "tests/test_suite_selection_unrecorded.py": 79.84,
+        "tests/test_suite_selection_workflow.py": 4.61,
         "tests/test_suite_selection_workflow_reader.py": 0.83
       },
       "entry_selection": true,
@@ -7729,6 +7743,7 @@
         "actions/pipeline/consumer-kit/previous/release.yml",
         "actions/pipeline/consumer-kit/release.yml",
         "actions/pipeline/consumer_checks.py",
+        "actions/pipeline/fs25_testrunner.py",
         "actions/pipeline/local_submission.py",
         "actions/pipeline/plan.py",
         "actions/pipeline/release.py",
@@ -8727,6 +8742,7 @@
           "actions/pipeline/consumer-kit/previous/release.yml",
           "actions/pipeline/consumer-kit/release.yml",
           "actions/pipeline/consumer_checks.py",
+          "actions/pipeline/fs25_testrunner.py",
           "actions/pipeline/local_submission.py",
           "actions/pipeline/plan.py",
           "actions/pipeline/release.py",
@@ -17984,15 +18000,16 @@
         "tests/test_pipeline_callers.py": 25.83,
         "tests/test_pipeline_custom.py": 5.73,
         "tests/test_pipeline_dependabot.py": 8.13,
+        "tests/test_pipeline_fs25_testrunner.py": 5.06,
         "tests/test_pipeline_issue_title.py": 11.87,
         "tests/test_pipeline_parts.py": 15.46,
         "tests/test_pipeline_plan.py": 26.82,
         "tests/test_pipeline_powershell_test_job.py": 17.12,
         "tests/test_pipeline_register.py": 35.94,
         "tests/test_pipeline_release.py": 99.25,
-        "tests/test_pipeline_release_local_submission.py": 6.64,
+        "tests/test_pipeline_release_local_submission.py": 4.68,
         "tests/test_pipeline_schema.py": 9.1,
-        "tests/test_pipeline_steps_shell.py": 13.29,
+        "tests/test_pipeline_steps_shell.py": 9.79,
         "tests/test_pipeline_verdict.py": 2.22,
         "tests/test_pipeline_workflow.py": 16.11
       },
@@ -18019,6 +18036,7 @@
         "actions/pipeline/consumer-kit/previous/docs/agents/ci.md",
         "actions/pipeline/consumer-kit/release.yml",
         "actions/pipeline/consumer_checks.py",
+        "actions/pipeline/fs25_testrunner.py",
         "actions/pipeline/local_submission.py",
         "actions/pipeline/plan.py",
         "actions/pipeline/release.py",
@@ -18067,6 +18085,7 @@
         "tests/dependabot_auto_merge_source.py",
         "tests/fixtures/custom/fail.sh",
         "tests/fixtures/dotnet_console/Greeting.Checks.csproj",
+        "tests/fixtures/fs25_testrunner.py",
         "tests/fixtures/node_test/.nvmrc",
         "tests/fixtures/node_test/package-lock.json",
         "tests/fixtures/node_test/package.json",
@@ -18081,6 +18100,7 @@
         "tests/test_pipeline_callers.py",
         "tests/test_pipeline_custom.py",
         "tests/test_pipeline_dependabot.py",
+        "tests/test_pipeline_fs25_testrunner.py",
         "tests/test_pipeline_issue_title.py",
         "tests/test_pipeline_parts.py",
         "tests/test_pipeline_plan.py",
@@ -18203,6 +18223,16 @@
           "tests/pipeline_fixtures.py",
           "tests/temporary_support.py",
           "tests/test_pipeline_dependabot.py"
+        ],
+        "tests/test_pipeline_fs25_testrunner.py": [
+          "actions/pipeline/fs25_testrunner.py",
+          "actions/pipeline/plan.py",
+          "actions/pipeline/timeouts.json",
+          "actions/repository-hygiene/dependabot_coverage.py",
+          "tests/fixtures/fs25_testrunner.py",
+          "tests/pipeline_fixtures.py",
+          "tests/temporary_support.py",
+          "tests/test_pipeline_fs25_testrunner.py"
         ],
         "tests/test_pipeline_issue_title.py": [
           "actions/issue-title/issue_title.py",
@@ -18347,12 +18377,15 @@
           "tests/workflow_commands.py"
         ],
         "tests/test_pipeline_release_local_submission.py": [
+          "actions/pipeline/fs25_testrunner.py",
           "actions/pipeline/local_submission.py",
           "actions/pipeline/plan.py",
           "actions/pipeline/timeouts.json",
           "actions/repository-hygiene/dependabot_coverage.py",
+          "tests/fixtures/fs25_testrunner.py",
           "tests/pipeline_fixtures.py",
           "tests/temporary_support.py",
+          "tests/test_pipeline_fs25_testrunner.py",
           "tests/test_pipeline_release_local_submission.py"
         ],
         "tests/test_pipeline_schema.py": [
@@ -18387,6 +18420,7 @@
           ".github/workflows/pipeline.yml",
           "actions/pipeline/action.yml",
           "actions/pipeline/consumer_checks.py",
+          "actions/pipeline/fs25_testrunner.py",
           "actions/pipeline/local_submission.py",
           "actions/pipeline/plan.py",
           "actions/pipeline/release.py",
@@ -18635,6 +18669,22 @@
         },
         {
           "path": "actions/pipeline/consumer_checks.so",
+          "kind": "any"
+        },
+        {
+          "path": "actions/pipeline/fs25_testrunner",
+          "kind": "directory"
+        },
+        {
+          "path": "actions/pipeline/fs25_testrunner.abi3.so",
+          "kind": "any"
+        },
+        {
+          "path": "actions/pipeline/fs25_testrunner.cpython-313-x86_64-linux-gnu.so",
+          "kind": "any"
+        },
+        {
+          "path": "actions/pipeline/fs25_testrunner.so",
           "kind": "any"
         },
         {
@@ -19095,6 +19145,22 @@
         },
         {
           "path": "tests/test_pipeline_dependabot.so",
+          "kind": "any"
+        },
+        {
+          "path": "tests/test_pipeline_fs25_testrunner",
+          "kind": "directory"
+        },
+        {
+          "path": "tests/test_pipeline_fs25_testrunner.abi3.so",
+          "kind": "any"
+        },
+        {
+          "path": "tests/test_pipeline_fs25_testrunner.cpython-313-x86_64-linux-gnu.so",
+          "kind": "any"
+        },
+        {
+          "path": "tests/test_pipeline_fs25_testrunner.so",
           "kind": "any"
         },
         {
@@ -19956,6 +20022,140 @@
           },
           {
             "path": "tests/test_pipeline_dependabot.so",
+            "kind": "any"
+          }
+        ],
+        "tests/test_pipeline_fs25_testrunner.py": [
+          {
+            "path": "actions",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/pipeline",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/pipeline/fs25_testrunner",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/pipeline/fs25_testrunner.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/pipeline/fs25_testrunner.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/pipeline/fs25_testrunner.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/pipeline/plan",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/pipeline/plan.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/pipeline/plan.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/pipeline/plan.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/repository-hygiene",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/repository-hygiene/dependabot_coverage",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/repository-hygiene/dependabot_coverage.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/repository-hygiene/dependabot_coverage.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/repository-hygiene/dependabot_coverage.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests",
+            "kind": "directory"
+          },
+          {
+            "path": "tests/__init__.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/__init__.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/__init__.py",
+            "kind": "any"
+          },
+          {
+            "path": "tests/__init__.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/fixtures",
+            "kind": "directory"
+          },
+          {
+            "path": "tests/pipeline_fixtures",
+            "kind": "directory"
+          },
+          {
+            "path": "tests/pipeline_fixtures.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/pipeline_fixtures.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/pipeline_fixtures.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/temporary_support",
+            "kind": "directory"
+          },
+          {
+            "path": "tests/temporary_support.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/temporary_support.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/temporary_support.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/test_pipeline_fs25_testrunner",
+            "kind": "directory"
+          },
+          {
+            "path": "tests/test_pipeline_fs25_testrunner.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/test_pipeline_fs25_testrunner.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/test_pipeline_fs25_testrunner.so",
             "kind": "any"
           }
         ],
@@ -20889,6 +21089,22 @@
             "kind": "directory"
           },
           {
+            "path": "actions/pipeline/fs25_testrunner",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/pipeline/fs25_testrunner.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/pipeline/fs25_testrunner.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/pipeline/fs25_testrunner.so",
+            "kind": "any"
+          },
+          {
             "path": "actions/pipeline/local_submission",
             "kind": "directory"
           },
@@ -20961,6 +21177,10 @@
             "kind": "any"
           },
           {
+            "path": "tests/fixtures",
+            "kind": "directory"
+          },
+          {
             "path": "tests/pipeline_fixtures",
             "kind": "directory"
           },
@@ -20990,6 +21210,22 @@
           },
           {
             "path": "tests/temporary_support.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/test_pipeline_fs25_testrunner",
+            "kind": "directory"
+          },
+          {
+            "path": "tests/test_pipeline_fs25_testrunner.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/test_pipeline_fs25_testrunner.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/test_pipeline_fs25_testrunner.so",
             "kind": "any"
           },
           {
@@ -21616,7 +21852,8 @@
         "actions/python-tests",
         "actions/repository-hygiene",
         "actions/suite-selection",
-        "tests"
+        "tests",
+        "tests/fixtures"
       ],
       "entry_lookup_directories": {
         "tests/test_pipeline_automation_invocations.py": [
@@ -21644,6 +21881,13 @@
           "actions/repository-hygiene",
           "actions/suite-selection",
           "tests"
+        ],
+        "tests/test_pipeline_fs25_testrunner.py": [
+          ".",
+          "actions/pipeline",
+          "actions/repository-hygiene",
+          "tests",
+          "tests/fixtures"
         ],
         "tests/test_pipeline_issue_title.py": [
           ".",
@@ -21688,7 +21932,8 @@
           ".",
           "actions/pipeline",
           "actions/repository-hygiene",
-          "tests"
+          "tests",
+          "tests/fixtures"
         ],
         "tests/test_pipeline_schema.py": [
           ".",
@@ -21732,6 +21977,7 @@
         ],
         "actions/repository-hygiene": [
           "consumer_checks",
+          "fs25_testrunner",
           "local_submission",
           "release",
           "tests"
@@ -21789,6 +22035,14 @@
           "actions/suite-selection": [
             "plan",
             "tests"
+          ]
+        },
+        "tests/test_pipeline_fs25_testrunner.py": {
+          ".": [
+            "tests"
+          ],
+          "actions/repository-hygiene": [
+            "fs25_testrunner"
           ]
         },
         "tests/test_pipeline_issue_title.py": {
@@ -21858,8 +22112,13 @@
           ".": [
             "tests"
           ],
+          "actions/pipeline": [
+            "tests"
+          ],
           "actions/repository-hygiene": [
-            "local_submission"
+            "fs25_testrunner",
+            "local_submission",
+            "tests"
           ]
         },
         "tests/test_pipeline_schema.py": {
@@ -23448,6 +23707,7 @@
         "actions/measurement/measurement_store.py",
         "actions/node-test/node_test.py",
         "actions/pipeline/consumer_checks.py",
+        "actions/pipeline/fs25_testrunner.py",
         "actions/pipeline/local_submission.py",
         "actions/pipeline/plan.py",
         "actions/pipeline/release.py",
@@ -26513,6 +26773,7 @@
     ],
     "actions/repository-hygiene": [
       "consumer_checks",
+      "fs25_testrunner",
       "local_submission",
       "release",
       "tests"
