@@ -427,7 +427,10 @@ RUFF_NEW = "ruff>=0.17.5,<0.18"
 
 
 def requirement_change(path: str, before: str, after: str) -> dict:
-    return {"filename": path, "status": "modified", "additions": 1, "deletions": 1, "patch": f"@@ -1 +1 @@\n-{before}\n+{after}"}
+    removed, added = before.splitlines(), after.splitlines()
+    patch = "\n".join([f"@@ -1,{len(removed)} +1,{len(added)} @@",
+                       *(f"-{line}" for line in removed), *(f"+{line}" for line in added)])
+    return {"filename": path, "status": "modified", "additions": len(added), "deletions": len(removed), "patch": patch}
 
 
 def pip_update(changes: list[dict], *, name: str = "ruff", version: str = "0.17.5", branch: str = PIP_BRANCH,
@@ -446,11 +449,13 @@ def pip_update(changes: list[dict], *, name: str = "ruff", version: str = "0.17.
 class WorkflowRunTests(unittest.TestCase):
     def test_a_grouped_pip_update_reads_every_directory_at_the_verified_first_sha_and_merges_the_evaluated_head(self) -> None:
         github = pip_update([
-            requirement_change("requirements.txt", RUFF_OLD, RUFF_NEW),
-            requirement_change("backend/requirements-dev.txt", RUFF_OLD, RUFF_NEW),
+            requirement_change("requirements.txt", "ruff[dev]>=0.17.4,<1\nruff[docs]>=0.17.4,<3",
+                               "ruff[docs]>=0.17.5,<3\nruff[dev]>=0.17.5,<1"),
+            requirement_change("backend/requirements-dev.txt", "ruff[dev]>=0.17.4,<2.0", "ruff[dev]>=0.17.5,<2.1"),
         ], later_changes=[{"filename": "README.md", "status": "modified"}])
         (result,) = auto_merge.run_workflow_run(github, REPOSITORY, PIP_BRANCH)
         self.assertEqual("automatic", result.decision.outcome, result.summary)
+        self.assertEqual((dependency("ruff", MINOR, "pip"),), result.decision.dependencies, result.summary)
         self.assertEqual([
             ("open_pull_requests", REPOSITORY, f"CrankyAnt:{PIP_BRANCH}"),
             ("commits", REPOSITORY, 7),
@@ -462,11 +467,17 @@ class WorkflowRunTests(unittest.TestCase):
             ("dispatch_runs", REPOSITORY, MERGED),
         ], github.calls)
 
-    def test_a_pin_or_the_fastapi_range_qualifies_from_the_first_commit(self) -> None:
+    def test_a_numeric_pin_or_range_with_or_without_extras_qualifies_from_the_first_commit(self) -> None:
         for name, version, title, before, after, kind in (
             ("ruff", "0.18.0", "bump ruff", "ruff==0.17.5", "ruff==0.18.0", MINOR),
+            ("ruff", "0.17.5", "bump ruff with extras", "ruff[dev]==0.17.4", "ruff[dev]==0.17.5", PATCH),
             ("fastapi", "0.162.5", "update fastapi requirement from <1,>=0.162.0 to >=0.162.5,<1 in /backend",
              "fastapi<1,>=0.162.0", "fastapi>=0.162.5,<1", PATCH),
+            ("example-web", "0.42.0", "update example-web requirement",
+             "Example_Web [ Server__Tools , HTTP2 ] >= 0.41.0, < 1",
+             "example-web[http2,server.tools]<1,>=0.42.0", MINOR),
+            ("example-web", "0.42.0", "update example-web requirement without extras",
+             "example-web>=0.41.0,<1", "example-web>=0.42.0,<1", MINOR),
         ):
             with self.subTest(title=title):
                 github = pip_update([requirement_change("backend/requirements.txt", before, after)], name=name, version=version, title=title)
@@ -477,11 +488,33 @@ class WorkflowRunTests(unittest.TestCase):
                 self.assertEqual((dependency(name, kind, "pip"),), result.decision.dependencies, result.summary)
                 self.assertEqual([("merge", REPOSITORY, 7, HEAD, "squash"), ("dispatch", REPOSITORY, "dependabot-merged", MERGED)], mutations(github))
 
+    def test_changed_malformed_or_ambiguous_extras_stay_manual(self) -> None:
+        for changes in (
+            [requirement_change("requirements.txt", "ruff==0.17.4", "ruff[dev]==0.17.5")],
+            [requirement_change("requirements.txt", "ruff[dev]==0.17.4", "ruff==0.17.5")],
+            [requirement_change("requirements.txt", "ruff[docs,dev]==0.17.4", "ruff[docs,test]==0.17.5")],
+            [requirement_change("requirements.txt", "ruff[dev,]==0.17.4", "ruff[dev,]==0.17.5")],
+            [requirement_change("requirements.txt", "ruff[dev,docs]==0.17.4", "ruff[dev docs]==0.17.5")],
+            [requirement_change("requirements.txt", "ruff[_dev]==0.17.4", "ruff[_dev]==0.17.5")],
+            [requirement_change("requirements.txt", "ruff[dev]==0.17.4", "ruff[dev==0.17.5")],
+            [requirement_change("requirements.txt", "ruff[dev]==0.17.4\nruff[DEV]==0.17.3",
+                                "ruff[dev]==0.17.5\nruff[DEV]==0.17.5")],
+            [requirement_change("requirements.txt", "ruff[dev]==0.17.4", "ruff[docs]==0.17.5"),
+             requirement_change("backend/requirements.txt", "ruff[docs]==0.17.4", "ruff[dev]==0.17.5")],
+        ):
+            with self.subTest(changes=changes):
+                github = pip_update(changes)
+                (result,) = auto_merge.run_workflow_run(github, REPOSITORY, PIP_BRANCH)
+                self.assertEqual("manual", result.decision.outcome, result.summary)
+                self.assertEqual([], mutations(github))
+
     def test_a_major_bound_or_pin_in_any_directory_stays_manual(self) -> None:
         for changes, version in (
             ([requirement_change("requirements.txt", "ruff>=1.17.4,<2", "ruff>=1.17.5,<2"),
               requirement_change("backend/requirements.txt", "ruff>=0.17.4,<2", "ruff>=1.17.5,<2")], "1.17.5"),
             ([requirement_change("requirements.txt", "ruff>=0.17.5,<1", "ruff>=0.17.5,<2")], "0.17.5"),
+            ([requirement_change("requirements.txt", "ruff[dev]>=0.17.4,<1\nruff[docs]>=0.17.4,<2",
+                                "ruff[dev]>=0.17.5,<1\nruff[docs]>=0.17.5,<3")], "0.17.5"),
             ([requirement_change("requirements.txt", "ruff==0.17.5", "ruff==1.0.0")], "1.0.0"),
         ):
             with self.subTest(changes=changes):
@@ -492,7 +525,7 @@ class WorkflowRunTests(unittest.TestCase):
                 self.assertEqual([], mutations(github))
 
     def test_a_later_commit_cannot_supply_or_revise_a_requirement(self) -> None:
-        first = requirement_change("requirements.txt", RUFF_OLD, RUFF_NEW)
+        first = requirement_change("requirements.txt", "ruff[dev]>=0.17.4,<0.18", "ruff[dev]>=0.17.5,<0.18")
         for later_path in ("backend/requirements.txt", "requirements.txt", "backend/pyproject.toml"):
             with self.subTest(path=later_path):
                 github = pip_update([first], later_changes=[requirement_change(later_path, RUFF_NEW, "ruff>=0.17.6,<1")])
@@ -519,7 +552,7 @@ class WorkflowRunTests(unittest.TestCase):
         for before, after in (
             ("ruff~=0.17.4", "ruff~=0.17.5"), ("ruff!=0.17.4", "ruff!=0.17.5"),
             ('ruff==0.17.4; python_version < "3.14"', 'ruff==0.17.5; python_version < "3.14"'),
-            ("ruff[dev]==0.17.4", "ruff[dev]==0.17.5"), ("ruff @ https://example.test/ruff.whl", RUFF_NEW),
+            ("ruff @ https://example.test/ruff.whl", RUFF_NEW),
             ("ruff==1!0.17.4", "ruff==1!0.17.5"), ("ruff==0.17.4rc1", "ruff==0.17.5rc1"),
             ("ruff==0.17.4+abc", "ruff==0.17.5+abc"), ("ruff==0.17.*", "ruff==0.18.*"),
             ("ruff==0.17.4", RUFF_NEW), ("ruff>=0.17.4", "ruff>=0.17.5"),
@@ -551,7 +584,7 @@ class WorkflowRunTests(unittest.TestCase):
                 self.assertEqual([], mutations(github))
 
     def test_pip_evidence_cannot_bypass_signature_head_or_status_checks(self) -> None:
-        change = requirement_change("requirements.txt", RUFF_OLD, RUFF_NEW)
+        change = requirement_change("requirements.txt", "ruff[dev]==0.17.4", "ruff[dev]==0.17.5")
         for status, explanation in ((405, "Required status check is pending"), (405, "Required status check is failing"), (409, "Head moved")):
             with self.subTest(explanation=explanation):
                 github = pip_update([change])

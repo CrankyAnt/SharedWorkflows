@@ -109,12 +109,16 @@ BLOCK_KEY = "updated-dependencies:"
 RELEASE_VERSION = r"[0-9]+(?:\.[0-9]+)*"
 REQUIREMENT_CLAUSE = re.compile(rf"(==|>=|<)\s*({RELEASE_VERSION})")
 PACKAGE_NAME = r"[a-zA-Z0-9](?:[a-zA-Z0-9._-]*[a-zA-Z0-9])?"
-REQUIREMENT_LINE = re.compile(rf"(?P<name>{PACKAGE_NAME})\s*(?P<specifiers>[<>=].*)")
+EXTRA_LIST = rf"{PACKAGE_NAME}(?:[ \t]*,[ \t]*{PACKAGE_NAME})*"
+REQUIREMENT_LINE = re.compile(
+    rf"(?P<name>{PACKAGE_NAME})\s*(?:\[[ \t]*(?P<extras>{EXTRA_LIST})?[ \t]*\]\s*)?(?P<specifiers>[<>=].*)"
+)
 DIFF_HUNK = re.compile(r"@@ -[0-9]+(?:,([0-9]+))? \+[0-9]+(?:,([0-9]+))? @@.*")
 MAX_PR_COMMITS = 250
 MAX_COMMIT_FILES = 3000
 Release = tuple[int, ...]
 Requirement = tuple[Release, ...]
+RequirementIdentity = tuple[str, frozenset[str]]
 
 
 def _shown(login: str) -> str:
@@ -295,7 +299,7 @@ def read_metadata(pull_request: dict, commits: list[dict]) -> tuple[Dependency, 
 # --- pip requirement evidence -----------------------------------------------------------------------------------
 
 
-def _package_name(name: str) -> str:
+def _normalize_name(name: str) -> str:
     return re.sub(r"[-_.]+", "-", name).lower()
 
 
@@ -344,8 +348,8 @@ def _changed_lines(file: dict) -> tuple[list[str], list[str]]:
     return removed, added
 
 
-def _declarations(lines: list[str]) -> dict[str, list[Requirement]]:
-    declarations: dict[str, list[Requirement]] = {}
+def _declarations(lines: list[str]) -> dict[RequirementIdentity, Requirement]:
+    declarations: dict[RequirementIdentity, Requirement] = {}
     for line in lines:
         line = line.strip()
         if not line or line.startswith("#"):
@@ -354,7 +358,12 @@ def _declarations(lines: list[str]) -> dict[str, list[Requirement]]:
         match = REQUIREMENT_LINE.fullmatch(line)
         if match is None:
             raise ValueError("a changed line is outside the supported pip requirement forms")
-        declarations.setdefault(_package_name(match["name"]), []).append(_requirement(match["specifiers"]))
+        extras = match["extras"]
+        identity = (_normalize_name(match["name"]),
+                    frozenset(_normalize_name(extra.strip()) for extra in extras.split(",")) if extras else frozenset())
+        if identity in declarations:
+            raise ValueError("the removed and added requirement declarations cannot be paired uniquely")
+        declarations[identity] = _requirement(match["specifiers"])
     return declarations
 
 
@@ -363,9 +372,12 @@ def _file_updates(file: dict) -> dict[str, list[tuple[Requirement, Requirement]]
         raise ValueError("the commit changes a file outside the supported pip requirement forms")
     removed, added = _changed_lines(file)
     before, after = _declarations(removed), _declarations(added)
-    if not before or before.keys() != after.keys() or any(len(before[name]) != len(after[name]) for name in before):
+    if not before or before.keys() != after.keys():
         raise ValueError("the removed and added requirement declarations cannot be paired")
-    return {name: list(zip(old, after[name], strict=True)) for name, old in before.items()}
+    updates: dict[str, list[tuple[Requirement, Requirement]]] = {}
+    for identity, old in before.items():
+        updates.setdefault(identity[0], []).append((old, after[identity]))
+    return updates
 
 
 def _classify_pip_updates(updates: tuple[UpdateMetadata, ...], files: list[dict]) -> tuple[Dependency, ...]:
@@ -377,7 +389,7 @@ def _classify_pip_updates(updates: tuple[UpdateMetadata, ...], files: list[dict]
         except ValueError as error:
             raise ValueError(f"`{file['filename']}`: {error}") from error
 
-    names = [_package_name(update.dependency.name) for update in updates]
+    names = [_normalize_name(update.dependency.name) for update in updates]
     if declarations.keys() != set(names) or any(len(declarations[name]) < names.count(name) for name in declarations):
         raise ValueError("the changed declarations do not match the dependencies in the first commit's metadata")
     classified = []
