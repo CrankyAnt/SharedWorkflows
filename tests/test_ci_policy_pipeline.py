@@ -568,7 +568,7 @@ class DispatchTests(unittest.TestCase):
 
         ref = f"          ref: {DISPATCHED}\n"
         self.assertEqual(["plan does not check out the dispatched commit"], dispatch_problems(changed(ref, "", 1)))
-        self.assertEqual(9, self.text.count(ref), "every checkout of the pipeline")
+        self.assertEqual(self.text.count("actions/checkout@"), self.text.count(ref), "every checkout of the pipeline")
         check = self.text[self.text.index(f"      - name: {DISPATCH_CHECK}\n"):]
         check = check[:check.index("\n      - ", 1) + 1]
         self.assertEqual(1, self.text.count(check), "the dispatch check runs once in plan")
@@ -680,14 +680,14 @@ class ConsumerPathTests(unittest.TestCase):
                 self.assertEqual([], self.problems(name, read_workflow(WORKFLOWS / name)[1]))
 
     def test_a_path_of_this_repository_given_through_the_working_directory_is_named_with_its_workflow(self) -> None:
-        install = '--pins "$RESOURCE_PATH/pins.json"'
+        install = '--pins "$RESOURCE_PATH/pins.json" --platform linux-x64 --print-cache-key'
         for replacement, path in (("--pins actions/repository-hygiene/pins.json", "actions/repository-hygiene/pins.json"),
                                   ('--pins "$GITHUB_WORKSPACE/actions/repository-hygiene/pins.json"', "$GITHUB_WORKSPACE/actions/repository-hygiene/pins.json"),
                                   ("--pins pins.json", "pins.json")):
             with self.subTest(replacement=replacement):
                 text = PIPELINE.read_text(encoding="utf-8")
                 self.assertIn(install, text)
-                workflow = ci_definition().read_yaml(text.replace(install, replacement, 1), str(PIPELINE))
+                workflow = ci_definition().read_yaml(text.replace(install, replacement + " --platform linux-x64 --print-cache-key", 1), str(PIPELINE))
                 problems = self.problems("pipeline.yml", workflow)
                 self.assertEqual(1, len(problems), problems)
                 self.assertTrue(problems[0].startswith("pipeline.yml: job repository-hygiene, step Compute the hygiene tools cache key"), problems[0])
@@ -753,6 +753,8 @@ class PartDigestCoverageTests(unittest.TestCase):
         self.plan = load_module("ci_policy_plan", "actions/pipeline/plan.py")
         self.promote = load_module("ci_policy_promote_v1", "actions/repository-hygiene/promote_v1.py")
         self.jobs = read_workflow(PIPELINE)[1]["jobs"]
+        pins = json.loads((REPOSITORY_ROOT / "actions/repository-hygiene/pins.json").read_text(encoding="utf-8"))
+        self.pinned_tools = {"node", *pins["tools"], *pins["python"]}
 
     def uncovered(self, jobs: dict) -> dict[str, set[str]]:
         """Per part, the folders its job loads that no digest the plan names for it covers."""
@@ -763,8 +765,12 @@ class PartDigestCoverageTests(unittest.TestCase):
                 kind, _, name = digest.partition(":")
                 if kind == "part":
                     covered.update(self.promote.PART_DIGEST_FOLDERS[name])
+                    covered.update(path.removesuffix("/action.yml") for path in self.promote.PART_DIGEST_FILES.get(name, ())
+                                   if path.endswith("/action.yml"))
                 elif kind == "language":
                     covered.add(self.promote.LANGUAGE_STEP_FOLDERS[name])
+                elif kind == "tool":
+                    self.assertIn(name, self.pinned_tools)
                 else:
                     self.fail(f"{part} names the digest {digest}, which covers no folder")
             loaded = {step["uses"].removeprefix("$/") for step in jobs[part].get("steps", [])

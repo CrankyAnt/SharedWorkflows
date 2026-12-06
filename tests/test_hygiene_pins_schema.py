@@ -20,6 +20,8 @@ class PinsFileTests(unittest.TestCase):
         self.assertEqual(["repository", "version", "checksums", "platforms"], schema["$defs"]["tool"]["required"])
         self.assertEqual(["asset", "binary", "sha256"], schema["$defs"]["platform"]["required"])
         self.assertEqual(pins_module.VERSION.pattern, schema["$defs"]["version"]["pattern"])
+        self.assertEqual(pins_module.TOOL_VERSION.pattern, schema["$defs"]["tool"]["properties"]["version"]["pattern"])
+        self.assertEqual(pins_module.DEFAULT_TAG_PREFIX, schema["$defs"]["tool"]["properties"]["tag-prefix"]["default"])
         self.assertEqual(pins_module.SHA256.pattern, schema["$defs"]["sha256"]["pattern"])
         self.assertEqual("./pins.schema.json", json.loads((RESOURCES / "pins.json").read_text(encoding="utf-8"))["$schema"])
         self.assertEqual(["requirement", "version", "build", "packages"], schema["$defs"]["python-tool"]["required"])

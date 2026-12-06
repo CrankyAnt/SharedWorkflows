@@ -24,7 +24,7 @@ import zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from pins import DEFAULT_RELEASE_BASE_URL, PinsError, asset_url, load_pins, render  # noqa: E402
+from pins import DEFAULT_RELEASE_BASE_URL, DEFAULT_TAG_PREFIX, PinsError, asset_url, load_pins, render  # noqa: E402
 
 
 class InstallError(RuntimeError):
@@ -82,6 +82,9 @@ def tool_pin_digest(name: str, pins: dict, platform: str) -> str:
         if entry is None:
             raise InstallError(f"the pins file holds no {platform} entry for {name} {tool['version']}")
         payload = {"version": tool["version"], "platform": platform, "entry": entry}
+        tag_prefix = tool.get("tag-prefix", DEFAULT_TAG_PREFIX)
+        if tag_prefix != DEFAULT_TAG_PREFIX:
+            payload["tag-prefix"] = tag_prefix
     return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
 
 
@@ -162,7 +165,7 @@ def install(pins: dict, platform: str, destination: Path, tools: list[str] | Non
             staged.append((name, tool, None, pin_digest))
             continue
         asset = render(entry["asset"], tool["version"])
-        url = asset_url(tool["repository"], tool["version"], asset, base_url)
+        url = asset_url(tool["repository"], tool["version"], asset, base_url, tag_prefix=tool.get("tag-prefix", DEFAULT_TAG_PREFIX))
         try:
             archive = fetch(url)
         except OSError as error:

@@ -29,8 +29,8 @@ class InstallerTests(unittest.TestCase):
         self.releases = self.root / "releases"
         self.installer = install_tools
 
-    def _release(self, repository: str, version: str, asset: str, members: dict[str, bytes]) -> str:
-        directory = self.releases / repository / "releases" / "download" / f"v{version}"
+    def _release(self, repository: str, version: str, asset: str, members: dict[str, bytes], *, tag_prefix: str = "v") -> str:
+        directory = self.releases / repository / "releases" / "download" / f"{tag_prefix}{version}"
         directory.mkdir(parents=True, exist_ok=True)
         buffer = io.BytesIO()
         if asset.endswith(".zip"):
@@ -67,6 +67,25 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(b"#!/bin/sh\necho beta\n", (destination / "beta").read_bytes())
         if os.name != "nt":
             self.assertTrue(os.access(destination / "beta", os.X_OK))
+
+    def test_installs_a_release_with_an_unprefixed_two_part_tag(self) -> None:
+        content = b"#!/bin/sh\necho compiler\n"
+        digest = self._release("fixture/compiler", "0.749", "compiler.zip", {"compiler": content}, tag_prefix="")
+        pins = self._pins("0" * 64, "0" * 64)
+        pins["tools"]["compiler"] = {
+            "repository": "fixture/compiler", "version": "0.749", "tag-prefix": "", "checksums": None,
+            "platforms": {"test-x64": {"asset": "compiler.zip", "binary": "compiler", "sha256": digest}},
+        }
+        pins_path = self.root / "pins.json"
+        pins_path.write_text(json.dumps(pins), encoding="utf-8")
+        destination = self.root / "tools"
+        result = subprocess.run(
+            [sys.executable, str(RESOURCES / "install_tools.py"), "--pins", str(pins_path), "--platform", "test-x64",
+             "--destination", str(destination), "--release-base-url", self.releases.as_uri(), "--tool", "compiler"],
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(content, (destination / "compiler").read_bytes())
 
     def test_a_checksum_mismatch_installs_nothing(self) -> None:
         sha_a = self._release("fixture/alpha", "1.2.3", "alpha_1.2.3_test.tar.gz", {"alpha": b"alpha"})
@@ -128,6 +147,8 @@ class InstallerTests(unittest.TestCase):
         self.assertNotEqual(key_ab, self.installer.cache_key(changed, "test-x64", ["alpha", "beta"]))
         self.assertEqual(self.installer.cache_key(pins, "test-x64", ["alpha"]), self.installer.cache_key(changed, "test-x64", ["alpha"]),
                          "an unselected tool pin does not alter the key")
+        changed["tools"]["alpha"]["tag-prefix"] = ""
+        self.assertNotEqual(self.installer.cache_key(pins, "test-x64", ["alpha"]), self.installer.cache_key(changed, "test-x64", ["alpha"]))
         pins_path = self.root / "pins.json"
         pins_path.write_text(json.dumps(pins), encoding="utf-8")
         cli = subprocess.run([sys.executable, str(RESOURCES / "install_tools.py"), "--pins", str(pins_path), "--platform", "test-x64",

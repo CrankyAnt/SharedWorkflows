@@ -25,7 +25,7 @@ This repository calls its own shared workflows and shared steps by local path, `
 
 | Shared part | Caller | Check | Inputs |
 | --- | --- | --- | --- |
-| Pipeline | `ci.yml` | `ci / verdict` | none; the configuration file `.github/ci-config.yml` switches on the free job and the parts `python-verify`, `python-test`, `dotnet-test`, `node-test`, `powershell-test` and `suite-selection` (with `suites: tests/suites.json`, `language-steps: [python]` and `pinned-tools: [gitleaks]`), alongside repository hygiene |
+| Pipeline | `ci.yml` | `ci / verdict` | none; the configuration file `.github/ci-config.yml` switches on the free job and the parts `python-verify`, `python-test`, `dotnet-test`, `node-test`, `powershell-test`, `fs25-verify` and `suite-selection` (with `suites: tests/suites.json`, `language-steps: [python]` and `pinned-tools: [gitleaks]`), alongside repository hygiene |
 | Suite jobs | `pipeline.yml`, job `suite-selection-jobs`, and `automation.yml`, job `full-recording-jobs` | `ci / suite-selection-jobs / shard <n>` and `ci / suite-selection-jobs / windows`; `automation / full-recording-jobs / <shared job>` (none required on its own) | none; the suite list `tests/suites.json` states the runners, the fetch depth and the setups, and the configuration file names the pinned tool `gitleaks` |
 | Python language step | `pipeline.yml`, job `suite-selection-jobs`, shard 1 through `suite-jobs.yml`, and `python-verify` / `python-test` on `tests/fixtures/python_tests` | none | none |
 | Pipeline, the automation workflow | `automation-caller.yml` | none that a ruleset requires | the secret `PUBLICATION_CHECKS_APP_PRIVATE_KEY`; the configuration file switches on `dependabot-auto-merge`, `additions` and `full-recording` with `tests/suites.json`, and `issue-title` with a fixture category file |
@@ -40,6 +40,7 @@ This repository calls its own shared workflows and shared steps by local path, `
 - Suite selection: [Job layout](../maintaining.md#job-layout) and [Suite selection](../maintaining.md#suite-selection).
 - Python language step: [Python language step](../maintaining.md#python-language-step).
 - Python tests: [Python tests](../maintaining.md#python-tests), tested through `python-verify` and `python-test` in the pipeline on the fixture project.
+- FS25 verification runs on a fixture mod package. [FS25 mod package verification](../maintaining.md#fs25-mod-package-verification)
 - PowerShell tests: [PowerShell tests](../maintaining.md#powershell-tests), tested through `powershell-test` in the pipeline on standalone fixture scripts.
 - Pipeline: [Pipeline](../maintaining.md#pipeline), which runs repository hygiene, the fixture parts, the suite selection and the suite jobs of [Job layout](../maintaining.md#job-layout); [The automation workflow](../maintaining.md#the-automation-workflow), which runs Dependabot auto-merge, issue-title normalisation, additions and the full recording's suite jobs.
 

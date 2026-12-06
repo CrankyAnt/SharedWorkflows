@@ -330,6 +330,18 @@ class SwitchOverTests(ConsumerFixture):
                 self.assertIn("close the request #12", checked.summary)
                 self.assertIn(f"https://github.com/{SHARED}/blob/v1/catalogue.json", checked.summary)
 
+    def test_the_free_job_waiting_for_fs25_verify_must_switch_over(self) -> None:
+        self.schemas = SCHEMAS
+        configuration = (
+            "version: 1\nparts:\n  custom:\n    script: ci/check.sh\n"
+            "    request: 12\n    waits-for: fs25-verify\n"
+        )
+        self.consumer({CONFIGURATION: configuration.replace("fs25-verify", "unknown-part")})
+        self.assertEqual(0, self.check("register").status)
+        self.consumer({CONFIGURATION: configuration})
+        checked = self.check("register")
+        self.assertEqual(1, checked.status, checked.stdout + checked.stderr)
+
     def test_an_entry_or_a_free_job_switches_over_to_the_dotnet_test_item_settings_in_the_real_schema(self) -> None:
         self.schemas = SCHEMAS
         for setting in ("console-runner", "configuration", "msbuild-properties"):

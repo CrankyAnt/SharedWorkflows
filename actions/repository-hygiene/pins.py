@@ -8,9 +8,11 @@ from pathlib import Path
 
 PINS_PATH = Path(__file__).resolve().parent / "pins.json"
 SCHEMA_PATH = Path(__file__).resolve().parent / "pins.schema.json"
-DOWNLOAD_URL = "{base}/{repository}/releases/download/v{version}/{asset}"
+DOWNLOAD_URL = "{base}/{repository}/releases/download/{tag}/{asset}"
 DEFAULT_RELEASE_BASE_URL = "https://github.com"
+DEFAULT_TAG_PREFIX = "v"
 VERSION = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+$")
+TOOL_VERSION = re.compile(r"^[0-9]+\.[0-9]+(?:\.[0-9]+)?$")
 SHA256 = re.compile(r"^[0-9a-f]{64}$")
 REPOSITORY = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 TOOL_NAME = re.compile(r"^[a-z][a-z0-9-]*$")
@@ -29,13 +31,12 @@ def render(template: str, version: str) -> str:
     return template.replace("{version}", version)
 
 
-def asset_url(repository: str, version: str, asset: str, base: str = DEFAULT_RELEASE_BASE_URL) -> str:
-    return DOWNLOAD_URL.format(base=base.rstrip("/"), repository=repository, version=version, asset=asset)
+def asset_url(repository: str, version: str, asset: str, base: str = DEFAULT_RELEASE_BASE_URL, *, tag_prefix: str = DEFAULT_TAG_PREFIX) -> str:
+    return DOWNLOAD_URL.format(base=base.rstrip("/"), repository=repository, tag=tag_prefix + version, asset=asset)
 
 
-def version_key(version: str) -> tuple[int, int, int]:
-    major, minor, patch = (int(part) for part in version.split("."))
-    return major, minor, patch
+def version_key(version: str) -> tuple[int, ...]:
+    return tuple(int(part) for part in version.split("."))
 
 
 def _require(condition: bool, message: str) -> None:
@@ -64,9 +65,11 @@ def validate_pins(pins: object) -> dict:
     for name, tool in tools.items():
         _require(TOOL_NAME.fullmatch(name) is not None, f"invalid tool name {name!r}")
         _require(isinstance(tool, dict), f"tool {name} must be an object")
-        _require(set(tool) == {"repository", "version", "checksums", "platforms"}, f"tool {name} must hold exactly repository, version, checksums and platforms")
+        required = {"repository", "version", "checksums", "platforms"}
+        _require(required <= set(tool) <= required | {"tag-prefix"}, f"tool {name} must hold repository, version, checksums and platforms and may hold tag-prefix")
         _require_string(tool, "repository", f"tool {name}", REPOSITORY)
-        _require_string(tool, "version", f"tool {name}", VERSION)
+        _require_string(tool, "version", f"tool {name}", TOOL_VERSION)
+        _require(tool.get("tag-prefix", DEFAULT_TAG_PREFIX) in ("", "v"), f"tool {name} has an invalid tag-prefix")
         checksums = tool["checksums"]
         _require(checksums is None or (isinstance(checksums, str) and checksums != ""), f"tool {name} has an invalid checksums name")
         platforms = tool["platforms"]

@@ -3,6 +3,7 @@
   "repository-hygiene": 10,
   "custom": 10,
   "dotnet-test": 10,
+  "fs25-verify": 5,
   "node-test": 10,
   "powershell-test": 10,
   "python-test": 10,
