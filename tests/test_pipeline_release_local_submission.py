@@ -17,6 +17,7 @@ from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 from tests import temporary_support
 from tests.pipeline_fixtures import PART_FOLDER  # noqa: F401 (adds the part folder to the module path)
+from tests.test_pipeline_fs25_testrunner import TestRunnerFixture
 
 import local_submission  # noqa: E402 (tests.pipeline_fixtures puts the part folder on the module path)
 
@@ -261,6 +262,27 @@ class LocalSubmissionTests(unittest.TestCase):
                 self.sign_submission(statement=statement)
                 with self.assertRaisesRegex(local_submission.SubmissionError, "subject names and digests must match the player files"):
                     self.validate()
+
+    def test_accepts_the_prepared_testrunner_claim_only_for_the_tested_zip(self) -> None:
+        (self.staged / "Manual.txt").unlink()
+        package = self.staged / "mod.zip"
+        with ZipFile(package, "w") as archive:
+            archive.writestr("modDesc.xml", "<modDesc/>")
+        self.config = {"files": ["mod.zip"], "archives": {"mod.zip": ["modDesc.xml"]}, "claims": ["fs25-testrunner-pass"]}
+        runner = TestRunnerFixture(self.root, package)
+        status, stdout, stderr = runner.run_test()
+        self.assertEqual(0, status, stderr)
+        status, stdout, stderr = runner.prepare(Path(stdout.strip()))
+        self.assertEqual(0, status, stderr)
+        statement = json.loads(stdout)
+        self.sign_submission(statement=statement)
+        self.assertEqual(self.digest("mod.zip"), self.validate()["mod.zip"])
+
+        with ZipFile(package, "w") as archive:
+            archive.writestr("modDesc.xml", "<modDesc><title>Changed</title></modDesc>")
+        self.sign_submission(statement=statement)
+        with self.assertRaisesRegex(local_submission.SubmissionError, "subject names and digests must match the player files"):
+            self.validate()
 
     def test_evidence_must_report_one_passing_result_and_versions_per_claim(self) -> None:
         statement = self.statement()

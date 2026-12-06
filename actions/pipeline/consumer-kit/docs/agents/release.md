@@ -32,6 +32,24 @@ Use `files` to list the exact player asset names. Use ZIP for archives and list 
 
 Run the tests in [Repository instructions](#repository-instructions) for each declared claim. The maintainer signs the results for the submitted files. Maintainer observations and agent-run tests can support the statement. Reuse development results only when they cover the shipped payload, the actual files the game loaded, and the relevant game, loader, dependency and runtime inputs. When an input changes, rerun the tests for the claims it affects. Keep raw logs and other test material out of the draft. The workflow checks the signed claims and the package. The maintainer and agents run the game tests.
 
+## Prepare an FS25 TestRunner claim
+
+For an FS25 ZIP, use the shared TestRunner command after the release ZIP is final. Download [`fs25_testrunner.py` from `v1`](https://raw.githubusercontent.com/CrankyAnt/SharedWorkflows/v1/actions/pipeline/fs25_testrunner.py) to a directory outside every Git checkout. It requires Python 3.11 or later. Run the full TestRunner pass on Windows with the local TestRunner, FS25 installation and GIANTS Editor. Set `--temp-root` to an existing directory outside every repository:
+
+```text
+python <script> test --zip <release.zip> --testrunner <TestRunner_public.exe> --game <FS25 install dir> --editor <editor.exe> --temp-root <existing external local dir> [--timeout <seconds>]
+```
+
+The timeout defaults to 300 seconds. The command prints the receipt path in its standard output. Keep the receipt, report and log in the local temporary directory. If the run fails, times out or produces invalid evidence, do not prepare a claim. Use a fresh test run after changing the ZIP.
+
+Set `claims: [fs25-testrunner-pass]` under `local-build` in the named release kind shown above, or add the claim to its existing list. Before signing, pass the same ZIP and the receipt path to `prepare`.
+
+```text
+python <script> prepare --zip <release.zip> --receipt <receipt.json>
+```
+
+Preparation checks the ZIP against the receipt and checks the current GIANTS TestRunner listing. It prints a complete in-toto SCAI statement for the tested ZIP and claim. Use that statement as `compatibility.intoto.json` when it is the only ZIP and claim. Otherwise merge its subject and attribute into the complete statement, retaining the ZIP name and SHA-256 digest. The statement records the FS25 version in `game`, the TestRunner version in `loader` and the GIANTS Editor version in `dependencies` under `GIANTS Editor`. Use the output only after `prepare` succeeds, then follow [Sign the submission](#sign-the-submission). Keep the receipt, report, log and local paths out of the release. Retest a changed ZIP or a ZIP tested with a TestRunner version superseded on the GIANTS listing.
+
 ## Sign the submission
 
 Use the configured SSH signing key to create an annotated tag with `git -c gpg.format=ssh tag -s`. For publication, the workflow reads `allowed-signers` and the file it names from the protected default branch. Add new public keys there before use. Remove a key from that policy to revoke it for publication. If the allowed signers file restricts namespaces, include `git` and the namespaces below for the appropriate keys.

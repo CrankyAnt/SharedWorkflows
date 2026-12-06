@@ -246,13 +246,13 @@
     },
     {
       "name": "github-release",
-      "runs": "Verifies the signed tag and its commit's CI verdict. A hosted kind collects tracked files or runs a package script. A local-build kind verifies a staged draft on manual dispatch and publishes the approved assets in an immutable release. A named kind can set a retention limit for its eligible predecessors.",
+      "runs": "Verifies the signed tag and its commit's CI verdict. A hosted kind collects tracked files or runs a package script. A local-build kind verifies a staged draft on manual dispatch and publishes the approved assets in an immutable release. A named kind can set a retention limit for its eligible predecessors. On Windows, fs25-testrunner test runs TestRunner on the final FS25 ZIP. Use a successful fs25-testrunner prepare result in the compatibility statement before signing.",
       "purpose": "Publishes configured GitHub release assets from a signed tag with a passing CI verdict and supports both hosted builds and verified local submissions.",
       "configuration": "actions/pipeline/schema/v1/parts/github-release.json",
       "workflows": [".github/workflows/release.yml", ".github/workflows/release-stage.yml", ".github/workflows/release-verifier.yml"],
       "steps": ["actions/pipeline"],
       "required_checks": [],
-      "needs": "The fixed caller release.yml and parts.github-release in .github/ci-config.yml with allowed-signers, the path of the SSH allowed signers file on the default branch. Use parts.github-release.release-kinds for separate tag patterns, local builds or retention. The schema fragment actions/pipeline/schema/v1/parts/github-release.json lists the settings. The release guide at actions/pipeline/consumer-kit/docs/agents/release.md describes local-build configuration, signing, staging and dispatch.",
+      "needs": "The fixed caller release.yml and parts.github-release in .github/ci-config.yml with allowed-signers, the path of the SSH allowed signers file on the default branch. Use parts.github-release.release-kinds for separate tag patterns, local builds or retention. The schema fragment actions/pipeline/schema/v1/parts/github-release.json lists the settings. For an FS25 release, download actions/pipeline/fs25_testrunner.py from v1 and add fs25-testrunner-pass to the named kind's local-build.claims. The release guide at actions/pipeline/consumer-kit/docs/agents/release.md gives the command arguments and covers signing, staging and dispatch.",
       "applies": "A repository that publishes files as a GitHub release from signed tags.",
       "consumer_kit": "actions/pipeline/consumer-kit",
       "audience": "consumer"
