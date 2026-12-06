@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Fixture for the hosted fs25-verify job. -->
+<modDesc descVersion="1">
+    <iconFilename>tests/fixtures/fs25_verify/icon.dds</iconFilename>
+    <extraSourceFiles>
+        <sourceFile filename="tests/fixtures/fs25_verify/scripts/main.lua"/>
+    </extraSourceFiles>
+    <storeItems>
+        <storeItem xmlFilename="tests/fixtures/fs25_verify/items/item.xml"/>
+    </storeItems>
+</modDesc>

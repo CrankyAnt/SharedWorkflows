@@ -95,6 +95,18 @@ class PipelineInvocationTests(unittest.TestCase):
         )
         self.assertIn("powershell-test", workflow["jobs"]["verdict"]["needs"])
 
+    def test_fs25_package_verification_is_a_read_only_linux_job_with_no_secrets(self) -> None:
+        _, workflow = read_workflow(WORKFLOW)
+        job = workflow["jobs"]["fs25-verify"]
+        self.assertEqual("ubuntu-26.04", job["runs-on"])
+        self.assertEqual({"contents": "read"}, job["permissions"])
+        checkout = next(step for step in job["steps"] if step.get("uses", "").startswith("actions/checkout@"))
+        self.assertEqual("false", checkout["with"]["persist-credentials"])
+        self.assertNotRegex(json.dumps(job), r"secrets\.|github\.token|continue-on-error")
+        installer = next(tokens for tokens in script_invocations(WORKFLOW, "install_tools.py") if "luau-compile" in tokens)
+        options = install_tools.build_parser().parse_args(installer)
+        self.assertEqual(("linux-x64", ["luau-compile"]), (options.platform, options.tools))
+
     def test_an_edited_pull_request_runs_only_title_and_description_checks(self) -> None:
         _, workflow = read_workflow(WORKFLOW)
         plan_steps = {step["name"]: step for step in workflow["jobs"]["plan"]["steps"] if "name" in step}
@@ -178,7 +190,7 @@ class HygieneInvocationTests(PipelineFixture):
             for event in events:
                 with self.subTest(step=tokens[0], event=event):
                     parser.parse_args([tokens[0], *event, *[token for token in tokens[1:] if token != "$@"]])
-        install = script_invocations(WORKFLOW, "install_tools.py")
+        install = [tokens for tokens in script_invocations(WORKFLOW, "install_tools.py") if "luau-compile" not in tokens]
         self.assertEqual(5, len(install))
         key_args = install_tools.build_parser().parse_args(install[0])
         self.assertTrue(key_args.print_cache_key)

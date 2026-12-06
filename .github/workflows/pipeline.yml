@@ -435,6 +435,40 @@ jobs:
           msbuild-properties: ${{ matrix.project['msbuild-properties'] && toJSON(matrix.project['msbuild-properties']) || '' }}
           console-runner: ${{ matrix.project['console-runner'] == true }}
 
+  fs25-verify:
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.outputs.plan != '' && fromJSON(needs.plan.outputs.plan).parts['fs25-verify'].run }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: ${{ fromJSON(needs.plan.outputs.plan).timeouts['fs25-verify'] }}
+    permissions:
+      contents: read
+    steps:
+      - name: Load the FS25 checker from this workflow revision
+        id: fs25
+        uses: $/actions/fs25-verify
+      - name: Load the tool installer from this workflow revision
+        id: hygiene
+        uses: $/actions/repository-hygiene
+        with:
+          include-node-version: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event_name == 'repository_dispatch' && github.event.client_payload.sha || '' }}
+          persist-credentials: false
+      - name: Install pinned Luau
+        shell: bash
+        working-directory: ${{ runner.temp }}
+        env:
+          RESOURCE_PATH: ${{ steps.hygiene.outputs.path }}
+        run: PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" python3 "$RESOURCE_PATH/install_tools.py" --pins "$RESOURCE_PATH/pins.json" --platform linux-x64 --destination "$RUNNER_TEMP/fs25-tools" --tool luau-compile
+      - name: Verify the declared FS25 package
+        shell: bash
+        working-directory: ${{ runner.temp }}
+        env:
+          RESOURCE_PATH: ${{ steps.fs25.outputs.path }}
+          FILES: ${{ toJSON(fromJSON(needs.plan.outputs.plan).parts['fs25-verify'].config.files) }}
+        run: PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" python3 "$RESOURCE_PATH/verify.py" --root "$GITHUB_WORKSPACE" --files "$FILES" --luau "$RUNNER_TEMP/fs25-tools/luau-compile"
+
   node-test:
     needs: plan
     if: ${{ !cancelled() && needs.plan.outputs.plan != '' && fromJSON(needs.plan.outputs.plan).parts['node-test'].run }}
@@ -928,7 +962,7 @@ jobs:
           PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" python3 "$RESOURCE_PATH/plan.py" wait-for-code --head "$HEAD" --pull-request "$PULL_REQUEST" --workflow-ref "$WORKFLOW_REF" --run-id "$RUN_ID" --github-output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY"
 
   verdict:
-    needs: [plan, custom, dotnet-test, node-test, powershell-test, python-test, python-verify, repository-hygiene, suite-selection-jobs, suite-selection-results, wait-for-code]
+    needs: [plan, custom, dotnet-test, fs25-verify, node-test, powershell-test, python-test, python-verify, repository-hygiene, suite-selection-jobs, suite-selection-results, wait-for-code]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-slim
     timeout-minutes: ${{ fromJSON(needs.plan.outputs.plan || '{}').timeouts['verdict'] || 5 }}

@@ -106,6 +106,7 @@ LANGUAGE_STEP_PYTHON_TOOLS = {"python": ("ruff", "mypy")}
 PART_DIGEST_FOLDERS: dict[str, tuple[str, ...]] = {
     "custom": (),
     "dotnet-test": ("actions/dotnet-test",),
+    "fs25-verify": ("actions/fs25-verify",),
     "node-test": ("actions/node-test",),
     "powershell-test": ("actions/powershell-test",),
     "python-test": ("actions/python-tests",),
@@ -113,6 +114,7 @@ PART_DIGEST_FOLDERS: dict[str, tuple[str, ...]] = {
 }
 PART_DIGEST_FILES: dict[str, tuple[str, ...]] = {
     "custom": ("actions/pipeline/schema/v1/setups.json",),
+    "fs25-verify": ("actions/repository-hygiene/action.yml",),
 }
 PART_EXCLUDED_FOLDERS = ("consumer-kit",)
 HYGIENE_DIR = "actions/repository-hygiene"
@@ -541,7 +543,7 @@ def commit_digest_entries(root: Path, commit: str, pins_path: str = "actions/rep
             extra_files = PART_DIGEST_FILES.get(name, ())
             if (not require_complete and job is None and name not in timeouts
                     and not any(path.startswith(f"{folder}/") for folder in folders for path in blobs)
-                    and not any(path in blobs for path in extra_files)):
+                    and not (not folders and any(path in blobs for path in extra_files))):
                 # This commit predates the part. A partially present part still fails below.
                 continue
             part_files: dict[str, str] = {}

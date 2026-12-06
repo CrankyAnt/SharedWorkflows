@@ -61,6 +61,23 @@ class AssembledSchemaTests(unittest.TestCase):
                 self.assertIn(message, output)
 
 
+class Fs25SchemaTests(PipelineFixture):
+    def test_the_package_file_list_is_nonempty_unique_and_root_relative(self) -> None:
+        self.schemas = SCHEMAS
+        unsafe = ("", "/icon.dds", "C:/icon.dds", "../icon.dds", "./icon.dds", "assets/./icon.dds",
+                  "assets/../icon.dds", "assets//icon.dds", "assets/", "assets\\icon.dds")
+        for entries, valid in (
+            (["modDesc.xml", "assets/My icon.dds", "scripts/[main].lua"], True),
+            ([], False),
+            (["modDesc.xml", "modDesc.xml"], False),
+            *((["modDesc.xml", path], False) for path in unsafe),
+        ):
+            with self.subTest(entries=entries):
+                self.commit({CONFIGURATION: f"version: 1\nparts:\n  fs25-verify:\n    files: {json.dumps(entries)}\n"})
+                outcome = self.plan()
+                self.assertEqual(0 if valid else 1, outcome.status, outcome.summary)
+
+
 class LocalReleaseSchemaTests(unittest.TestCase):
     BASE = (
         "version: 1\n"

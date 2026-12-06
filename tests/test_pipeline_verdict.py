@@ -24,6 +24,25 @@ def needs(plan: str = "success", outputs: dict | None = None, **jobs: str) -> di
 
 
 class VerdictTests(PipelineFixture):
+    def test_the_fs25_verdict_requires_a_pass_only_when_the_package_check_is_selected(self) -> None:
+        self.schemas = SCHEMAS
+        self.commit({CONFIGURATION: "version: 1\nparts:\n  fs25-verify:\n    files: [modDesc.xml]\n",
+                     "modDesc.xml": "<modDesc/>\n"})
+        planned = self.plan()
+        self.assertEqual(0, planned.status, planned.summary)
+        self.assertTrue(planned.plan["parts"]["fs25-verify"]["run"])
+        for result in ("success", "failure", "timed_out", "cancelled", "skipped", None):
+            with self.subTest(result=result):
+                job = {} if result is None else {"fs25_verify": result}
+                outcome = self.verdict(needs(outputs=planned.outputs, repository_hygiene="success", **job))
+                self.assertEqual(0 if result == "success" else 1, outcome.status, outcome.summary)
+        self.commit({CONFIGURATION: "version: 1\n"})
+        unselected = self.plan()
+        self.assertEqual(0, unselected.status, unselected.summary)
+        self.assertFalse(unselected.plan["parts"]["fs25-verify"]["run"])
+        self.assertEqual(0, self.verdict(needs(outputs=unselected.outputs, repository_hygiene="success",
+                                               fs25_verify="skipped")).status)
+
     def test_a_failed_or_missing_powershell_job_fails_the_real_plan_s_verdict(self) -> None:
         self.schemas = SCHEMAS
         self.commit({CONFIGURATION: "version: 1\nparts:\n  powershell-test:\n    scripts: [{script: check.ps1, paths: []}]\n",

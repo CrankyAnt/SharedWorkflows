@@ -1,0 +1,14 @@
+name: Shared FS25 verification resources
+description: Expose the mod package checker from the running workflow revision.
+outputs:
+  path:
+    description: Absolute path to the FS25 verification part folder.
+    value: ${{ steps.resources.outputs.path }}
+runs:
+  using: composite
+  steps:
+    - id: resources
+      shell: bash
+      env:
+        RESOURCE_PATH: ${{ github.action_path }}
+      run: printf 'path=%s\n' "$RESOURCE_PATH" >> "$GITHUB_OUTPUT"

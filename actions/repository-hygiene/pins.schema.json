@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/CrankyAnt/SharedWorkflows/actions/repository-hygiene/pins.schema.json",
   "title": "CI tool pins",
-  "description": "Every exact tool pin the shared workflows use. A tool's release tag is v{version}; {version} in an asset, binary or checksums name is replaced by the tool's version.",
+  "description": "Every exact tool pin the shared workflows use. In asset, binary and checksums names, {version} expands to the tool's version.",
   "type": "object",
   "required": ["node", "tools"],
   "additionalProperties": false,
@@ -63,7 +63,13 @@
           "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"
         },
         "version": {
-          "$ref": "#/$defs/version"
+          "type": "string",
+          "pattern": "^[0-9]+\\.[0-9]+(?:\\.[0-9]+)?$"
+        },
+        "tag-prefix": {
+          "description": "The prefix before the version in the GitHub release tag. Use an empty string when the release tag is the bare version.",
+          "enum": ["", "v"],
+          "default": "v"
         },
         "checksums": {
           "description": "The release asset that lists sha256 values, or null when the upstream publishes none and the updater computes each sha256 from the download.",

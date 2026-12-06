@@ -64,25 +64,25 @@
       "entry_durations": {
         "tests/test_ci_policy_action_pins.py": 0.58,
         "tests/test_ci_policy_additions.py": 0.54,
-        "tests/test_ci_policy_auto_merge_caller.py": 0.65,
+        "tests/test_ci_policy_auto_merge_caller.py": 0.42,
         "tests/test_ci_policy_automation.py": 1.43,
-        "tests/test_ci_policy_catalogue.py": 1.25,
-        "tests/test_ci_policy_entry_files.py": 0.49,
+        "tests/test_ci_policy_catalogue.py": 0.84,
+        "tests/test_ci_policy_entry_files.py": 0.75,
         "tests/test_ci_policy_etw_consumer.py": 0.91,
         "tests/test_ci_policy_fixed_callers.py": 0.54,
         "tests/test_ci_policy_full_recording.py": 0.79,
-        "tests/test_ci_policy_hygiene_caller.py": 0.86,
+        "tests/test_ci_policy_hygiene_caller.py": 0.54,
         "tests/test_ci_policy_hygiene_promotion.py": 0.68,
-        "tests/test_ci_policy_hygiene_promotion_surface.py": 0.54,
+        "tests/test_ci_policy_hygiene_promotion_surface.py": 0.75,
         "tests/test_ci_policy_hygiene_updater.py": 0.55,
-        "tests/test_ci_policy_hygiene_validate.py": 0.84,
+        "tests/test_ci_policy_hygiene_validate.py": 0.48,
         "tests/test_ci_policy_measurement.py": 1.07,
-        "tests/test_ci_policy_off_path_runners.py": 0.45,
+        "tests/test_ci_policy_off_path_runners.py": 0.74,
         "tests/test_ci_policy_pipeline.py": 3.0,
-        "tests/test_ci_policy_pipeline_parts.py": 0.66,
+        "tests/test_ci_policy_pipeline_parts.py": 0.49,
         "tests/test_ci_policy_publication.py": 0.67,
         "tests/test_ci_policy_publication_document.py": 0.71,
-        "tests/test_ci_policy_python_language_step.py": 0.54,
+        "tests/test_ci_policy_python_language_step.py": 0.92,
         "tests/test_ci_policy_python_tests_caller.py": 0.72,
         "tests/test_ci_policy_recording_action.py": 0.54,
         "tests/test_ci_policy_release.py": 0.73,
@@ -92,7 +92,7 @@
         "tests/test_ci_policy_sync.py": 1.02,
         "tests/test_ci_policy_temporary_files.py": 2.24,
         "tests/test_ci_policy_tool_pins.py": 0.68,
-        "tests/test_ci_policy_zizmor.py": 0.85
+        "tests/test_ci_policy_zizmor.py": 0.42
       },
       "entry_selection": true,
       "paths": [
@@ -120,6 +120,8 @@
         "actions/dependabot-auto-merge/consumer-kit/README.md",
         "actions/dotnet-test/action.yml",
         "actions/dotnet-test/dotnet_test.py",
+        "actions/fs25-verify/action.yml",
+        "actions/fs25-verify/verify.py",
         "actions/issue-title/action.yml",
         "actions/issue-title/issue_title.py",
         "actions/measurement/action.yml",
@@ -149,6 +151,7 @@
         "actions/pipeline/schema/v1/parts/custom.json",
         "actions/pipeline/schema/v1/parts/dependabot-auto-merge.json",
         "actions/pipeline/schema/v1/parts/dotnet-test.json",
+        "actions/pipeline/schema/v1/parts/fs25-verify.json",
         "actions/pipeline/schema/v1/parts/full-recording.json",
         "actions/pipeline/schema/v1/parts/github-release.json",
         "actions/pipeline/schema/v1/parts/issue-title.json",
@@ -297,6 +300,7 @@
         "tests/test_dependabot_auto_merge_action.py",
         "tests/test_dotnet_test.py",
         "tests/test_etw_consumer_build.py",
+        "tests/test_fs25_verify.py",
         "tests/test_hygiene_actionlint.py",
         "tests/test_hygiene_changes.py",
         "tests/test_hygiene_dependabot_coverage.py",
@@ -433,6 +437,7 @@
           "actions/pipeline/schema/v1/parts/custom.json",
           "actions/pipeline/schema/v1/parts/dependabot-auto-merge.json",
           "actions/pipeline/schema/v1/parts/dotnet-test.json",
+          "actions/pipeline/schema/v1/parts/fs25-verify.json",
           "actions/pipeline/schema/v1/parts/full-recording.json",
           "actions/pipeline/schema/v1/parts/github-release.json",
           "actions/pipeline/schema/v1/parts/issue-title.json",
@@ -456,6 +461,7 @@
           "actions/pipeline/schema/v1/parts/custom.json",
           "actions/pipeline/schema/v1/parts/dependabot-auto-merge.json",
           "actions/pipeline/schema/v1/parts/dotnet-test.json",
+          "actions/pipeline/schema/v1/parts/fs25-verify.json",
           "actions/pipeline/schema/v1/parts/full-recording.json",
           "actions/pipeline/schema/v1/parts/github-release.json",
           "actions/pipeline/schema/v1/parts/issue-title.json",
@@ -612,6 +618,7 @@
           "actions/pipeline/schema/v1/parts/custom.json",
           "actions/pipeline/schema/v1/parts/dependabot-auto-merge.json",
           "actions/pipeline/schema/v1/parts/dotnet-test.json",
+          "actions/pipeline/schema/v1/parts/fs25-verify.json",
           "actions/pipeline/schema/v1/parts/full-recording.json",
           "actions/pipeline/schema/v1/parts/github-release.json",
           "actions/pipeline/schema/v1/parts/issue-title.json",
@@ -624,6 +631,7 @@
           "actions/pipeline/schema/v1/setups.json",
           "actions/pipeline/timeouts.json",
           "actions/repository-hygiene/dependabot_coverage.py",
+          "actions/repository-hygiene/pins.json",
           "actions/repository-hygiene/promote_v1.py",
           "actions/suite-selection/ci_definition.py",
           "tests/ci_policy_support.py",
@@ -682,6 +690,8 @@
           "actions/dependabot-auto-merge/auto_merge.py",
           "actions/dotnet-test/action.yml",
           "actions/dotnet-test/dotnet_test.py",
+          "actions/fs25-verify/action.yml",
+          "actions/fs25-verify/verify.py",
           "actions/issue-title/action.yml",
           "actions/issue-title/issue_title.py",
           "actions/measurement/action.yml",
@@ -959,6 +969,7 @@
           "tests/test_dependabot_auto_merge_action.py",
           "tests/test_dotnet_test.py",
           "tests/test_etw_consumer_build.py",
+          "tests/test_fs25_verify.py",
           "tests/test_hygiene_actionlint.py",
           "tests/test_hygiene_changes.py",
           "tests/test_hygiene_dependabot_coverage.py",
@@ -1088,6 +1099,8 @@
         "actions/dependabot-auto-merge/consumer-kit/**",
         "actions/dotnet-test",
         "actions/dotnet-test/**",
+        "actions/fs25-verify",
+        "actions/fs25-verify/**",
         "actions/issue-title",
         "actions/issue-title/**",
         "actions/measurement",
@@ -1118,6 +1131,7 @@
         "actions/pipeline/schema/v1/parts/custom.json/**",
         "actions/pipeline/schema/v1/parts/dependabot-auto-merge.json/**",
         "actions/pipeline/schema/v1/parts/dotnet-test.json/**",
+        "actions/pipeline/schema/v1/parts/fs25-verify.json/**",
         "actions/pipeline/schema/v1/parts/full-recording.json/**",
         "actions/pipeline/schema/v1/parts/github-release.json/**",
         "actions/pipeline/schema/v1/parts/issue-title.json/**",
@@ -1173,6 +1187,7 @@
         "tests/test_dependabot_auto_merge*.py/**",
         "tests/test_dotnet_test.py/**",
         "tests/test_etw_consumer_build.py/**",
+        "tests/test_fs25_verify.py/**",
         "tests/test_hygiene_*.py",
         "tests/test_hygiene_*.py/**",
         "tests/test_measurement.py/**",
@@ -1216,6 +1231,7 @@
           "actions/dependabot-auto-merge/**",
           "actions/dependabot-auto-merge/consumer-kit/**",
           "actions/dotnet-test/**",
+          "actions/fs25-verify/**",
           "actions/issue-title/**",
           "actions/measurement/**",
           "actions/measurement/caller.yml/**",
@@ -1233,6 +1249,7 @@
           "actions/pipeline/schema/v1/parts/custom.json/**",
           "actions/pipeline/schema/v1/parts/dependabot-auto-merge.json/**",
           "actions/pipeline/schema/v1/parts/dotnet-test.json/**",
+          "actions/pipeline/schema/v1/parts/fs25-verify.json/**",
           "actions/pipeline/schema/v1/parts/full-recording.json/**",
           "actions/pipeline/schema/v1/parts/github-release.json/**",
           "actions/pipeline/schema/v1/parts/issue-title.json/**",
@@ -1285,6 +1302,7 @@
           "actions/dependabot-auto-merge",
           "actions/dependabot-auto-merge/consumer-kit",
           "actions/dotnet-test",
+          "actions/fs25-verify",
           "actions/issue-title",
           "actions/measurement",
           "actions/node-test",
@@ -1338,6 +1356,7 @@
           "actions/dependabot-auto-merge/consumer-kit",
           "actions/dependabot-auto-merge/consumer-kit/**",
           "actions/dotnet-test/**",
+          "actions/fs25-verify/**",
           "actions/issue-title/**",
           "actions/measurement/**",
           "actions/node-test/**",
@@ -1372,6 +1391,7 @@
           "tests/test_dependabot_auto_merge*.py/**",
           "tests/test_dotnet_test.py/**",
           "tests/test_etw_consumer_build.py/**",
+          "tests/test_fs25_verify.py/**",
           "tests/test_hygiene_*.py",
           "tests/test_hygiene_*.py/**",
           "tests/test_measurement.py/**",
@@ -1491,6 +1511,14 @@
         },
         {
           "path": "actions/dotnet-test/consumer-kit",
+          "kind": "any"
+        },
+        {
+          "path": "actions/fs25-verify",
+          "kind": "any"
+        },
+        {
+          "path": "actions/fs25-verify/consumer-kit",
           "kind": "any"
         },
         {
@@ -2562,6 +2590,10 @@
           "kind": "any"
         },
         {
+          "path": "tests/test_fs25_verify.py",
+          "kind": "any"
+        },
+        {
           "path": "tests/test_measurement.py",
           "kind": "any"
         },
@@ -2894,6 +2926,10 @@
           },
           {
             "path": "actions/dotnet-test",
+            "kind": "any"
+          },
+          {
+            "path": "actions/fs25-verify",
             "kind": "any"
           },
           {
@@ -4559,6 +4595,10 @@
             "kind": "any"
           },
           {
+            "path": "actions/fs25-verify",
+            "kind": "any"
+          },
+          {
             "path": "actions/issue-title",
             "kind": "any"
           },
@@ -4937,6 +4977,10 @@
             "kind": "any"
           },
           {
+            "path": "tests/test_fs25_verify.py",
+            "kind": "any"
+          },
+          {
             "path": "tests/test_measurement.py",
             "kind": "any"
           },
@@ -5254,6 +5298,10 @@
         "tests/test_ci_policy_zizmor.py": [
           {
             "path": "actions/dotnet-test/consumer-kit",
+            "kind": "any"
+          },
+          {
+            "path": "actions/fs25-verify/consumer-kit",
             "kind": "any"
           },
           {
@@ -5691,7 +5739,7 @@
         "python"
       ],
       "entry_durations": {
-        "tests/test_dependabot_auto_merge.py": 0.8,
+        "tests/test_dependabot_auto_merge.py": 1.11,
         "tests/test_dependabot_auto_merge_action.py": 0.57
       },
       "entry_selection": true,
@@ -5959,13 +6007,13 @@
       ],
       "entry_durations": {
         "tests/test_consumer_kit_automation_additions.py": 50.36,
-        "tests/test_consumer_kit_automation_full_recording.py": 6.95,
+        "tests/test_consumer_kit_automation_full_recording.py": 4.78,
         "tests/test_consumer_kit_fixed_callers.py": 0.67,
-        "tests/test_consumer_kit_install_by_need.py": 0.69,
+        "tests/test_consumer_kit_install_by_need.py": 0.87,
         "tests/test_consumer_kit_own_dependabot.py": 0.64,
         "tests/test_consumer_kit_publication.py": 0.61,
         "tests/test_consumer_kit_templates.py": 0.62,
-        "tests/test_consumer_kit_validation_workflow.py": 1.68
+        "tests/test_consumer_kit_validation_workflow.py": 1.16
       },
       "entry_selection": true,
       "paths": [
@@ -6223,6 +6271,14 @@
         },
         {
           "path": "actions/dotnet-test/consumer-kit/publication-checks.yml",
+          "kind": "any"
+        },
+        {
+          "path": "actions/fs25-verify/consumer-kit",
+          "kind": "any"
+        },
+        {
+          "path": "actions/fs25-verify/consumer-kit/publication-checks.yml",
           "kind": "any"
         },
         {
@@ -7147,6 +7203,14 @@
             "kind": "any"
           },
           {
+            "path": "actions/fs25-verify/consumer-kit",
+            "kind": "any"
+          },
+          {
+            "path": "actions/fs25-verify/consumer-kit/publication-checks.yml",
+            "kind": "any"
+          },
+          {
             "path": "actions/issue-title/consumer-kit",
             "kind": "any"
           },
@@ -7616,29 +7680,29 @@
         "python"
       ],
       "entry_durations": {
-        "tests/test_suite_selection.py": 4.63,
-        "tests/test_suite_selection_caller_entries.py": 12.93,
+        "tests/test_suite_selection.py": 11.16,
+        "tests/test_suite_selection_caller_entries.py": 16.54,
         "tests/test_suite_selection_ci_step_precision.py": 5.48,
-        "tests/test_suite_selection_code_boundary.py": 0.63,
+        "tests/test_suite_selection_code_boundary.py": 0.45,
         "tests/test_suite_selection_part_boundary.py": 0.49,
-        "tests/test_suite_selection_recording_apply.py": 62.6,
+        "tests/test_suite_selection_recording_apply.py": 81.85,
         "tests/test_suite_selection_recording_check.py": 57.77,
         "tests/test_suite_selection_recording_classification.py": 12.49,
         "tests/test_suite_selection_recording_etw.py": 27.12,
-        "tests/test_suite_selection_recording_full.py": 27.75,
+        "tests/test_suite_selection_recording_full.py": 40.05,
         "tests/test_suite_selection_recording_full_close.py": 6.97,
         "tests/test_suite_selection_recording_lookups.py": 1.87,
-        "tests/test_suite_selection_recording_pathspecs.py": 17.58,
-        "tests/test_suite_selection_recording_setups.py": 23.86,
+        "tests/test_suite_selection_recording_pathspecs.py": 30.18,
+        "tests/test_suite_selection_recording_setups.py": 30.63,
         "tests/test_suite_selection_reuse.py": 45.44,
-        "tests/test_suite_selection_reuse_decisions.py": 53.41,
-        "tests/test_suite_selection_reuse_lookup.py": 34.23,
+        "tests/test_suite_selection_reuse_decisions.py": 33.81,
+        "tests/test_suite_selection_reuse_lookup.py": 23.07,
         "tests/test_suite_selection_rules.py": 28.88,
-        "tests/test_suite_selection_setups.py": 4.81,
+        "tests/test_suite_selection_setups.py": 8.73,
         "tests/test_suite_selection_shards.py": 14.06,
         "tests/test_suite_selection_unrecorded.py": 109.22,
-        "tests/test_suite_selection_workflow.py": 2.23,
-        "tests/test_suite_selection_workflow_reader.py": 0.64
+        "tests/test_suite_selection_workflow.py": 3.36,
+        "tests/test_suite_selection_workflow_reader.py": 0.83
       },
       "entry_selection": true,
       "paths": [
@@ -7648,6 +7712,8 @@
         ".github/workflows/suite-jobs.yml",
         "actions/dotnet-test/action.yml",
         "actions/dotnet-test/dotnet_test.py",
+        "actions/fs25-verify/action.yml",
+        "actions/fs25-verify/verify.py",
         "actions/node-test/action.yml",
         "actions/node-test/node_test.py",
         "actions/pipeline/action.yml",
@@ -7672,6 +7738,7 @@
         "actions/pipeline/schema/v1/parts/custom.json",
         "actions/pipeline/schema/v1/parts/dependabot-auto-merge.json",
         "actions/pipeline/schema/v1/parts/dotnet-test.json",
+        "actions/pipeline/schema/v1/parts/fs25-verify.json",
         "actions/pipeline/schema/v1/parts/full-recording.json",
         "actions/pipeline/schema/v1/parts/github-release.json",
         "actions/pipeline/schema/v1/parts/issue-title.json",
@@ -8574,6 +8641,7 @@
           "actions/pipeline/schema/v1/parts/custom.json",
           "actions/pipeline/schema/v1/parts/dependabot-auto-merge.json",
           "actions/pipeline/schema/v1/parts/dotnet-test.json",
+          "actions/pipeline/schema/v1/parts/fs25-verify.json",
           "actions/pipeline/schema/v1/parts/full-recording.json",
           "actions/pipeline/schema/v1/parts/github-release.json",
           "actions/pipeline/schema/v1/parts/issue-title.json",
@@ -8642,6 +8710,8 @@
           ".github/workflows/suite-jobs.yml",
           "actions/dotnet-test/action.yml",
           "actions/dotnet-test/dotnet_test.py",
+          "actions/fs25-verify/action.yml",
+          "actions/fs25-verify/verify.py",
           "actions/node-test/action.yml",
           "actions/node-test/node_test.py",
           "actions/pipeline/action.yml",
@@ -8666,6 +8736,7 @@
           "actions/pipeline/schema/v1/parts/custom.json",
           "actions/pipeline/schema/v1/parts/dependabot-auto-merge.json",
           "actions/pipeline/schema/v1/parts/dotnet-test.json",
+          "actions/pipeline/schema/v1/parts/fs25-verify.json",
           "actions/pipeline/schema/v1/parts/full-recording.json",
           "actions/pipeline/schema/v1/parts/github-release.json",
           "actions/pipeline/schema/v1/parts/issue-title.json",
@@ -8805,6 +8876,8 @@
           ".github/workflows/suite-jobs.yml",
           "actions/dotnet-test/action.yml",
           "actions/dotnet-test/dotnet_test.py",
+          "actions/fs25-verify/action.yml",
+          "actions/fs25-verify/verify.py",
           "actions/node-test/action.yml",
           "actions/node-test/node_test.py",
           "actions/pipeline/schema/v1/setups.json",
@@ -8836,6 +8909,7 @@
           "actions/recording/stdlib_module_names.json",
           "actions/recording/stdlib_names.py",
           "actions/recording/toolchain_probes.json",
+          "actions/repository-hygiene/action.yml",
           "actions/repository-hygiene/dependabot_coverage.py",
           "actions/repository-hygiene/hygiene.py",
           "actions/repository-hygiene/install_tools.py",
@@ -8905,6 +8979,7 @@
         ".github/workflows/suite-jobs.yml/**",
         "actions/dotnet-test",
         "actions/dotnet-test/action.yml/**",
+        "actions/fs25-verify",
         "actions/node-test",
         "actions/node-test/action.yml/**",
         "actions/pipeline",
@@ -9079,6 +9154,7 @@
         "tests/test_dependabot_auto_merge*.py/**",
         "tests/test_dotnet_test.py/**",
         "tests/test_etw_consumer_build.py/**",
+        "tests/test_fs25_verify.py/**",
         "tests/test_hygiene_*.py",
         "tests/test_hygiene_*.py/**",
         "tests/test_measurement.py/**",
@@ -9282,6 +9358,7 @@
         ],
         "tests/test_suite_selection_reuse.py": [
           "actions/dotnet-test",
+          "actions/fs25-verify",
           "actions/node-test",
           "actions/pipeline",
           "actions/pipeline/consumer-kit",
@@ -9306,6 +9383,7 @@
         ],
         "tests/test_suite_selection_unrecorded.py": [
           "actions/dotnet-test",
+          "actions/fs25-verify",
           "actions/node-test",
           "actions/powershell-test",
           "actions/python-language-step",
@@ -9345,6 +9423,7 @@
           "tests/test_dependabot_auto_merge*.py/**",
           "tests/test_dotnet_test.py/**",
           "tests/test_etw_consumer_build.py/**",
+          "tests/test_fs25_verify.py/**",
           "tests/test_hygiene_*.py",
           "tests/test_hygiene_*.py/**",
           "tests/test_measurement.py/**",
@@ -9902,6 +9981,10 @@
         },
         {
           "path": "tests/test_etw_consumer_build.py",
+          "kind": "any"
+        },
+        {
+          "path": "tests/test_fs25_verify.py",
           "kind": "any"
         },
         {
@@ -14022,6 +14105,10 @@
             "kind": "any"
           },
           {
+            "path": "tests/test_fs25_verify.py",
+            "kind": "any"
+          },
+          {
             "path": "tests/test_measurement.py",
             "kind": "any"
           },
@@ -14505,7 +14592,7 @@
         "tests/test_hygiene_actionlint.py": 3.62,
         "tests/test_hygiene_changes.py": 57.56,
         "tests/test_hygiene_dependabot_coverage.py": 6.52,
-        "tests/test_hygiene_gitleaks.py": 19.56,
+        "tests/test_hygiene_gitleaks.py": 13.28,
         "tests/test_hygiene_installer.py": 19.39,
         "tests/test_hygiene_link_check.py": 7.52,
         "tests/test_hygiene_pin_updater.py": 2.19,
@@ -14763,6 +14850,10 @@
         ]
       },
       "existence_reads": [
+        {
+          "path": "<unknown>",
+          "kind": "any"
+        },
         {
           "path": "actions",
           "kind": "directory"
@@ -16205,6 +16296,10 @@
         ],
         "tests/test_hygiene_repository_hygiene.py": [
           {
+            "path": "<unknown>",
+            "kind": "any"
+          },
+          {
             "path": "actions",
             "kind": "directory"
           },
@@ -17308,6 +17403,8 @@
         ".github/workflows/suite-jobs.yml",
         "actions/dotnet-test/action.yml",
         "actions/dotnet-test/dotnet_test.py",
+        "actions/fs25-verify/action.yml",
+        "actions/fs25-verify/verify.py",
         "actions/node-test/action.yml",
         "actions/node-test/node_test.py",
         "actions/pipeline/schema/v1/setups.json",
@@ -17339,6 +17436,7 @@
         "actions/recording/stdlib_module_names.json",
         "actions/recording/stdlib_names.py",
         "actions/recording/toolchain_probes.json",
+        "actions/repository-hygiene/action.yml",
         "actions/repository-hygiene/dependabot_coverage.py",
         "actions/repository-hygiene/hygiene.py",
         "actions/repository-hygiene/install_tools.py",
@@ -17357,6 +17455,7 @@
       "directory_memberships": [
         ".",
         "actions/dotnet-test",
+        "actions/fs25-verify",
         "actions/node-test",
         "actions/powershell-test",
         "actions/python-language-step",
@@ -17881,21 +17980,21 @@
         "python"
       ],
       "entry_durations": {
-        "tests/test_pipeline_automation_invocations.py": 1.51,
+        "tests/test_pipeline_automation_invocations.py": 2.13,
         "tests/test_pipeline_callers.py": 25.83,
         "tests/test_pipeline_custom.py": 5.73,
         "tests/test_pipeline_dependabot.py": 8.13,
         "tests/test_pipeline_issue_title.py": 11.87,
-        "tests/test_pipeline_parts.py": 21.37,
+        "tests/test_pipeline_parts.py": 15.46,
         "tests/test_pipeline_plan.py": 26.82,
         "tests/test_pipeline_powershell_test_job.py": 17.12,
         "tests/test_pipeline_register.py": 35.94,
         "tests/test_pipeline_release.py": 99.25,
-        "tests/test_pipeline_release_local_submission.py": 9.3,
-        "tests/test_pipeline_schema.py": 6.75,
+        "tests/test_pipeline_release_local_submission.py": 6.64,
+        "tests/test_pipeline_schema.py": 9.1,
         "tests/test_pipeline_steps_shell.py": 13.29,
-        "tests/test_pipeline_verdict.py": 3.46,
-        "tests/test_pipeline_workflow.py": 8.09
+        "tests/test_pipeline_verdict.py": 2.22,
+        "tests/test_pipeline_workflow.py": 16.11
       },
       "entry_selection": true,
       "paths": [
@@ -17929,6 +18028,7 @@
         "actions/pipeline/schema/v1/parts/custom.json",
         "actions/pipeline/schema/v1/parts/dependabot-auto-merge.json",
         "actions/pipeline/schema/v1/parts/dotnet-test.json",
+        "actions/pipeline/schema/v1/parts/fs25-verify.json",
         "actions/pipeline/schema/v1/parts/full-recording.json",
         "actions/pipeline/schema/v1/parts/github-release.json",
         "actions/pipeline/schema/v1/parts/issue-title.json",
@@ -18006,6 +18106,7 @@
           "actions/pipeline/schema/v1/parts/custom.json",
           "actions/pipeline/schema/v1/parts/dependabot-auto-merge.json",
           "actions/pipeline/schema/v1/parts/dotnet-test.json",
+          "actions/pipeline/schema/v1/parts/fs25-verify.json",
           "actions/pipeline/schema/v1/parts/full-recording.json",
           "actions/pipeline/schema/v1/parts/github-release.json",
           "actions/pipeline/schema/v1/parts/issue-title.json",
@@ -18052,6 +18153,7 @@
           "actions/pipeline/schema/v1/parts/custom.json",
           "actions/pipeline/schema/v1/parts/dependabot-auto-merge.json",
           "actions/pipeline/schema/v1/parts/dotnet-test.json",
+          "actions/pipeline/schema/v1/parts/fs25-verify.json",
           "actions/pipeline/schema/v1/parts/full-recording.json",
           "actions/pipeline/schema/v1/parts/github-release.json",
           "actions/pipeline/schema/v1/parts/issue-title.json",
@@ -18079,6 +18181,7 @@
           "actions/pipeline/schema/v1/parts/custom.json",
           "actions/pipeline/schema/v1/parts/dependabot-auto-merge.json",
           "actions/pipeline/schema/v1/parts/dotnet-test.json",
+          "actions/pipeline/schema/v1/parts/fs25-verify.json",
           "actions/pipeline/schema/v1/parts/full-recording.json",
           "actions/pipeline/schema/v1/parts/github-release.json",
           "actions/pipeline/schema/v1/parts/issue-title.json",
@@ -18120,6 +18223,7 @@
           "actions/pipeline/schema/v1/parts/custom.json",
           "actions/pipeline/schema/v1/parts/dependabot-auto-merge.json",
           "actions/pipeline/schema/v1/parts/dotnet-test.json",
+          "actions/pipeline/schema/v1/parts/fs25-verify.json",
           "actions/pipeline/schema/v1/parts/full-recording.json",
           "actions/pipeline/schema/v1/parts/github-release.json",
           "actions/pipeline/schema/v1/parts/issue-title.json",
@@ -18149,6 +18253,7 @@
           "actions/pipeline/schema/v1/parts/custom.json",
           "actions/pipeline/schema/v1/parts/dependabot-auto-merge.json",
           "actions/pipeline/schema/v1/parts/dotnet-test.json",
+          "actions/pipeline/schema/v1/parts/fs25-verify.json",
           "actions/pipeline/schema/v1/parts/full-recording.json",
           "actions/pipeline/schema/v1/parts/github-release.json",
           "actions/pipeline/schema/v1/parts/issue-title.json",
@@ -18189,6 +18294,7 @@
           "actions/pipeline/schema/v1/parts/custom.json",
           "actions/pipeline/schema/v1/parts/dependabot-auto-merge.json",
           "actions/pipeline/schema/v1/parts/dotnet-test.json",
+          "actions/pipeline/schema/v1/parts/fs25-verify.json",
           "actions/pipeline/schema/v1/parts/full-recording.json",
           "actions/pipeline/schema/v1/parts/github-release.json",
           "actions/pipeline/schema/v1/parts/issue-title.json",
@@ -18219,6 +18325,7 @@
           "actions/pipeline/schema/v1/parts/custom.json",
           "actions/pipeline/schema/v1/parts/dependabot-auto-merge.json",
           "actions/pipeline/schema/v1/parts/dotnet-test.json",
+          "actions/pipeline/schema/v1/parts/fs25-verify.json",
           "actions/pipeline/schema/v1/parts/full-recording.json",
           "actions/pipeline/schema/v1/parts/github-release.json",
           "actions/pipeline/schema/v1/parts/issue-title.json",
@@ -18259,6 +18366,7 @@
           "actions/pipeline/schema/v1/parts/custom.json",
           "actions/pipeline/schema/v1/parts/dependabot-auto-merge.json",
           "actions/pipeline/schema/v1/parts/dotnet-test.json",
+          "actions/pipeline/schema/v1/parts/fs25-verify.json",
           "actions/pipeline/schema/v1/parts/full-recording.json",
           "actions/pipeline/schema/v1/parts/github-release.json",
           "actions/pipeline/schema/v1/parts/issue-title.json",
@@ -18288,6 +18396,7 @@
           "actions/pipeline/schema/v1/parts/custom.json",
           "actions/pipeline/schema/v1/parts/dependabot-auto-merge.json",
           "actions/pipeline/schema/v1/parts/dotnet-test.json",
+          "actions/pipeline/schema/v1/parts/fs25-verify.json",
           "actions/pipeline/schema/v1/parts/full-recording.json",
           "actions/pipeline/schema/v1/parts/github-release.json",
           "actions/pipeline/schema/v1/parts/issue-title.json",
@@ -18327,6 +18436,7 @@
           "actions/pipeline/schema/v1/parts/custom.json",
           "actions/pipeline/schema/v1/parts/dependabot-auto-merge.json",
           "actions/pipeline/schema/v1/parts/dotnet-test.json",
+          "actions/pipeline/schema/v1/parts/fs25-verify.json",
           "actions/pipeline/schema/v1/parts/full-recording.json",
           "actions/pipeline/schema/v1/parts/github-release.json",
           "actions/pipeline/schema/v1/parts/issue-title.json",
@@ -18352,6 +18462,7 @@
           "actions/pipeline/schema/v1/parts/custom.json",
           "actions/pipeline/schema/v1/parts/dependabot-auto-merge.json",
           "actions/pipeline/schema/v1/parts/dotnet-test.json",
+          "actions/pipeline/schema/v1/parts/fs25-verify.json",
           "actions/pipeline/schema/v1/parts/full-recording.json",
           "actions/pipeline/schema/v1/parts/github-release.json",
           "actions/pipeline/schema/v1/parts/issue-title.json",
@@ -21747,12 +21858,8 @@
           ".": [
             "tests"
           ],
-          "actions/pipeline": [
-            "tests"
-          ],
           "actions/repository-hygiene": [
-            "local_submission",
-            "tests"
+            "local_submission"
           ]
         },
         "tests/test_pipeline_schema.py": {
@@ -21823,6 +21930,7 @@
         "actions/pipeline/schema/v1/parts/custom.json",
         "actions/pipeline/schema/v1/parts/dependabot-auto-merge.json",
         "actions/pipeline/schema/v1/parts/dotnet-test.json",
+        "actions/pipeline/schema/v1/parts/fs25-verify.json",
         "actions/pipeline/schema/v1/parts/full-recording.json",
         "actions/pipeline/schema/v1/parts/github-release.json",
         "actions/pipeline/schema/v1/parts/issue-title.json",
@@ -21860,6 +21968,7 @@
           "actions/pipeline/schema/v1/parts/custom.json",
           "actions/pipeline/schema/v1/parts/dependabot-auto-merge.json",
           "actions/pipeline/schema/v1/parts/dotnet-test.json",
+          "actions/pipeline/schema/v1/parts/fs25-verify.json",
           "actions/pipeline/schema/v1/parts/full-recording.json",
           "actions/pipeline/schema/v1/parts/github-release.json",
           "actions/pipeline/schema/v1/parts/issue-title.json",
@@ -21897,6 +22006,7 @@
           "actions/pipeline/schema/v1/parts/custom.json",
           "actions/pipeline/schema/v1/parts/dependabot-auto-merge.json",
           "actions/pipeline/schema/v1/parts/dotnet-test.json",
+          "actions/pipeline/schema/v1/parts/fs25-verify.json",
           "actions/pipeline/schema/v1/parts/full-recording.json",
           "actions/pipeline/schema/v1/parts/github-release.json",
           "actions/pipeline/schema/v1/parts/issue-title.json",
@@ -23016,6 +23126,111 @@
       }
     },
     {
+      "name": "fs25-verify",
+      "entries": [
+        "tests/test_fs25_verify.py"
+      ],
+      "command": [
+        "python3",
+        "-m",
+        "unittest",
+        "-v"
+      ],
+      "setups": [
+        "python"
+      ],
+      "entry_durations": {
+        "tests/test_fs25_verify.py": 9.55
+      },
+      "paths": [
+        "actions/fs25-verify/verify.py",
+        "tests/fixtures/fs25_verify/icon.dds",
+        "tests/fixtures/fs25_verify/items/item.i3d",
+        "tests/fixtures/fs25_verify/items/item.xml",
+        "tests/fixtures/fs25_verify/modDesc.xml",
+        "tests/fixtures/fs25_verify/scripts/main.lua",
+        "tests/temporary_support.py",
+        "tests/test_fs25_verify.py"
+      ],
+      "directory_memberships": [
+        "tests/fixtures/fs25_verify",
+        "tests/fixtures/fs25_verify/items",
+        "tests/fixtures/fs25_verify/scripts"
+      ],
+      "existence_reads": [
+        {
+          "path": "actions",
+          "kind": "directory"
+        },
+        {
+          "path": "actions/fs25-verify",
+          "kind": "directory"
+        },
+        {
+          "path": "tests",
+          "kind": "directory"
+        },
+        {
+          "path": "tests/__init__.abi3.so",
+          "kind": "any"
+        },
+        {
+          "path": "tests/__init__.cpython-313-x86_64-linux-gnu.so",
+          "kind": "any"
+        },
+        {
+          "path": "tests/__init__.py",
+          "kind": "any"
+        },
+        {
+          "path": "tests/__init__.so",
+          "kind": "any"
+        },
+        {
+          "path": "tests/temporary_support",
+          "kind": "directory"
+        },
+        {
+          "path": "tests/temporary_support.abi3.so",
+          "kind": "any"
+        },
+        {
+          "path": "tests/temporary_support.cpython-313-x86_64-linux-gnu.so",
+          "kind": "any"
+        },
+        {
+          "path": "tests/temporary_support.so",
+          "kind": "any"
+        },
+        {
+          "path": "tests/test_fs25_verify",
+          "kind": "directory"
+        },
+        {
+          "path": "tests/test_fs25_verify.abi3.so",
+          "kind": "any"
+        },
+        {
+          "path": "tests/test_fs25_verify.cpython-313-x86_64-linux-gnu.so",
+          "kind": "any"
+        },
+        {
+          "path": "tests/test_fs25_verify.so",
+          "kind": "any"
+        }
+      ],
+      "lookup_directories": [
+        ".",
+        "actions/fs25-verify",
+        "tests"
+      ],
+      "module_lookups": {
+        ".": [
+          "tests"
+        ]
+      }
+    },
+    {
       "name": "dotnet-test",
       "entries": [
         "tests/test_dotnet_test.py"
@@ -23030,7 +23245,7 @@
         "python"
       ],
       "entry_durations": {
-        "tests/test_dotnet_test.py": 2.41
+        "tests/test_dotnet_test.py": 3.92
       },
       "paths": [
         "actions/dotnet-test/dotnet_test.py",
@@ -23226,6 +23441,7 @@
       "paths": [
         "actions/dependabot-auto-merge/auto_merge.py",
         "actions/dotnet-test/dotnet_test.py",
+        "actions/fs25-verify/verify.py",
         "actions/issue-title/issue_title.py",
         "actions/measurement/measurement.py",
         "actions/measurement/measurement_api.py",
@@ -23271,6 +23487,7 @@
         "actions/dependabot-auto-merge",
         "actions/dependabot-auto-merge/consumer-kit",
         "actions/dotnet-test",
+        "actions/fs25-verify",
         "actions/issue-title",
         "actions/measurement",
         "actions/node-test",
@@ -23481,15 +23698,15 @@
         ]
       },
       "entry_durations": {
-        "tests/test_publication_author.py": 1.15,
+        "tests/test_publication_author.py": 0.82,
         "tests/test_publication_branch.py": 2.21,
         "tests/test_publication_checks.py": 0.89,
-        "tests/test_publication_commits.py": 4.63,
+        "tests/test_publication_commits.py": 8.36,
         "tests/test_publication_references.py": 30.36,
         "tests/test_publication_spec_fixture.py": 0.98,
         "tests/test_publication_spec_update.py": 1.91,
         "tests/test_publication_spec_workflow.py": 0.76,
-        "tests/test_publication_titles.py": 14.79
+        "tests/test_publication_titles.py": 8.18
       },
       "entry_selection": true,
       "paths": [
@@ -25911,7 +26128,7 @@
         "python"
       ],
       "entry_durations": {
-        "tests/test_temporary_support.py": 1.11
+        "tests/test_temporary_support.py": 1.82
       },
       "paths": [
         "tests/temporary_support.py",

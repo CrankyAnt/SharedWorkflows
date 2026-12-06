@@ -36,7 +36,7 @@ from pathlib import Path
 from typing import Callable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from pins import PINS_PATH, PinsError, asset_url, dump_pins, load_pins, render, validate_pins, version_key  # noqa: E402
+from pins import DEFAULT_TAG_PREFIX, PINS_PATH, TOOL_VERSION, PinsError, asset_url, dump_pins, load_pins, render, validate_pins, version_key  # noqa: E402
 
 COOLDOWN_DAYS = 7
 RELEASES_URL = "https://api.github.com/repos/{repository}/releases?per_page=50"
@@ -112,7 +112,7 @@ def _parse_time(value: object) -> datetime | None:
         return None
 
 
-def eligible_release(releases: object, pinned: str, now: datetime, cooldown_days: int = COOLDOWN_DAYS) -> str | None:
+def eligible_release(releases: object, pinned: str, now: datetime, cooldown_days: int = COOLDOWN_DAYS, *, tag_prefix: str = DEFAULT_TAG_PREFIX) -> str | None:
     """The newest stable release version that is newer than ``pinned`` and at least the cooldown old."""
     if not isinstance(releases, list):
         raise Unreachable("the release list is not a JSON array")
@@ -121,12 +121,12 @@ def eligible_release(releases: object, pinned: str, now: datetime, cooldown_days
     for release in releases:
         if not isinstance(release, dict) or release.get("draft") or release.get("prerelease"):
             continue
-        match = RELEASE_TAG.match(str(release.get("tag_name", "")))
+        tag = str(release.get("tag_name", ""))
         published = _parse_time(release.get("published_at"))
-        if not match or published is None or published > cutoff:
+        if not tag.startswith(tag_prefix) or published is None or published > cutoff:
             continue
-        version = match.group(1)
-        if version_key(version) > version_key(pinned):
+        version = tag.removeprefix(tag_prefix)
+        if TOOL_VERSION.fullmatch(version) and version_key(version) > version_key(pinned):
             candidates.append(version)
     return max(candidates, key=version_key) if candidates else None
 
@@ -166,16 +166,18 @@ def parse_checksums(text: str) -> dict[str, str]:
 
 def refresh_tool(name: str, tool: dict, new_version: str, fetcher: Fetcher) -> Proposal:
     """Download every platform asset of ``new_version`` and establish its sha256."""
+    repository = tool["repository"]
+    tag_prefix = tool.get("tag-prefix", DEFAULT_TAG_PREFIX)
     checksums: dict[str, str] | None = None
     source = "computed from the download; the upstream publishes no checksums file"
     if tool["checksums"]:
         checksums_name = render(tool["checksums"], new_version)
-        checksums = parse_checksums(_read(fetcher, asset_url(tool["repository"], new_version, checksums_name)).decode("utf-8", "replace"))
+        checksums = parse_checksums(_read(fetcher, asset_url(repository, new_version, checksums_name, tag_prefix=tag_prefix)).decode("utf-8", "replace"))
         source = f"upstream checksums file `{checksums_name}`"
     platforms: dict[str, dict[str, str]] = {}
     for key, entry in tool["platforms"].items():
         asset = render(entry["asset"], new_version)
-        digest = hashlib.sha256(_read(fetcher, asset_url(tool["repository"], new_version, asset))).hexdigest()
+        digest = hashlib.sha256(_read(fetcher, asset_url(repository, new_version, asset, tag_prefix=tag_prefix))).hexdigest()
         if checksums is not None:
             expected = checksums.get(asset)
             if expected is None:
@@ -494,7 +496,7 @@ def plan(pins: dict, fetcher: Fetcher = fetch, now: datetime | None = None, cool
     for name, tool in pins["tools"].items():
         try:
             releases = json.loads(_read(fetcher, RELEASES_URL.format(repository=tool["repository"])))
-            new_version = eligible_release(releases, tool["version"], now, cooldown_days)
+            new_version = eligible_release(releases, tool["version"], now, cooldown_days, tag_prefix=tool.get("tag-prefix", DEFAULT_TAG_PREFIX))
             if new_version is None:
                 result.current.append(f"{name} {tool['version']}")
                 continue

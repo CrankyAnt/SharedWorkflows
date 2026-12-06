@@ -75,6 +75,7 @@ SUITE_SELECTION_LINUX = "suite-selection-linux"
 SUITE_SELECTION_WINDOWS = "suite-selection-windows"
 SUITE_SELECTION_RESULTS = "suite-selection-results"
 POWERSHELL_TEST = "powershell-test"
+FS25_VERIFY = "fs25-verify"
 DEFAULT_JOB_TIMEOUT_MINUTES = 10
 TIMEOUTS_FILE = PART_FOLDER / "timeouts.json"
 
@@ -118,6 +119,7 @@ PART_SHARED_INPUTS: dict[str, tuple[str, ...]] = {
         "actions/repository-hygiene/install_tools.py",
     ),
     "dotnet-test": ("actions/dotnet-test/",),
+    FS25_VERIFY: ("actions/fs25-verify/",),
     "node-test": ("actions/node-test/",),
     POWERSHELL_TEST: ("actions/powershell-test/",),
 }
@@ -141,6 +143,7 @@ def shared_input_changed(name: str, changed: list[str]) -> str | None:
 PART_DIGESTS: dict[str, tuple[str, ...]] = {
     "custom": ("part:custom",),
     "dotnet-test": ("part:dotnet-test",),
+    FS25_VERIFY: ("part:fs25-verify", "tool:luau-compile"),
     "node-test": ("part:node-test",),
     POWERSHELL_TEST: ("part:powershell-test",),
     "python-verify": ("part:python-verify", "language:python"),
@@ -796,16 +799,23 @@ def decide(name: str, version: SchemaVersion, parts: dict, base_parts: dict, cha
             return True, f"`{moved}` digest moved", False
     if identical_reason is not None:
         return False, identical_reason, True
-    patterns = parts[name].get("paths")
-    if patterns is None:
+    config = parts[name]
+    package_files = set(config["files"]) if name == FS25_VERIFY else None
+    patterns = config.get("paths")
+    if patterns is None and package_files is None:
         return (True, INPUTS_UNKNOWN_REASON, False) if supports_paths(name, version) else (True, "switched on", False)
     if changed is None:
         return True, CHANGED_FILES_UNKNOWN, False
     if base_parts.get(name) != parts[name] or (tested_base_parts is not None and tested_base_parts.get(name) != parts[name]):
         return True, "its configuration changed", False
-    all_patterns = [*patterns, *declared_input_patterns(name, parts[name])]
-    matched = first_match(all_patterns, changed) or shared_input_changed(name, changed)
-    return (True, f"{matched} changed", False) if matched else (False, "no changed path matches its paths", False)
+    if package_files is not None:
+        matched = next((path for path in changed if path in package_files), None)
+        unchanged = "no declared package file changed"
+    else:
+        matched = first_match([*patterns, *declared_input_patterns(name, config)], changed)
+        unchanged = "no changed path matches its paths"
+    matched = matched or shared_input_changed(name, changed)
+    return (True, f"{matched} changed", False) if matched else (False, unchanged, False)
 
 
 def own_fallbacks(decisions: dict) -> list[tuple[str, str]]:

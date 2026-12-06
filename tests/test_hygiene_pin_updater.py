@@ -60,8 +60,8 @@ class Upstream:
     def release(self, repository: str, version: str, age_days: int, **fields: object) -> None:
         self.releases[repository].append({"tag_name": f"v{version}", "draft": False, "prerelease": False, "published_at": days_ago(age_days), **fields})
 
-    def asset(self, repository: str, version: str, name: str, content: bytes) -> str:
-        self.assets[f"https://github.com/{repository}/releases/download/v{version}/{name}"] = content
+    def asset(self, repository: str, version: str, name: str, content: bytes, *, tag_prefix: str = "v") -> str:
+        self.assets[f"https://github.com/{repository}/releases/download/{tag_prefix}{version}/{name}"] = content
         return hashlib.sha256(content).hexdigest()
 
     def checksums(self, repository: str, version: str, name: str, entries: dict[str, str]) -> None:
@@ -172,6 +172,23 @@ class PlanTests(unittest.TestCase):
         self.assertEqual("computed from the download; the upstream publishes no checksums file", proposal.sha256_source)
         self.assertEqual(digest, result.pins["tools"]["beta"]["platforms"]["linux-x64"]["sha256"])
         self.assertEqual("beta-v{version}/beta", result.pins["tools"]["beta"]["platforms"]["linux-x64"]["binary"])
+
+    def test_upgrades_an_unprefixed_two_part_release_tag(self) -> None:
+        pins = pins_document()
+        pins["tools"]["beta"] = {
+            "repository": "fixture/beta", "version": "0.749", "tag-prefix": "", "checksums": None,
+            "platforms": {"linux-x64": {"asset": "beta.zip", "binary": "beta", "sha256": "0" * 64}},
+        }
+        self.upstream.release("fixture/beta", "0.800.0", 10)
+        self.upstream.release("fixture/beta", "0.99", 10, tag_name="0.99")
+        self.upstream.release("fixture/beta", "0.750", 10, tag_name="0.750")
+        digest = self.upstream.asset("fixture/beta", "0.750", "beta.zip", b"beta 0.750", tag_prefix="")
+
+        result = update_pins.plan(pins, fetcher=self.upstream.fetch, now=NOW)
+        self.assertEqual([], result.unreachable)
+        updated = result.pins["tools"]["beta"]
+        self.assertEqual("0.750", updated["version"])
+        self.assertEqual(digest, updated["platforms"]["linux-x64"]["sha256"])
 
     def test_node_moves_within_its_major_line_only(self) -> None:
         self.upstream.node_index = [

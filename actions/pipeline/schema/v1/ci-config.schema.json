@@ -141,6 +141,26 @@
             }
           }
         },
+        "fs25-verify": {
+          "description": "Verifies the declared contents of a Farming Simulator 25 mod package on Linux.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "files"
+          ],
+          "properties": {
+            "files": {
+              "description": "The tracked package files. Each path is case-sensitive and relative to both the repository root and the ZIP root.",
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "pattern": "^(?!(?:[^/]+/)*\\.{1,2}(?:/|$))(?:[^/\\\\:\\x00-\\x1f\\x7f]+/)*[^/\\\\:\\x00-\\x1f\\x7f]+(?![\\s\\S])"
+              }
+            }
+          }
+        },
         "full-recording": {
           "description": "The full recording: records every entry file of the suite list every two weeks and proposes the changed stored lists as a pull request that merges itself once its required checks have passed. `suites` names the suite list and `validation-workflow` the workflow that runs the suites on a pull request. Invented example: {\"suites\": \"ci/suites.json\", \"validation-workflow\": \".github/workflows/validation.yml\"}.",
           "type": "object",

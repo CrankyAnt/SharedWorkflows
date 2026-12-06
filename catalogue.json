@@ -141,6 +141,19 @@
       "audience": "consumer"
     },
     {
+      "name": "fs25-verify",
+      "runs": "Checks the declared package files on Linux. Parses XML and I3D, checks Lua syntax with pinned Luau, and verifies the root modDesc.xml, its package-local references and its 512 by 512 DDS icon. The result feeds ci / verdict.",
+      "purpose": "Detects structural faults in a Farming Simulator 25 mod package before release preparation.",
+      "configuration": "actions/pipeline/schema/v1/parts/fs25-verify.json",
+      "workflows": [],
+      "steps": ["actions/fs25-verify", "actions/repository-hygiene"],
+      "required_checks": [],
+      "needs": "The pipeline and parts.fs25-verify.files in .github/ci-config.yml. List the exact, case-sensitive paths of the tracked files, including modDesc.xml at the repository root. Use forward slashes. Use the same entry names when assembling the ZIP. Use fs25-verify as the waits-for target. The schema fragment actions/pipeline/schema/v1/parts/fs25-verify.json defines the setting.",
+      "applies": "A repository that ships a Farming Simulator 25 mod and uses the pipeline. Base-game references and submission policy remain with GIANTS and the local TestRunner run.",
+      "consumer_kit": null,
+      "audience": "consumer"
+    },
+    {
       "name": "node-test",
       "runs": "Checks project files and the installed Node version with `node --version`. When packageManager names npm and its version differs, runs `npm install --global npm@<version>` and checks `npm --version`; otherwise keeps the installed npm. Runs `npm ci`, `npm run build` when defined, then `npm test` in the project directory, stopping on failure.",
       "purpose": "A job of the pipeline per configured Node project that installs the Node version of the project's .nvmrc and the npm version of its packageManager, or keeps the npm of that Node, and runs npm ci, npm run build when the project defines the script build, and npm test.",

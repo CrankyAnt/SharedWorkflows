@@ -144,6 +144,38 @@ class PartDecisionTests(PipelineFixture):
         head = self.commit({"notes.txt": "a note\n"})
         self.assertEqual((True, "switched on"), self.decision(self.plan("--base", base, "--head", head), "fixture-build"))
 
+    def test_fs25_package_files_are_exact_and_cover_changes_to_the_declaration_and_shared_inputs(self) -> None:
+        self.schemas = SCHEMAS
+        configuration = 'version: 1\nparts:\n  fs25-verify:\n    files: [modDesc.xml, "scripts/[main].lua", New.lua]\n'
+        base = self.commit({CONFIGURATION: configuration, "modDesc.xml": "<modDesc/>", "scripts/[main].lua": "-- old\n"})
+        for label, files, runs in (
+            ("addition", {"New.lua": "-- new\n"}, True),
+            ("edit", {"scripts/[main].lua": "-- new\n"}, True),
+            ("removal", {"scripts/[main].lua": None}, True),
+            ("rename", {"scripts/[main].lua": None, "scripts/renamed.lua": "-- old\n"}, True),
+            ("similar name", {"scripts/m.lua": "-- other\n"}, False),
+            ("different case", {"new.lua": "-- other\n"}, False),
+            ("declaration", {CONFIGURATION: configuration.replace("New.lua", "Other.lua")}, True),
+            ("checker", {"actions/fs25-verify/verify.py": "# changed\n"}, True),
+        ):
+            with self.subTest(change=label):
+                git(self.repository, "reset", "--quiet", "--hard", base)
+                head = self.commit(files)
+                run, reason = self.decision(self.plan("--base", base, "--head", head), "fs25-verify")
+                self.assertEqual(runs, run, reason)
+        git(self.repository, "reset", "--quiet", "--hard", base)
+        head = self.commit({"README.md": "# Unrelated\n"})
+        self.assertTrue(self.decision(self.plan(), "fs25-verify")[0])
+        self.assertFalse(self.decision(self.plan("--event", "pull_request", "--event-action", "edited"), "fs25-verify")[0])
+
+        lookup = self.directory / "shared-lookup.json"
+        previous = {"part:fs25-verify": "a" * 64, "tool:luau-compile": "b" * 64, "tool:gitleaks": "c" * 64}
+        for digest, runs in (("part:fs25-verify", True), ("tool:luau-compile", True), ("tool:gitleaks", False)):
+            with self.subTest(digest=digest):
+                lookup.write_text(json.dumps({"previous": previous, "digests": {**previous, digest: "d" * 64}}), encoding="utf-8")
+                run, reason = self.decision(self.plan("--base", base, "--head", head, "--shared-lookup", str(lookup)), "fs25-verify")
+                self.assertEqual(runs, run, reason)
+
     def test_a_part_with_paths_runs_only_when_a_changed_path_matches_them(self) -> None:
         base = self.commit({CONFIGURATION: self.CONFIGURATION_WITH_PATHS, "src/app/main.py": "", "tests/unit/test_main.py": "", "docs/guide/use.md": ""})
         for path, runs in (("src/app/main.py", True), ("src/new.py", True), ("tests/unit/test_main.py", True), ("tests/unit/data.json", False),
@@ -1163,7 +1195,7 @@ class TimeLimitTests(PipelineFixture):
         self.assertEqual(0, outcome.status, outcome.summary)
         timeouts = outcome.plan["timeouts"]
         expected_jobs = {
-            "plan", "custom", "dotnet-test", "node-test", "powershell-test", "python-test", "python-verify",
+            "plan", "custom", "dotnet-test", "fs25-verify", "node-test", "powershell-test", "python-test", "python-verify",
             "repository-hygiene", "suite-selection-linux", "suite-selection-windows",
             "suite-selection-results", "verdict",
         }

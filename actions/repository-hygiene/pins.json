@@ -38,6 +38,24 @@
         }
       }
     },
+    "luau-compile": {
+      "repository": "luau-lang/luau",
+      "version": "0.749",
+      "tag-prefix": "",
+      "checksums": null,
+      "platforms": {
+        "linux-x64": {
+          "asset": "luau-ubuntu.zip",
+          "binary": "luau-compile",
+          "sha256": "f568cabf32f3ab69ce164de023cc0a089027092395b03ac66ec7093570f11bc4"
+        },
+        "windows-x64": {
+          "asset": "luau-windows.zip",
+          "binary": "luau-compile.exe",
+          "sha256": "69801e99955eb93a9cb01c74d6deb6ab289f80d61fe53a46c2d09abb75a17327"
+        }
+      }
+    },
     "shellcheck": {
       "repository": "koalaman/shellcheck",
       "version": "0.11.0",

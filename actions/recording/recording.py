@@ -4359,6 +4359,7 @@ LANGUAGE_STEP_PYTHON_TOOLS = {"python": ("ruff", "mypy")}
 PART_DIGEST_FOLDERS: dict[str, tuple[Path, ...]] = {
     "custom": (),
     "dotnet-test": (SHARED_FOLDER / "dotnet-test",),
+    "fs25-verify": (SHARED_FOLDER / "fs25-verify",),
     "node-test": (SHARED_FOLDER / "node-test",),
     "powershell-test": (SHARED_FOLDER / "powershell-test",),
     "python-test": (SHARED_FOLDER / "python-tests",),
@@ -4366,6 +4367,7 @@ PART_DIGEST_FOLDERS: dict[str, tuple[Path, ...]] = {
 }
 PART_DIGEST_FILES: dict[str, tuple[Path, ...]] = {
     "custom": (SHARED_FOLDER / "pipeline" / "schema" / "v1" / "setups.json",),
+    "fs25-verify": (SHARED_FOLDER / "repository-hygiene" / "action.yml",),
 }
 PART_EXCLUDED_FOLDERS = ("consumer-kit",)
 HYGIENE_FOLDER = SHARED_FOLDER / "repository-hygiene"

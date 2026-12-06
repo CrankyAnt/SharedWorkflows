@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<modDesc descVersion="1">
+    <iconFilename>icon.dds</iconFilename>
+    <extraSourceFiles>
+        <sourceFile filename="scripts/main.lua"/>
+    </extraSourceFiles>
+    <storeItems>
+        <storeItem xmlFilename="items/item.xml"/>
+        <storeItem xmlFilename="$data/example.xml"/>
+        <storeItem xmlFilename="$dataS/example.xml"/>
+    </storeItems>
+</modDesc>
