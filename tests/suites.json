@@ -64,18 +64,18 @@
       "entry_durations": {
         "tests/test_ci_policy_action_pins.py": 0.58,
         "tests/test_ci_policy_additions.py": 0.54,
-        "tests/test_ci_policy_auto_merge_caller.py": 0.42,
+        "tests/test_ci_policy_auto_merge_caller.py": 0.58,
         "tests/test_ci_policy_automation.py": 1.43,
         "tests/test_ci_policy_catalogue.py": 1.63,
         "tests/test_ci_policy_entry_files.py": 0.75,
         "tests/test_ci_policy_etw_consumer.py": 0.91,
-        "tests/test_ci_policy_fixed_callers.py": 0.54,
+        "tests/test_ci_policy_fixed_callers.py": 0.76,
         "tests/test_ci_policy_full_recording.py": 0.79,
         "tests/test_ci_policy_hygiene_caller.py": 0.54,
         "tests/test_ci_policy_hygiene_promotion.py": 0.68,
         "tests/test_ci_policy_hygiene_promotion_surface.py": 0.75,
         "tests/test_ci_policy_hygiene_updater.py": 0.55,
-        "tests/test_ci_policy_hygiene_validate.py": 0.48,
+        "tests/test_ci_policy_hygiene_validate.py": 0.7,
         "tests/test_ci_policy_measurement.py": 1.07,
         "tests/test_ci_policy_off_path_runners.py": 0.74,
         "tests/test_ci_policy_pipeline.py": 3.0,
@@ -88,11 +88,11 @@
         "tests/test_ci_policy_release.py": 0.73,
         "tests/test_ci_policy_reuse.py": 0.6,
         "tests/test_ci_policy_shared_surface.py": 2.62,
-        "tests/test_ci_policy_suite_jobs.py": 0.92,
+        "tests/test_ci_policy_suite_jobs.py": 1.31,
         "tests/test_ci_policy_sync.py": 1.33,
         "tests/test_ci_policy_temporary_files.py": 2.24,
         "tests/test_ci_policy_tool_pins.py": 0.68,
-        "tests/test_ci_policy_zizmor.py": 0.42
+        "tests/test_ci_policy_zizmor.py": 0.61
       },
       "entry_selection": true,
       "paths": [
@@ -6021,13 +6021,13 @@
       ],
       "entry_durations": {
         "tests/test_consumer_kit_automation_additions.py": 50.36,
-        "tests/test_consumer_kit_automation_full_recording.py": 4.78,
-        "tests/test_consumer_kit_fixed_callers.py": 0.49,
+        "tests/test_consumer_kit_automation_full_recording.py": 6.79,
+        "tests/test_consumer_kit_fixed_callers.py": 0.67,
         "tests/test_consumer_kit_install_by_need.py": 0.87,
         "tests/test_consumer_kit_own_dependabot.py": 0.64,
         "tests/test_consumer_kit_publication.py": 0.61,
         "tests/test_consumer_kit_templates.py": 0.81,
-        "tests/test_consumer_kit_validation_workflow.py": 1.16
+        "tests/test_consumer_kit_validation_workflow.py": 1.53
       },
       "entry_selection": true,
       "paths": [
@@ -7697,25 +7697,25 @@
         "tests/test_suite_selection.py": 11.16,
         "tests/test_suite_selection_caller_entries.py": 16.54,
         "tests/test_suite_selection_ci_step_precision.py": 5.48,
-        "tests/test_suite_selection_code_boundary.py": 0.45,
+        "tests/test_suite_selection_code_boundary.py": 0.59,
         "tests/test_suite_selection_part_boundary.py": 0.49,
         "tests/test_suite_selection_recording_apply.py": 81.85,
-        "tests/test_suite_selection_recording_check.py": 41.73,
+        "tests/test_suite_selection_recording_check.py": 72.31,
         "tests/test_suite_selection_recording_classification.py": 12.49,
         "tests/test_suite_selection_recording_etw.py": 27.12,
         "tests/test_suite_selection_recording_full.py": 56.29,
-        "tests/test_suite_selection_recording_full_close.py": 6.97,
+        "tests/test_suite_selection_recording_full_close.py": 9.6,
         "tests/test_suite_selection_recording_lookups.py": 1.87,
         "tests/test_suite_selection_recording_pathspecs.py": 30.18,
-        "tests/test_suite_selection_recording_setups.py": 19.72,
+        "tests/test_suite_selection_recording_setups.py": 34.2,
         "tests/test_suite_selection_reuse.py": 45.44,
-        "tests/test_suite_selection_reuse_decisions.py": 33.81,
-        "tests/test_suite_selection_reuse_lookup.py": 23.07,
+        "tests/test_suite_selection_reuse_decisions.py": 46.67,
+        "tests/test_suite_selection_reuse_lookup.py": 30.75,
         "tests/test_suite_selection_rules.py": 28.88,
         "tests/test_suite_selection_setups.py": 8.73,
         "tests/test_suite_selection_shards.py": 14.06,
         "tests/test_suite_selection_unrecorded.py": 116.92,
-        "tests/test_suite_selection_workflow.py": 4.61,
+        "tests/test_suite_selection_workflow.py": 3.15,
         "tests/test_suite_selection_workflow_reader.py": 0.83
       },
       "entry_selection": true,
@@ -14620,7 +14620,7 @@
         "tests/test_hygiene_v1_promotion_manual.py": 67.3,
         "tests/test_hygiene_zizmor.py": 2.82,
         "tests/test_hygiene_zizmor_configuration.py": 2.55,
-        "tests/test_hygiene_zizmor_surface.py": 3.45
+        "tests/test_hygiene_zizmor_surface.py": 4.55
       },
       "entry_selection": true,
       "paths": [
@@ -17347,7 +17347,7 @@
         "gitleaks"
       ],
       "entry_durations": {
-        "tests/test_suite_jobs_pinned_tools.py": 1.25
+        "tests/test_suite_jobs_pinned_tools.py": 0.94
       },
       "paths": [
         "actions/repository-hygiene/pins.json",
@@ -18008,18 +18008,18 @@
         "tests/test_pipeline_automation_invocations.py": 2.13,
         "tests/test_pipeline_callers.py": 25.83,
         "tests/test_pipeline_custom.py": 5.73,
-        "tests/test_pipeline_dependabot.py": 8.13,
+        "tests/test_pipeline_dependabot.py": 10.79,
         "tests/test_pipeline_fs25_testrunner.py": 5.06,
         "tests/test_pipeline_issue_title.py": 11.87,
         "tests/test_pipeline_parts.py": 15.46,
-        "tests/test_pipeline_plan.py": 26.82,
+        "tests/test_pipeline_plan.py": 50.96,
         "tests/test_pipeline_powershell_test_job.py": 17.12,
         "tests/test_pipeline_register.py": 35.94,
-        "tests/test_pipeline_release.py": 99.25,
-        "tests/test_pipeline_release_local_submission.py": 4.68,
+        "tests/test_pipeline_release.py": 142.25,
+        "tests/test_pipeline_release_local_submission.py": 7.53,
         "tests/test_pipeline_schema.py": 9.1,
         "tests/test_pipeline_steps_shell.py": 15.7,
-        "tests/test_pipeline_verdict.py": 2.22,
+        "tests/test_pipeline_verdict.py": 3.2,
         "tests/test_pipeline_workflow.py": 11.74
       },
       "entry_selection": true,
@@ -22182,9 +22182,9 @@
         "python"
       ],
       "entry_durations": {
-        "tests/test_sync_adoption.py": 11.71,
+        "tests/test_sync_adoption.py": 15.0,
         "tests/test_sync_files.py": 21.61,
-        "tests/test_sync_settings.py": 22.89
+        "tests/test_sync_settings.py": 31.18
       },
       "entry_selection": true,
       "paths": [
@@ -23513,7 +23513,7 @@
         "python"
       ],
       "entry_durations": {
-        "tests/test_dotnet_test.py": 3.92
+        "tests/test_dotnet_test.py": 5.52
       },
       "paths": [
         "actions/dotnet-test/dotnet_test.py",
@@ -23975,7 +23975,7 @@
         "tests/test_publication_spec_fixture.py": 0.98,
         "tests/test_publication_spec_update.py": 1.91,
         "tests/test_publication_spec_workflow.py": 0.76,
-        "tests/test_publication_titles.py": 15.73
+        "tests/test_publication_titles.py": 11.79
       },
       "entry_selection": true,
       "paths": [
@@ -26550,7 +26550,7 @@
         "python"
       ],
       "entry_durations": {
-        "tests/test_measurement.py": 34.7
+        "tests/test_measurement.py": 44.21
       },
       "paths": [
         "actions/measurement/measurement.py",
