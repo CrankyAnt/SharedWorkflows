@@ -1,7 +1,7 @@
 {
   "$schema": "./pins.schema.json",
   "node": {
-    "version": "24.22.3"
+    "version": "24.23.0"
   },
   "tools": {
     "actionlint": {
