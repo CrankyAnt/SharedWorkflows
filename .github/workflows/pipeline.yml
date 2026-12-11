@@ -493,7 +493,7 @@ jobs:
           command: check
           working-directory: ${{ matrix.project['working-directory'] }}
       - name: Set up the Node version of the project's .nvmrc
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: ${{ matrix.project['working-directory'] }}/.nvmrc
           package-manager-cache: false
@@ -686,7 +686,7 @@ jobs:
         id: conventions
         if: ${{ !cancelled() && needs.plan.outputs.pr-author-skip == 'false' }}
         uses: $/actions/publication-checks
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         if: ${{ !cancelled() && needs.plan.outputs.pr-author-skip == 'false' }}
         with:
           node-version: ${{ steps.resources.outputs.node-version }}
