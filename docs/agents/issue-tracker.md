@@ -6,7 +6,7 @@ A change that adds or removes a label set that the repository's own issue forms,
 
 ## Tool routing
 
-Use local Git for status, diff, branches, staging, commits, and pushes. Use the active purpose-built GitHub integration first for issues, comments, labels, sub-issues, dependencies, pull requests, and merges. Use `gh` only when the integration is unavailable or lacks the required operation, and report the fallback. Use the normal credential store; never copy tokens into prompts, environment variables, or plaintext configuration.
+Use local Git for status, diff, branches, staging, commits, and pushes. Use the active purpose-built GitHub integration first for issues, comments, labels, sub-issues, dependencies, pull requests, and merges. Use `gh` only when the integration is unavailable or lacks the required operation, and report the fallback. In a fork, verify the target repository (`gh repo view --json nameWithOwner`) before the first issue creation of a session and confirm with the user if it is not their repository. Use the normal credential store; never copy tokens into prompts, environment variables, or plaintext configuration.
 
 ## Request surface
 
@@ -91,7 +91,7 @@ The label `shared-ci` belongs to the consumers' trackers. No issue of this repos
 ## Map operations
 
 - Use one `planning:map` issue with child decision tickets labelled by planning type.
-- Use native sub-issues and issue dependencies. If the purpose-built integration lacks a required relationship operation, use `gh`; add body relationship fallbacks only when GitHub itself lacks the native relationship.
+- Use native sub-issues and issue dependencies. If the purpose-built integration lacks a required relationship operation, use `gh` (`--parent` / `--blocked-by` on `gh` 2.94+, or the REST sub-issue/dependency endpoints on older versions); add body relationship fallbacks only when GitHub itself lacks the native relationship.
 - Claim a planning ticket by assigning it to the driving developer before work.
 - The frontier is the ordered set of open, unblocked, unassigned children (first in map order wins). Query native sub-issues through the active GitHub integration first. When falling back to `gh` (reporting the fallback), run `gh api --paginate repos/{owner}/{repo}/issues/<map>/sub_issues --jq '.[] | select(.state == "open" and (.assignees | length) == 0 and .issue_dependencies_summary.blocked_by == 0) | "#\(.number) \(.title)"'`. Where GitHub itself lacks sub-issues, read children from the map's task list and drop any with an assignee or an open issue in its `Blocked by` line.
-- Resolve with a professional evidence-based comment, close the child, and append only a gist and link to the map's decision index.
+- Resolve with a professional evidence-based comment, close the child, and add only a context pointer (gist and link) under the map's `## Decisions so far` heading.

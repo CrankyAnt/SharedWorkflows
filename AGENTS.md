@@ -40,7 +40,7 @@ Temporary documents, such as research, notes and plans, stay out of `docs/`.
 
 A place outside this standard, such as another top-level folder in `docs/`, is an exception. It enters `### Exceptions` as one line with its path and its reason, only after the user approves it; a change that ends the exception removes its line.
 
-A rule for the whole repository goes into `AGENTS.md` under the [agents.md](https://agents.md/) heading that fits its subject, such as `## Code style`, `## Security considerations` or `## PR instructions`, or under a heading of its own when none fits. A rule on the subject of a file in `docs/agents/`, such as a delivery rule or a CI choice, goes into that file.
+A rule for the whole repository goes into `AGENTS.md` under the [agents.md](https://agents.md/) heading that fits its subject, such as `## Code style`, `## Security considerations` or `## PR instructions`, or under a heading of its own when none fits (larger repositories may keep detailed coding standards in an optional root `CODING_STANDARDS.md` referenced from `AGENTS.md`). A rule on the subject of a file in `docs/agents/`, such as a delivery rule or a CI choice, goes into that file.
 
 When in doubt about a place, ask the user.
 
@@ -97,11 +97,11 @@ Do not write permanent automated tests for:
 - One-off renames, migrations, or cleanups.
 - Development-only tooling.
 
-A bug that returns after a fix moves up one tier. Do not prune existing tests proactively; when an unrelated change breaks a `Seen` or excluded test, delete it instead of updating it.
+A bug that returns after a fix moves up one tier. Leave unrelated tests alone. If an unrelated change breaks a `Seen` or excluded test, delete it. During a test audit or seam change, preserve required behavioral coverage through the intended interface before removing implementation-coupled tests. Never widen production visibility solely for tests.
 
 ## Code style
 
-Keep `README.md` user-facing: describe the product, its audience, and established usage; keep development plans, implementation decisions, and unresolved choices at their proper owners. Follow the repository's existing idioms, keep modules cohesive and legible, and surface bad local patterns as findings instead of duplicating them silently. Add repository-specific style, naming, or placement rules here as they emerge.
+Keep `README.md` user-facing: describe the product, its audience, and established usage; keep development plans, implementation decisions, and unresolved choices at their proper owners. Follow the repository's existing idioms, keep modules cohesive and legible, and surface bad local patterns as findings instead of duplicating them silently. Add short repository-specific style, naming, or placement rules here as they emerge (larger repositories may keep detailed coding standards in root `CODING_STANDARDS.md`).
 
 ## Dev environment tips
 
