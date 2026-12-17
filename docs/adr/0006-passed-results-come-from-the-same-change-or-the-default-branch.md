@@ -4,7 +4,7 @@ A check takes over a passed result whose inputs are exactly the same only when a
 
 ## Considered Options
 
-- Reuse only within one pull request (ADR 0002): every pull request pays its own first run, and a move of `v1` makes every pull request run every suite until its base passed under the new shared digest.
+- Reuse only within one pull request (previous approach): every pull request pays its own first run, and a move of `v1` makes every pull request run every suite until its base passed under the new shared digest.
 - Records of other pull requests, matched on the reuse key: the keys are computable from public content and the records are writable by each pull request's head, so one pull request could make another skip a unit that never passed for its content.
 - Reuse only from default-branch runs: the merge of a pull request would run again what its pull request already passed on the same tree, which is the largest saving reuse gives.
 
