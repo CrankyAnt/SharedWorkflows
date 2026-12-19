@@ -72,10 +72,16 @@ def extract_binary(archive: bytes, asset: str, member: str) -> bytes:
 
 
 def tool_pin_digest(name: str, pins: dict, platform: str) -> str:
-    """Stable sha256 digest of one tool's pin entry for ``platform`` (and Python minor version for Python tools)."""
+    """Stable sha256 digest of one tool's pin entry for ``platform`` (and exact Python version and resolved
+    interpreter path for Python tools)."""
     python_tools = pins.get("python", {})
     if name in python_tools:
-        payload = {"python": f"{sys.version_info.major}.{sys.version_info.minor}", "tool": python_tools[name]}
+        version = sys.version_info
+        payload = {
+            "python": f"{version.major}.{version.minor}.{version.micro}-{version.releaselevel}.{version.serial}",
+            "python_executable": str(Path(sys.executable).resolve()) if sys.executable else "",
+            "tool": python_tools[name],
+        }
     else:
         tool = pins["tools"].get(name)
         if tool is None:
@@ -111,6 +117,38 @@ def _marker_matches(destination: Path, name: str, digest: str) -> bool:
         return False
 
 
+def _remove_python_tool(destination: Path, name: str, *, ignore_errors: bool = False) -> None:
+    """Remove one Python tool's virtual environment, copied launcher and pin marker."""
+    environment = destination / f"{name}-venv"
+    try:
+        if environment.is_symlink() or environment.is_file():
+            environment.unlink(missing_ok=True)
+        elif environment.exists():
+            shutil.rmtree(environment, ignore_errors=ignore_errors)
+    except OSError:
+        if not ignore_errors:
+            raise
+    for candidate in (destination / f"{name}.exe", destination / name, _pin_marker(destination, name)):
+        if candidate.is_symlink() or candidate.is_file():
+            try:
+                candidate.unlink(missing_ok=True)
+            except OSError:
+                if not ignore_errors:
+                    raise
+
+
+def _probe_launcher(launcher: Path, cwd: Path) -> str | None:
+    """Verify that a Python tool launcher starts cleanly; return None on success or an error detail."""
+    try:
+        result = subprocess.run([str(launcher), "--version"], cwd=cwd, capture_output=True, text=True, check=False, timeout=30)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return str(error)
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout).strip()
+        return f"exit {result.returncode}: {detail}" if detail else f"exit {result.returncode}"
+    return None
+
+
 def install_python_tool(name: str, tool: dict, destination: Path, find_links: Path | None = None, pin_digest: str | None = None) -> Path:
     """Install the tool's hash-locked packages into ``destination/<name>-venv`` with this interpreter, build packages
     first, and copy its console script into ``destination``. pip refuses any file whose sha256 the lock lacks."""
@@ -118,10 +156,15 @@ def install_python_tool(name: str, tool: dict, destination: Path, find_links: Pa
     if pin_digest is not None and environment.is_dir() and _marker_matches(destination, name, pin_digest):
         existing = next((candidate for candidate in (destination / f"{name}.exe", destination / name) if candidate.is_file()), None)
         if existing is not None:
-            print(f"cached {name} {tool['version']} -> {existing}")
-            return existing
-    if environment.exists():
-        shutil.rmtree(environment)
+            probe_error = _probe_launcher(existing, destination)
+            if probe_error is None:
+                print(f"cached {name} {tool['version']} -> {existing}")
+                return existing
+            print(f"rebuilding {name} {tool['version']}: cached launcher {existing} failed to start ({probe_error})")
+    try:
+        _remove_python_tool(destination, name)
+    except OSError as error:
+        raise InstallError(f"{name} {tool['version']}: could not remove previous tool files: {error}") from error
     scripts = environment / ("Scripts" if os.name == "nt" else "bin")
     python = scripts / ("python.exe" if os.name == "nt" else "python")
     index = ["--no-index", "--find-links", str(find_links)] if find_links else []
@@ -136,13 +179,21 @@ def install_python_tool(name: str, tool: dict, destination: Path, find_links: Pa
                                             for item in names), encoding="utf-8")
             subprocess.run([*pip, *options, "-r", str(requirements)], check=True, capture_output=True, text=True)
     except subprocess.CalledProcessError as error:
-        shutil.rmtree(environment, ignore_errors=True)
+        _remove_python_tool(destination, name, ignore_errors=True)
         raise InstallError(f"{name} {tool['version']}: pip refused the locked packages; nothing was installed: {(error.stderr or error.stdout).strip()}") from error
+    except OSError as error:
+        _remove_python_tool(destination, name, ignore_errors=True)
+        raise InstallError(f"{name} {tool['version']}: could not install the locked packages: {error}") from error
     script = next((candidate for candidate in (scripts / f"{name}.exe", scripts / name) if candidate.is_file()), None)
     if script is None:
+        _remove_python_tool(destination, name, ignore_errors=True)
         raise InstallError(f"{name} {tool['version']} installed no console script {name}")
     target = destination / script.name
     shutil.copy2(script, target)
+    probe_error = _probe_launcher(target, destination)
+    if probe_error is not None:
+        _remove_python_tool(destination, name, ignore_errors=True)
+        raise InstallError(f"{name} {tool['version']}: launcher {target} failed to start after installation ({probe_error})")
     if pin_digest is not None:
         _pin_marker(destination, name).write_text(pin_digest + "\n", encoding="utf-8")
     print(f"installed {name} {tool['version']} with {len(tool['packages'])} locked packages -> {target}")
