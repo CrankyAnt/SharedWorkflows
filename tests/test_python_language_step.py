@@ -9,9 +9,11 @@ import importlib.util
 import io
 import os
 import re
+import shutil
 import subprocess
 import sys
 import unittest
+from collections import namedtuple
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
@@ -23,6 +25,7 @@ STEP = REPOSITORY_ROOT / "actions" / "python-language-step" / "python_language_s
 PINS = REPOSITORY_ROOT / "actions" / "repository-hygiene" / "pins.json"
 UNUSED_IMPORT = "import os\n"
 CLEAN = "print(1)\n"
+VERSION_INFO = namedtuple("version_info", "major minor micro releaselevel serial")
 
 
 def write(root: Path, files: dict[str, str]) -> Path:
@@ -80,6 +83,14 @@ class FixtureProject(unittest.TestCase):
 
     def project(self, name: str, files: dict[str, str]) -> Path:
         return write(self.root / name, files)
+
+    def load_step_module(self):
+        spec = importlib.util.spec_from_file_location("python_language_step", STEP)
+        module = importlib.util.module_from_spec(spec)
+        sys.modules["python_language_step"] = module
+        self.addCleanup(sys.modules.pop, "python_language_step", None)
+        spec.loader.exec_module(module)
+        return module
 
 
 @unittest.skipUnless(tools_available("ruff"), "the pinned ruff is neither in HYGIENE_TOOLS nor on PATH")
@@ -162,14 +173,48 @@ class MypyTests(FixtureProject):
         self.assertIn("F401", result.stdout)
         self.assertIn("Incompatible types in assignment", result.stdout)
 
+    def test_mypy_type_error_still_fails_after_cached_tool_install(self) -> None:
+        module = self.load_step_module()
+        tools = self.root / "tools"
+        tools.mkdir()
+        source_dir = tools_directory()
+        copied: list[Path] = []
+        for name in ("ruff", "mypy"):
+            if source_dir is not None:
+                source = next(candidate for candidate in (source_dir / f"{name}.exe", source_dir / name) if candidate.is_file())
+            else:
+                found = shutil.which(name)
+                self.assertIsNotNone(found)
+                source = Path(found)
+            target = tools / source.name
+            shutil.copy2(source, target)
+            copied.append(target)
+        project = self.project("cached-mypy-error", {"mypy.ini": "[mypy]\n", "app.py": TYPE_ERROR})
+        output = self.root / "step.out"
+        saved_stdout = os.dup(1)
+        try:
+            with output.open("w+", encoding="utf-8") as handle:
+                sys.stdout.flush()
+                os.dup2(handle.fileno(), 1)
+                with (
+                    mock.patch.object(module.install_tools, "install", return_value=copied) as install,
+                    redirect_stderr(io.StringIO()),
+                ):
+                    code = module.main(["--root", str(project), "--tools", str(tools), "--install", str(PINS)])
+                sys.stdout.flush()
+        finally:
+            os.dup2(saved_stdout, 1)
+            os.close(saved_stdout)
+        text = output.read_text(encoding="utf-8")
+        install.assert_called_once()
+        self.assertEqual(["ruff", "mypy"], install.call_args.kwargs["tools"])
+        self.assertEqual(1, code, text)
+        self.assertIn("Incompatible types in assignment", text)
+
 
 class InstallTests(FixtureProject):
     def installed(self, files: dict[str, str]) -> list[str]:
-        spec = importlib.util.spec_from_file_location("python_language_step", STEP)
-        module = importlib.util.module_from_spec(spec)
-        sys.modules["python_language_step"] = module
-        self.addCleanup(sys.modules.pop, "python_language_step", None)
-        spec.loader.exec_module(module)
+        module = self.load_step_module()
         project = self.project("install", files)
         tools = self.root / "tools"
         with mock.patch.object(module.install_tools, "install", return_value=[]) as install, redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
@@ -196,6 +241,43 @@ class InstallTests(FixtureProject):
         self.assertEqual(0, key_b.returncode, key_b.stderr)
         self.assertTrue(key_a.stdout.strip().startswith("tools-"))
         self.assertNotEqual(key_a.stdout.strip(), key_b.stdout.strip())
+
+    def test_print_cache_key_reflects_python_version_and_resolved_executable_path(self) -> None:
+        module = self.load_step_module()
+        project = self.project("cache-key-python", {"app.py": CLEAN, "mypy.ini": "[mypy]\n"})
+        py_a = self.root / "py-a" / "python"
+        py_b = self.root / "py-b" / "python"
+
+        def printed_key(version: tuple, executable: Path) -> str:
+            stdout = io.StringIO()
+            with (
+                mock.patch.object(sys, "version_info", VERSION_INFO(*version)),
+                mock.patch.object(sys, "executable", str(executable)),
+                redirect_stdout(stdout),
+                redirect_stderr(io.StringIO()),
+            ):
+                code = module.main(["--root", str(project), "--print-cache-key", str(PINS)])
+            self.assertEqual(0, code)
+            return stdout.getvalue().strip()
+
+        base = printed_key((3, 14, 10, "final", 0), py_a)
+        self.assertEqual(base, printed_key((3, 14, 10, "final", 0), py_a))
+        self.assertNotEqual(base, printed_key((3, 14, 11, "final", 0), py_a))
+        self.assertNotEqual(base, printed_key((3, 14, 10, "final", 0), py_b))
+
+    def test_install_error_exits_with_status_2(self) -> None:
+        module = self.load_step_module()
+        project = self.project("install-error", {"app.py": CLEAN, "mypy.ini": "[mypy]\n"})
+        tools = self.root / "tools"
+        stderr = io.StringIO()
+        with (
+            mock.patch.object(module.install_tools, "install", side_effect=module.install_tools.InstallError("mypy 2.4.1: rebuilt launcher failed to start")),
+            redirect_stdout(io.StringIO()),
+            redirect_stderr(stderr),
+        ):
+            code = module.main(["--root", str(project), "--tools", str(tools), "--install", str(PINS)])
+        self.assertEqual(2, code)
+        self.assertIn("error:", stderr.getvalue())
 
     def test_print_digest_matches_recording_digest_for_python_language_step(self) -> None:
         import json
