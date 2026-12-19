@@ -1,7 +1,7 @@
 {
   "$schema": "./pins.schema.json",
   "node": {
-    "version": "24.22.3"
+    "version": "24.24.0"
   },
   "tools": {
     "actionlint": {
@@ -59,18 +59,18 @@
     },
     "shellcheck": {
       "repository": "koalaman/shellcheck",
-      "version": "0.11.0",
+      "version": "0.12.0",
       "checksums": null,
       "platforms": {
         "linux-x64": {
           "asset": "shellcheck-v{version}.linux.x86_64.tar.xz",
           "binary": "shellcheck-v{version}/shellcheck",
-          "sha256": "8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198"
+          "sha256": "28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754"
         },
         "windows-x64": {
           "asset": "shellcheck-v{version}.zip",
           "binary": "shellcheck.exe",
-          "sha256": "8a4e35ab0b331c85d73567b12f2a444df187f483e5079ceffa6bda1faa2e740e"
+          "sha256": "42c9b96f4fe8a066c2895af28eb6ddfc95cc90ec17d0b7ddb8ced40237418507"
         }
       }
     },
