@@ -141,6 +141,19 @@
       "audience": "consumer"
     },
     {
+      "name": "dotnet-verify",
+      "runs": "Checks that `<working-directory>/.config/dotnet-tools.json` exists, parses as valid JSON and declares a tool providing the `csharpier` command, then from `working-directory` runs `dotnet tool restore --tool-manifest .config/dotnet-tools.json` and `dotnet csharpier check .` on Linux without modifying checkout files. Both commands must exit zero. The result feeds `ci / verdict`.",
+      "purpose": "Verifies .NET formatting on Linux with CSharpier restored from the repository's local tool manifest.",
+      "configuration": "actions/pipeline/schema/v1/parts/dotnet-verify.json",
+      "workflows": [],
+      "steps": ["actions/dotnet-verify"],
+      "required_checks": [],
+      "needs": "The pipeline, a local tool manifest at <working-directory>/.config/dotnet-tools.json declaring CSharpier, and parts.dotnet-verify in .github/ci-config.yml with sdk-version and optional working-directory (default .). Input selection is automatic for default CSharpier extensions under working-directory, manifest, NuGet and global.json files at or above working-directory, and CSharpier, EditorConfig and ignore files at, below or above working-directory, falling back conservatively when an active configuration sets a custom formatter or cannot be read. The schema fragment actions/pipeline/schema/v1/parts/dotnet-verify.json states both settings.",
+      "applies": "A repository with C# or .NET XML files formatted by CSharpier that runs the pipeline.",
+      "consumer_kit": null,
+      "audience": "consumer"
+    },
+    {
       "name": "fs25-verify",
       "runs": "Checks the declared package files on Linux. Parses XML and I3D, checks Lua syntax with pinned Luau, and verifies the root modDesc.xml, its package-local references and its 512 by 512 DDS icon. The result feeds ci / verdict.",
       "purpose": "Detects structural faults in a Farming Simulator 25 mod package before release preparation.",

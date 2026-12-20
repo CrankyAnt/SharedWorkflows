@@ -395,6 +395,21 @@ class ReadClassTests(unittest.TestCase):
         self.assertEqual([], read_class_problems(CUSTOM, self.jobs[CUSTOM], self.workflow))
         self.assertEqual({"contents": "read"}, self.jobs[CUSTOM]["permissions"])
 
+    def test_dotnet_verify_runs_on_linux_with_read_only_limits_nuget_cache_and_shared_step(self) -> None:
+        job = self.jobs["dotnet-verify"]
+        self.assertEqual("ubuntu-26.04", job["runs-on"])
+        self.assertEqual([], read_class_problems("dotnet-verify", job, self.workflow))
+        steps = job["steps"]
+        setup = next(step for step in steps if str(step.get("uses", "")).startswith("actions/setup-dotnet@"))
+        self.assertEqual("${{ fromJSON(needs.plan.outputs.plan).parts['dotnet-verify'].config['sdk-version'] }}",
+                         setup["with"]["dotnet-version"])
+        cache = next(step for step in steps if str(step.get("uses", "")).startswith("actions/cache@"))
+        self.assertEqual("${{ runner.temp }}/nuget-packages", cache["with"]["path"])
+        verify = next(step for step in steps if step.get("uses") == "$/actions/dotnet-verify")
+        self.assertEqual("${{ runner.temp }}/nuget-packages", verify["env"]["NUGET_PACKAGES"])
+        self.assertEqual("${{ fromJSON(needs.plan.outputs.plan).parts['dotnet-verify'].config['working-directory'] || '.' }}",
+                         verify["with"]["working-directory"])
+
     def test_every_part_whose_configuration_names_a_script_of_the_repository_has_a_job_with_the_limits_of_the_free_job(self) -> None:
         self.assertIn(CUSTOM, self.script_parts)
         for name in self.script_parts:

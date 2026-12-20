@@ -106,6 +106,7 @@ LANGUAGE_STEP_PYTHON_TOOLS = {"python": ("ruff", "mypy")}
 PART_DIGEST_FOLDERS: dict[str, tuple[str, ...]] = {
     "custom": (),
     "dotnet-test": ("actions/dotnet-test",),
+    "dotnet-verify": ("actions/dotnet-verify",),
     "fs25-verify": ("actions/fs25-verify",),
     "node-test": ("actions/node-test",),
     "powershell-test": ("actions/powershell-test",),

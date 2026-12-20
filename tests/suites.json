@@ -23499,6 +23499,21 @@
       }
     },
     {
+      "name": "dotnet-verify",
+      "entries": [
+        "tests/test_dotnet_verify.py"
+      ],
+      "command": [
+        "python3",
+        "-m",
+        "unittest",
+        "-v"
+      ],
+      "setups": [
+        "python"
+      ]
+    },
+    {
       "name": "dotnet-test",
       "entries": [
         "tests/test_dotnet_test.py"

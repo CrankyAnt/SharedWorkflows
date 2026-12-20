@@ -435,6 +435,35 @@ jobs:
           msbuild-properties: ${{ matrix.project['msbuild-properties'] && toJSON(matrix.project['msbuild-properties']) || '' }}
           console-runner: ${{ matrix.project['console-runner'] == true }}
 
+  dotnet-verify:
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.outputs.plan != '' && fromJSON(needs.plan.outputs.plan).parts['dotnet-verify'].run }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: ${{ fromJSON(needs.plan.outputs.plan).timeouts['dotnet-verify'] }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event_name == 'repository_dispatch' && github.event.client_payload.sha || '' }}
+          persist-credentials: false
+      - name: Set up the .NET SDK
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: ${{ fromJSON(needs.plan.outputs.plan).parts['dotnet-verify'].config['sdk-version'] }}
+      - name: Restore cached NuGet packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/nuget-packages
+          key: nuget-tools-${{ runner.os }}-${{ fromJSON(needs.plan.outputs.plan).parts['dotnet-verify'].config['sdk-version'] }}-${{ hashFiles('**/.config/dotnet-tools.json', '**/nuget.config', '**/NuGet.Config', '**/NuGet.config') }}
+          restore-keys: nuget-tools-${{ runner.os }}-${{ fromJSON(needs.plan.outputs.plan).parts['dotnet-verify'].config['sdk-version'] }}-
+      - name: Verify .NET formatting with CSharpier
+        uses: $/actions/dotnet-verify
+        env:
+          NUGET_PACKAGES: ${{ runner.temp }}/nuget-packages
+        with:
+          working-directory: ${{ fromJSON(needs.plan.outputs.plan).parts['dotnet-verify'].config['working-directory'] || '.' }}
+
   fs25-verify:
     needs: plan
     if: ${{ !cancelled() && needs.plan.outputs.plan != '' && fromJSON(needs.plan.outputs.plan).parts['fs25-verify'].run }}
@@ -963,7 +992,7 @@ jobs:
           PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" python3 "$RESOURCE_PATH/plan.py" wait-for-code --head "$HEAD" --pull-request "$PULL_REQUEST" --workflow-ref "$WORKFLOW_REF" --run-id "$RUN_ID" --github-output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY"
 
   verdict:
-    needs: [plan, custom, dotnet-test, fs25-verify, node-test, powershell-test, python-test, python-verify, repository-hygiene, suite-selection-jobs, suite-selection-results, wait-for-code]
+    needs: [plan, custom, dotnet-test, dotnet-verify, fs25-verify, node-test, powershell-test, python-test, python-verify, repository-hygiene, suite-selection-jobs, suite-selection-results, wait-for-code]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-slim
     timeout-minutes: ${{ fromJSON(needs.plan.outputs.plan || '{}').timeouts['verdict'] || 5 }}

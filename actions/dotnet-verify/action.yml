@@ -1,0 +1,16 @@
+name: Shared .NET formatting verification step
+description: Restore CSharpier from <working-directory>/.config/dotnet-tools.json and verify .NET formatting with dotnet csharpier check . using the .NET SDK that the job installed.
+inputs:
+  working-directory:
+    description: The directory, relative to the repository root, holding .config/dotnet-tools.json and checked by dotnet csharpier check . Without it, the repository root.
+    required: false
+    default: "."
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        RESOURCE_PATH: ${{ github.action_path }}
+        WORKING_DIRECTORY: ${{ inputs.working-directory }}
+        PYTHON: ${{ runner.os == 'Windows' && 'python' || 'python3' }}
+      run: PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" "$PYTHON" "$RESOURCE_PATH/dotnet_verify.py" --working-directory="$WORKING_DIRECTORY"
