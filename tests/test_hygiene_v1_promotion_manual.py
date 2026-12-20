@@ -336,22 +336,24 @@ class PrepareTests(ManualMove):
         target = self.fixture.commit("feat: bump gitleaks, ruff, etw and dotnet-test", {
             ".github/workflows/hygiene.yml": "name: hygiene 2\n",
             ".github/workflows/pipeline.yml": pipeline_yml + (
+                "  dotnet-verify:\n    steps:\n      - uses: $/actions/dotnet-verify\n"
                 "  powershell-test:\n    steps:\n      - uses: $/actions/powershell-test\n"
                 "  fs25-verify:\n    steps:\n      - uses: $/actions/fs25-verify\n"
             ),
             "ci/pins.json": pins_v2,
             "actions/recording/etw-consumer/Program.cs": "// etw 2\n",
             "actions/dotnet-test/dotnet_test.py": "# dotnet 2\n",
+            "actions/dotnet-verify/action.yml": "name: .NET formatting verification\n",
             "actions/powershell-test/action.yml": "name: PowerShell tests\n",
             "actions/fs25-verify/action.yml": "name: FS25 verification\n",
-            "actions/pipeline/timeouts.json": json.dumps({**timeouts_v1, "powershell-test": 15, "fs25-verify": 5}) + "\n",
+            "actions/pipeline/timeouts.json": json.dumps({**timeouts_v1, "dotnet-verify": 10, "powershell-test": 15, "fs25-verify": 5}) + "\n",
             "actions/pipeline/release.py": "# release 2\n",
             "actions/dependabot-auto-merge/consumer-kit/README.md": "# Dependabot auto-merge 2\n",
         })
         git(self.fixture.repo, "push", "-q", "origin", "main")
         code, output = self.prepare()
         self.assertEqual(0, code, output)
-        expected = "language:python, part:dotnet-test, part:fs25-verify, part:powershell-test, platform:windows, tool:gitleaks, tool:ruff"
+        expected = "language:python, part:dotnet-test, part:dotnet-verify, part:fs25-verify, part:powershell-test, platform:windows, tool:gitleaks, tool:ruff"
         self.assertIn(f"Changed shared digests: {expected}", output)
         question = self.question(output)
         self.assertIn(f"It changes the shared digests {expected}.", question)
