@@ -141,6 +141,25 @@
             }
           }
         },
+        "dotnet-verify": {
+          "description": "Verifies .NET formatting on Linux with CSharpier restored from <working-directory>/.config/dotnet-tools.json: dotnet tool restore --tool-manifest .config/dotnet-tools.json and then dotnet csharpier check . with the configured .NET SDK version. Invented example: {\"sdk-version\": \"10.0.x\"} or {\"sdk-version\": \"10.0.x\", \"working-directory\": \"services/api\"}.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "sdk-version"
+          ],
+          "properties": {
+            "sdk-version": {
+              "description": "The .NET SDK version that actions/setup-dotnet installs.",
+              "$ref": "#/$defs/dotnet-sdk-version"
+            },
+            "working-directory": {
+              "description": "The directory, relative to the repository root, that holds .config/dotnet-tools.json and is checked by dotnet csharpier check . Without it, the repository root.",
+              "$ref": "#/$defs/relative-path",
+              "default": "."
+            }
+          }
+        },
         "fs25-verify": {
           "description": "Verifies the declared contents of a Farming Simulator 25 mod package on Linux.",
           "type": "object",

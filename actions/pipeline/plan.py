@@ -76,6 +76,7 @@ SUITE_SELECTION_WINDOWS = "suite-selection-windows"
 SUITE_SELECTION_RESULTS = "suite-selection-results"
 POWERSHELL_TEST = "powershell-test"
 FS25_VERIFY = "fs25-verify"
+DOTNET_VERIFY = "dotnet-verify"
 DEFAULT_JOB_TIMEOUT_MINUTES = 10
 TIMEOUTS_FILE = PART_FOLDER / "timeouts.json"
 
@@ -119,6 +120,7 @@ PART_SHARED_INPUTS: dict[str, tuple[str, ...]] = {
         "actions/repository-hygiene/install_tools.py",
     ),
     "dotnet-test": ("actions/dotnet-test/",),
+    DOTNET_VERIFY: ("actions/dotnet-verify/",),
     FS25_VERIFY: ("actions/fs25-verify/",),
     "node-test": ("actions/node-test/",),
     POWERSHELL_TEST: ("actions/powershell-test/",),
@@ -143,6 +145,7 @@ def shared_input_changed(name: str, changed: list[str]) -> str | None:
 PART_DIGESTS: dict[str, tuple[str, ...]] = {
     "custom": ("part:custom",),
     "dotnet-test": ("part:dotnet-test",),
+    DOTNET_VERIFY: ("part:dotnet-verify",),
     FS25_VERIFY: ("part:fs25-verify", "tool:luau-compile"),
     "node-test": ("part:node-test",),
     POWERSHELL_TEST: ("part:powershell-test",),
@@ -752,11 +755,126 @@ def unmatched_paths(parts: dict, workflow_parts: list[str], tracked: set[str] | 
 DIGEST_FALLBACK_SUFFIX = "digest could not be compared"
 TESTED_DIGEST_FALLBACK_SUFFIX = "digest could not be compared with the tested digests"
 CHANGED_FILES_UNKNOWN = "the changed files are unknown"
+DOTNET_VERIFY_EXTENSIONS = (".cs", ".csx", ".config", ".csproj", ".props", ".slnx", ".targets", ".axaml", ".xaml", ".xml")
+DOTNET_VERIFY_CONFIG_NAMES = frozenset({".csharpierrc", ".csharpierrc.json", ".csharpierrc.yaml", ".csharpierrc.yml", ".editorconfig"})
+DOTNET_VERIFY_SCOPE_NAMES = DOTNET_VERIFY_CONFIG_NAMES | frozenset({".csharpierignore", ".gitignore"})
+DOTNET_VERIFY_CUSTOM_FORMATTER_SUFFIX = "configures a custom formatter"
+DOTNET_VERIFY_UNREADABLE_CONFIG_SUFFIX = "could not be read"
 PLAN_FALLBACKS = {
     TESTED_DIGEST_FALLBACK_SUFFIX: "unreadable-tested-digests",
     DIGEST_FALLBACK_SUFFIX: "unreadable-shared-digests",
     CHANGED_FILES_UNKNOWN: "changed-files-unknown",
+    DOTNET_VERIFY_CUSTOM_FORMATTER_SUFFIX: "dotnet-verify-custom-formatter",
+    DOTNET_VERIFY_UNREADABLE_CONFIG_SUFFIX: "dotnet-verify-unreadable-config",
 }
+
+
+def normalize_working_directory(value: object) -> str:
+    """Repository-relative directory as a POSIX path without leading/trailing slashes, or '' for repository root."""
+    if not isinstance(value, str):
+        return ""
+    segments = [segment for segment in value.split("/") if segment and segment != "."]
+    return "/".join(segments)
+
+
+def directory_ancestors(directory: str) -> tuple[str, ...]:
+    """The directory itself and every ancestor up to repository root ('')."""
+    if not directory:
+        return ("",)
+    parts = directory.split("/")
+    return ("", *("/".join(parts[:index]) for index in range(1, len(parts) + 1)))
+
+
+def path_in_directory(path: str, directory: str) -> bool:
+    """Whether repository-relative ``path`` lies inside ``directory`` (or anywhere when ``directory`` is '')."""
+    return bool(path) if not directory else path.startswith(directory + "/")
+
+
+def dotnet_verify_input_match(changed: list[str], directory: str) -> str | None:
+    """The first changed path that can affect ``dotnet-verify`` under ``directory``, or None."""
+    ancestors = set(directory_ancestors(directory))
+    tool_manifests = {".config/dotnet-tools.json" if not anc else f"{anc}/.config/dotnet-tools.json" for anc in ancestors}
+    for path in changed:
+        parent, _, name = path.rpartition("/")
+        lower = name.lower()
+        if path_in_directory(path, directory) and lower.endswith(DOTNET_VERIFY_EXTENSIONS):
+            return path
+        if path in tool_manifests or (parent in ancestors and lower in ("nuget.config", "global.json")):
+            return path
+        if name in DOTNET_VERIFY_SCOPE_NAMES and (path_in_directory(path, directory) or parent in ancestors):
+            return path
+    return None
+
+
+def csharpierrc_has_custom_formatter(path: Path) -> bool:
+    """Whether a CSharpier configuration file sets ``formatter`` in ``overrides``; raises on unreadable or malformed input."""
+    text = path.read_text(encoding="utf-8-sig")
+    stripped = text.lstrip()
+    if path.name == ".csharpierrc.json":
+        document: object = json.loads(text)
+    elif not stripped:
+        document = None
+    elif stripped.startswith("{"):
+        document = json.loads(text)
+    else:
+        document = parse_yaml(text)
+    if document is None:
+        return False
+    if not isinstance(document, dict):
+        raise ValueError(f"{path.name} must be a mapping")
+    overrides = next((value for key, value in document.items() if isinstance(key, str) and key.lower() == "overrides"), None)
+    if overrides is None:
+        return False
+    if not isinstance(overrides, list):
+        raise ValueError(f"{path.name}: overrides must be a list")
+    for entry in overrides:
+        if not isinstance(entry, dict):
+            raise ValueError(f"{path.name}: each override must be a mapping")
+        for key, value in entry.items():
+            if isinstance(key, str) and key.lower() == "formatter" and value is not None:
+                if not isinstance(value, str) or value.strip():
+                    return True
+    return False
+
+
+def editorconfig_has_custom_formatter(path: Path) -> bool:
+    """Whether an ``.editorconfig`` sets ``csharpier_formatter``; raises on unreadable input."""
+    for line in path.read_text(encoding="utf-8-sig").splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith(("#", ";", "[")):
+            continue
+        key, separator, value = stripped.partition("=")
+        if separator and key.strip().lower() == "csharpier_formatter" and value.strip():
+            return True
+    return False
+
+
+def dotnet_verify_config_fallback(root: Path | None, directory: str, tracked: set[str] | None) -> str | None:
+    """Return a conservative fallback reason if any active CSharpier or EditorConfig file configures a custom formatter
+    or cannot be read, or None when default extension selection is sound."""
+    if root is None or tracked is None:
+        return f"active configuration files {DOTNET_VERIFY_UNREADABLE_CONFIG_SUFFIX}"
+    resolved_root = root.resolve()
+    ancestors = set(directory_ancestors(directory))
+    active = sorted(
+        path for path in tracked
+        if path.rpartition("/")[2] in DOTNET_VERIFY_CONFIG_NAMES
+        and (path_in_directory(path, directory) or path.rpartition("/")[0] in ancestors)
+    )
+    for relative in active:
+        candidate = root / relative
+        try:
+            resolved = candidate.resolve()
+            if not resolved.is_relative_to(resolved_root) or not resolved.is_file():
+                return f"{relative} {DOTNET_VERIFY_UNREADABLE_CONFIG_SUFFIX}"
+            has_custom = (editorconfig_has_custom_formatter(resolved)
+                          if candidate.name == ".editorconfig"
+                          else csharpierrc_has_custom_formatter(resolved))
+        except (OSError, RuntimeError, UnicodeDecodeError, ValueError, YamlError):
+            return f"{relative} {DOTNET_VERIFY_UNREADABLE_CONFIG_SUFFIX}"
+        if has_custom:
+            return f"{relative} {DOTNET_VERIFY_CUSTOM_FORMATTER_SUFFIX}"
+    return None
 
 
 def moved_part_digests(path: str | None, *, lookup_case: str | None = None,
@@ -787,7 +905,8 @@ def moved_part_digests(path: str | None, *, lookup_case: str | None = None,
 def decide(name: str, version: SchemaVersion, parts: dict, base_parts: dict, changed: list[str] | None,
            identical_reason: str | None = None, tested_base_parts: dict | None = None,
            moved_digests: set[str] | None = None,
-           digest_fallback_suffix: str = DIGEST_FALLBACK_SUFFIX) -> tuple[bool, str, bool]:
+           digest_fallback_suffix: str = DIGEST_FALLBACK_SUFFIX,
+           *, root: Path | None = None, tracked: set[str] | None = None) -> tuple[bool, str, bool]:
     """Whether a part runs, with the reason and whether a passed result was taken over."""
     if name in version.always:
         return True, "always runs", False
@@ -803,6 +922,19 @@ def decide(name: str, version: SchemaVersion, parts: dict, base_parts: dict, cha
     if identical_reason is not None:
         return False, identical_reason, True
     config = parts[name]
+    if name == DOTNET_VERIFY:
+        if changed is None:
+            return True, CHANGED_FILES_UNKNOWN, False
+        if base_parts.get(name) != parts[name] or (tested_base_parts is not None and tested_base_parts.get(name) != parts[name]):
+            return True, "its configuration changed", False
+        directory = normalize_working_directory(config.get("working-directory", "."))
+        matched = dotnet_verify_input_match(changed, directory) or shared_input_changed(name, changed)
+        if matched:
+            return True, f"{matched} changed", False
+        fallback = dotnet_verify_config_fallback(root, directory, tracked)
+        if fallback:
+            return True, fallback, False
+        return False, "no CSharpier input changed", False
     package_files = config["files"] if name == FS25_VERIFY else None
     patterns = config.get("paths")
     if patterns is None and package_files is None:
@@ -1210,10 +1342,14 @@ def make_plan(root: Path, versions: dict[int, SchemaVersion], base: str | None, 
         for name in workflow_parts
         if name in parts and supports_paths(name, version) and parts[name].get("paths") is None
     ]
-    needs_tracked = any(isinstance(parts.get(name, {}).get("paths"), list) for name in workflow_parts)
-    unmatched = unmatched_paths(parts, workflow_parts, tracked_files(root) if needs_tracked else None)
-    decisions = {}
     edited = event == "pull_request" and event_action == "edited" and workflow == PIPELINE
+    needs_tracked = (
+        any(isinstance(parts.get(name, {}).get("paths"), list) for name in workflow_parts)
+        or (not edited and DOTNET_VERIFY in workflow_parts and DOTNET_VERIFY in parts)
+    )
+    tracked = tracked_files(root) if needs_tracked else None
+    unmatched = unmatched_paths(parts, workflow_parts, tracked)
+    decisions = {}
     if edited:
         for name in workflow_parts:
             if name == HYGIENE_JOB:
@@ -1228,7 +1364,7 @@ def make_plan(root: Path, versions: dict[int, SchemaVersion], base: str | None, 
     else:
         for name in workflow_parts:
             run, reason, reused = decide(name, version, parts, base_parts, change.changed, change.identical_reason, tested_base_parts,
-                                         moved_digests, digest_fallback_suffix)
+                                         moved_digests, digest_fallback_suffix, root=root, tracked=tracked)
             entry = {"run": run, "reason": reason, "config": parts.get(name, {})}
             if reused:
                 entry["reused"] = True

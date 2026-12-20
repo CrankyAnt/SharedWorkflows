@@ -356,6 +356,16 @@ class SwitchOverTests(ConsumerFixture):
         self.consumer({CONFIGURATION: self.WAITING.replace("fixture-build", "dotnet-test.framework")})
         self.assertEqual(0, self.check("register").status, "a setting that the part lacks keeps the entry")
 
+    def test_an_entry_or_a_free_job_switches_over_to_dotnet_verify_in_the_real_schema(self) -> None:
+        self.schemas = SCHEMAS
+        for kind, text in (("entry", self.WAITING.replace("fixture-build", "dotnet-verify")),
+                           ("free job", "version: 1\nparts:\n  custom:\n    script: ci/check.sh\n    request: 12\n    waits-for: dotnet-verify\n")):
+            with self.subTest(kind=kind):
+                self.consumer({CONFIGURATION: text})
+                checked = self.check("register")
+                self.assertEqual(1, checked.status, checked.stdout)
+                self.assertIn("waits for the part `dotnet-verify`, which exists now", checked.summary)
+
     def test_an_entry_or_a_free_job_that_waits_for_release_kinds_fails_in_the_real_schema(self) -> None:
         self.schemas = SCHEMAS
         waits_for = "github-release.release-kinds"

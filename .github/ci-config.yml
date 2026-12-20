@@ -47,6 +47,9 @@ parts:
       - tests/fixtures/dotnet_console/
       - tests/fixtures/dotnet_reference/
       - actions/dotnet-test/
+  dotnet-verify:
+    sdk-version: "10.0.x"
+    working-directory: tests/fixtures/dotnet_verify
   fs25-verify:
     working-directory: tests/fixtures/fs25_verify
     files:

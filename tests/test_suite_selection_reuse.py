@@ -404,15 +404,16 @@ class SharedDigestTests(unittest.TestCase):
                 "      - name: Relative links in tracked Markdown\n        id: links\n        run: links\n\n"
                 "  custom:\n    needs: plan\n    steps:\n      - run: bash -- \"$SCRIPT\"\n\n"
                 "  dotnet-test:\n    needs: plan\n    steps:\n      - uses: $/actions/dotnet-test\n\n"
+                "  dotnet-verify:\n    needs: plan\n    steps:\n      - uses: $/actions/dotnet-verify\n\n"
                 "  fs25-verify:\n    needs: plan\n    steps:\n      - uses: $/actions/fs25-verify\n\n"
                 "  node-test:\n    needs: plan\n    steps:\n      - uses: $/actions/node-test\n\n"
                 "  powershell-test:\n    needs: plan\n    steps:\n      - uses: $/actions/powershell-test\n\n"
                 "  python-test:\n    needs: plan\n    steps:\n      - uses: $/actions/python-tests\n\n"
                 "  python-verify:\n    needs: plan\n    steps:\n      - uses: $/actions/python-tests\n\n"
                 "  repository-hygiene:\n    needs: plan\n    steps:\n      - run: hygiene\n")
-    PARTS = ("part:custom", "part:dotnet-test", "part:fs25-verify", "part:node-test", "part:powershell-test",
+    PARTS = ("part:custom", "part:dotnet-test", "part:dotnet-verify", "part:fs25-verify", "part:node-test", "part:powershell-test",
              "part:python-test", "part:python-verify")
-    PART_FOLDERS = ("pipeline", "dotnet-test", "fs25-verify", "node-test", "powershell-test", "python-tests")
+    PART_FOLDERS = ("pipeline", "dotnet-test", "dotnet-verify", "fs25-verify", "node-test", "powershell-test", "python-tests")
     HYGIENE = ("hygiene:actionlint", "hygiene:markdown", "hygiene:packages", "hygiene:reuse", "hygiene:zizmor", "hygiene:zizmor-policy")
 
     def assert_moves_only(self, before: dict[str, str], after: dict[str, str], moved: set[str]) -> None:
@@ -426,7 +427,7 @@ class SharedDigestTests(unittest.TestCase):
         first = self.taken()
         for key in self.PARTS:
             self.assertIn(key, first)
-        for part, filename in (("dotnet-test", "dotnet_test.py"), ("fs25-verify", "verify.py"), ("powershell-test", "action.yml")):
+        for part, filename in (("dotnet-test", "dotnet_test.py"), ("dotnet-verify", "dotnet_verify.py"), ("fs25-verify", "verify.py"), ("powershell-test", "action.yml")):
             with self.subTest(part=part):
                 script = self.shared_folder / part / filename
                 original = script.read_bytes()
@@ -619,7 +620,7 @@ class SharedDigestScopeTests(unittest.TestCase):
     digests over the same files, on a committed copy of the shared CI's part folders."""
 
     PARTS = ("recording", "suite-selection", "python-language-step", "repository-hygiene", "pipeline",
-             "dotnet-test", "fs25-verify", "node-test", "powershell-test", "python-tests")
+             "dotnet-test", "dotnet-verify", "fs25-verify", "node-test", "powershell-test", "python-tests")
 
     @classmethod
     def setUpClass(cls) -> None:
@@ -675,7 +676,7 @@ class SharedDigestScopeTests(unittest.TestCase):
         for name in recorded:
             with self.subTest(digest=name):
                 self.assertEqual(recorded[name], promoted[name])
-        for name in ("platform:linux", "platform:windows", "tool:gitleaks", "language:python", "part:custom", "part:dotnet-test",
+        for name in ("platform:linux", "platform:windows", "tool:gitleaks", "language:python", "part:custom", "part:dotnet-test", "part:dotnet-verify",
                      "hygiene:actionlint", "hygiene:zizmor", "hygiene:zizmor-policy", "hygiene:packages", "hygiene:markdown", "hygiene:reuse"):
             self.assertIn(name, recorded)
         self.assertLessEqual({
@@ -708,7 +709,7 @@ class SharedDigestScopeTests(unittest.TestCase):
 
     def test_both_read_the_same_job_text_and_a_comment_inside_a_job_keeps_the_rest_of_it(self) -> None:
         pipeline = (self.repo / ".github" / "workflows" / "pipeline.yml").read_text(encoding="utf-8")
-        parts = ["custom", "dotnet-test", "fs25-verify", "node-test", "powershell-test", "python-test", "python-verify"]
+        parts = ["custom", "dotnet-test", "dotnet-verify", "fs25-verify", "node-test", "powershell-test", "python-test", "python-verify"]
         recorded, promoted = self.part_job_texts(pipeline, parts)
         for part in parts:
             with self.subTest(part=part):

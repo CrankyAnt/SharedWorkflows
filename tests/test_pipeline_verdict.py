@@ -353,6 +353,23 @@ class VerdictSummaryTests(PipelineFixture):
         self.assertIn("Parts switched off compared with the base:\n\n- `fixture-build`\n", summary)
         self.assertIn("Local workflows registered compared with the base:\n\n- `.github/workflows/monitor.yml`\n", summary)
 
+    def test_the_dotnet_verify_verdict_requires_a_pass_when_planned_and_ignores_it_when_skipped(self) -> None:
+        self.schemas = SCHEMAS
+        base = self.commit({CONFIGURATION: 'version: 1\nparts:\n  dotnet-verify:\n    sdk-version: "10.0.x"\n', "App.cs": "class A {}\n", "README.md": "1\n"})
+        changed_cs = self.commit({"App.cs": "class A { }\n"})
+        planned = self.plan("--base", base, "--head", changed_cs)
+        self.assertTrue(planned.plan["parts"]["dotnet-verify"]["run"])
+        self.assertEqual(0, self.verdict(needs(outputs=planned.outputs, repository_hygiene="success", dotnet_verify="success")).status)
+        for bad in ("failure", "skipped", "cancelled"):
+            with self.subTest(result=bad):
+                self.assertEqual(1, self.verdict(needs(outputs=planned.outputs, repository_hygiene="success", dotnet_verify=bad)).status)
+        self.assertEqual(1, self.verdict(needs(outputs=planned.outputs, repository_hygiene="success")).status, "missing planned job fails verdict")
+
+        unrelated = self.commit({"README.md": "2\n"})
+        skipped_plan = self.plan("--base", changed_cs, "--head", unrelated)
+        self.assertFalse(skipped_plan.plan["parts"]["dotnet-verify"]["run"])
+        self.assertEqual(0, self.verdict(needs(outputs=skipped_plan.outputs, repository_hygiene="success", dotnet_verify="skipped")).status)
+
 
 if __name__ == "__main__":
     unittest.main()

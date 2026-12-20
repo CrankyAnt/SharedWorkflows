@@ -337,5 +337,45 @@ class SettingCommandTests(PipelineFixture):
         self.assertIn(".github/ci-config.yml does not exist", stderr)
 
 
+class DotnetVerifySchemaTests(PipelineFixture):
+    """Schema validation for ``parts.dotnet-verify`` in the assembled v1 schema."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.schemas = SCHEMAS
+
+    def test_dotnet_verify_accepts_sdk_version_and_optional_working_directory(self) -> None:
+        for body, expected in (
+            ('    sdk-version: "10.0.x"\n', {"sdk-version": "10.0.x"}),
+            ('    sdk-version: "10.0.403"\n    working-directory: .\n', {"sdk-version": "10.0.403", "working-directory": "."}),
+            ('    sdk-version: "10.x"\n    working-directory: services/api\n', {"sdk-version": "10.x", "working-directory": "services/api"}),
+        ):
+            with self.subTest(body=body):
+                self.commit({CONFIGURATION: f"version: 1\nparts:\n  dotnet-verify:\n{body}"})
+                outcome = self.plan()
+                self.assertEqual(0, outcome.status, outcome.summary)
+                self.assertEqual(expected, outcome.plan["parts"]["dotnet-verify"]["config"])
+
+    def test_dotnet_verify_rejects_missing_or_invalid_sdk_unsafe_working_directory_and_unknown_properties(self) -> None:
+        for body, expected in (
+            ("    {}\n", "parts.dotnet-verify.sdk-version: is required"),
+            ('    sdk-version: "latest"\n', "parts.dotnet-verify.sdk-version"),
+            ('    sdk-version: 10\n', "parts.dotnet-verify.sdk-version"),
+            ('    sdk-version: "10.0.x"\n    working-directory: "../outside"\n', "parts.dotnet-verify.working-directory"),
+            ('    sdk-version: "10.0.x"\n    working-directory: "/etc"\n', "parts.dotnet-verify.working-directory"),
+            ('    sdk-version: "10.0.x"\n    working-directory: "-flag"\n', "parts.dotnet-verify.working-directory"),
+            ('    sdk-version: "10.0.x"\n    working-directory: ""\n', "parts.dotnet-verify.working-directory"),
+            ('    sdk-version: "10.0.x"\n    paths: ["src/"]\n', "parts.dotnet-verify.paths"),
+            ('    sdk-version: "10.0.x"\n    runner-label: windows-2025\n', "parts.dotnet-verify.runner-label"),
+            ('    sdk-version: "10.0.x"\n    extra: true\n', "parts.dotnet-verify.extra"),
+        ):
+            with self.subTest(body=body):
+                yaml_body = f"version: 1\nparts:\n  dotnet-verify:{body}" if body.strip() == "{}" else f"version: 1\nparts:\n  dotnet-verify:\n{body}"
+                self.commit({CONFIGURATION: yaml_body})
+                outcome = self.plan()
+                self.assertEqual(1, outcome.status, outcome.summary)
+                self.assertIn(expected, outcome.summary)
+
+
 if __name__ == "__main__":
     unittest.main()
