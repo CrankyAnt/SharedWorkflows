@@ -40,20 +40,20 @@
     },
     "luau-compile": {
       "repository": "luau-lang/luau",
-      "version": "0.749",
+      "version": "0.750",
       "tag-prefix": "",
       "checksums": null,
       "platforms": {
         "linux-x64": {
           "asset": "luau-ubuntu.zip",
           "binary": "luau-compile",
-          "sha256": "f568cabf32f3ab69ce164de023cc0a089027092395b03ac66ec7093570f11bc4"
+          "sha256": "4590dfc8af7dfcec163ab8a0947a5f90dbdca7bb5e12e2cb169dbe8f6e878cab"
         },
         "windows-x64": {
           "asset": "luau-windows.zip",
           "binary": "luau-compile.exe",
-          "sha256": "69801e99955eb93a9cb01c74d6deb6ab289f80d61fe53a46c2d09abb75a17327",
-          "binary-sha256": "30967930946ff7994880489a5e020a279f01ad1dbb860270cc130e67acc4eb3b"
+          "sha256": "9b89613725cf6c665020f0bdb3feee5c9dbc7884aec78db92a38b7bc3419dba4",
+          "binary-sha256": "411c317e00eafbe598f5442470523596e0e064acd1e6e57d8fc6a56620a002f6"
         }
       }
     },
@@ -320,7 +320,7 @@
     },
     "ruff": {
       "requirement": "ruff",
-      "version": "0.17.6",
+      "version": "0.17.7",
       "build": [
         "maturin"
       ],
@@ -334,11 +334,11 @@
           ]
         },
         "ruff": {
-          "version": "0.17.6",
+          "version": "0.17.7",
           "sha256": [
-            "2b04276561331300325040bdca21460770029ec574d4c479099e39e8ad1ed43c",
-            "9cd2fd9923e9806b8b6b67a3469e2258e84bd4d21e45d5a1a690afdfb9c8e57d",
-            "aa3b08254a732acba246891089a152c47c5733dc36b8ecb76ce8602f8326e5e4"
+            "2efb76d650e55ea77211887e8ebfad1ba419e289fe17ec2db543bdc07553489f",
+            "74362b58b8ddc34a6f7072b338e2d03022c4469debaad8a9b8079fe8ee73cc8c",
+            "ce9915aa189ff1155a9c63b3fd65127735e7b1c7029cea164fed28e26088df3a"
           ]
         }
       }
