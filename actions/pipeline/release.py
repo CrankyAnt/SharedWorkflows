@@ -81,6 +81,7 @@ import plan  # noqa: E402
 from local_submission import SubmissionError, VERIFICATION_RECORD, expected_assets, sha256, validate_submission  # noqa: E402
 
 PART = "github-release"
+NEXUS_PART = "nexus-release"
 TAG_PREFIX = "refs/tags/"
 DEFAULT_RUNNER = "ubuntu-26.04"
 VERDICT_CHECK = "ci / verdict"
@@ -119,8 +120,8 @@ class NoRelease(Exception):
 # --- the plan -------------------------------------------------------------------------------------------------------
 
 
-def release_configuration(root: Path, schemas: Path) -> tuple[dict, plan.SchemaVersion]:
-    """The values of the part in the configuration file of the checkout, with the schema version that the file matches."""
+def release_parts(root: Path, schemas: Path) -> tuple[dict, plan.SchemaVersion]:
+    """The configured parts of the checkout when ``github-release`` is switched on, with the schema version."""
     path = root / plan.CONFIGURATION
     if not path.is_file():
         raise NoRelease(f"`{plan.CONFIGURATION}` does not exist")
@@ -131,7 +132,55 @@ def release_configuration(root: Path, schemas: Path) -> tuple[dict, plan.SchemaV
     parts = plan.stated_parts(configuration)
     if PART not in parts:
         raise NoRelease(f"`{plan.CONFIGURATION}` does not switch the part `{PART}` on")
+    return parts, version
+
+
+def release_configuration(root: Path, schemas: Path) -> tuple[dict, plan.SchemaVersion]:
+    """The values of the part in the configuration file of the checkout, with the schema version that the file matches."""
+    parts, version = release_parts(root, schemas)
     return parts[PART], version
+
+
+def select_nexus_target(parts: dict, selected: ReleaseKind, *, named: bool) -> tuple[str, dict] | None:
+    """The configured Nexus Mods ``(mod-id, target)`` for the matched release, or None when none applies."""
+    if NEXUS_PART not in parts or selected.values.get("draft", False):
+        return None
+    nexus = parts[NEXUS_PART]
+    if not named:
+        return nexus["mod-id"], nexus["targets"][0]
+    kind_name = selected.values["name"]
+    target = next((item for item in nexus["targets"] if item.get("release-kind") == kind_name), None)
+    return (nexus["mod-id"], target) if target is not None else None
+
+
+def nexus_plan(parts: dict, selected: ReleaseKind, tag: str, commit: str, *, named: bool) -> dict:
+    """The ``nexus-release`` decision for the selected release."""
+    if selected.values.get("draft", False):
+        return {"run": False, "reason": f"the release kind `{display_name(selected.values['name'])}` is a draft"}
+    matched = select_nexus_target(parts, selected, named=named)
+    if matched is None:
+        if NEXUS_PART not in parts:
+            return {"run": False, "reason": f"`{plan.CONFIGURATION}` does not switch the part `{NEXUS_PART}` on"}
+        return {"run": False, "reason": f"the release kind `{display_name(selected.values['name'])}` is not configured in `{NEXUS_PART}`"}
+    mod_id, target = matched
+    resolved = {
+        "file-id": target["file-id"],
+        "asset": target["asset"],
+        "category": target.get("category", "main"),
+        "archive-previous": bool(target.get("archive-previous", False)),
+        "update-mod-version": bool(target.get("update-mod-version", False)),
+        "display-name": target.get("display-name", target["asset"]),
+        **({"description": target["description"]} if "description" in target else {}),
+        **({"release-kind": selected.values["name"]} if named else {}),
+    }
+    return {
+        "run": True,
+        "reason": f"the published asset `{target['asset']}` uploads to Nexus Mods mod `{mod_id}` file `{target['file-id']}`",
+        "tag": tag,
+        "commit": commit,
+        "mod-id": mod_id,
+        "target": resolved,
+    }
 
 
 def display_name(value: str) -> str:
@@ -196,22 +245,24 @@ def preflight_match(schemas: Path, ref: str, sha: str, repository: str, api_url:
     if PART not in parts:
         raise NoRelease(f"`{plan.CONFIGURATION}` does not switch the part `{PART}` on")
     selected, _ = select_kind(parts[PART], tag)
-    require_release_event(selected.values, tag, manual)
+    named = "release-kinds" in parts[PART]
+    has_nexus = select_nexus_target(parts, selected, named=named) is not None
+    require_release_event(selected.values, tag, manual, has_nexus_target=has_nexus)
     return tag
 
 
-def require_release_event(values: dict, tag: str, manual: bool) -> None:
+def require_release_event(values: dict, tag: str, manual: bool, *, has_nexus_target: bool = False) -> None:
     if "local-build" in values and not manual:
         raise NoRelease(f"the local-build kind `{display_name(values['name'])}` requires a manual dispatch")
-    if manual and "local-build" not in values:
-        raise ReleaseError(f"the selected tag `{tag}` does not match a local-build release kind.")
+    if manual and "local-build" not in values and not has_nexus_target:
+        raise ReleaseError(f"the selected tag `{tag}` does not match a local-build release kind or a `{NEXUS_PART}` target.")
 
 
 def dispatch_ref(ref: str, default_branch: str, dispatch_tag: str) -> str:
     if not dispatch_tag:
         return ref
     if ref != f"refs/heads/{default_branch}":
-        raise ReleaseError("start a local-build dispatch on the protected default branch.")
+        raise ReleaseError("start a manual release dispatch on the protected default branch.")
     if dispatch_tag.startswith("refs/") or any(character.isspace() for character in dispatch_tag):
         raise ReleaseError("enter the tag name without the refs/tags/ prefix.")
     return TAG_PREFIX + dispatch_tag
@@ -236,17 +287,19 @@ def dispatch_commit(repository_url: str, tag: str, token: str | None) -> str:
 
 
 def make_plan(root: Path, schemas: Path, ref: str, default_branch: str, repository: str = "", api_url: str = "https://api.github.com",
-              token: str | None = None, *, manual: bool = False) -> dict:
-    """The decision for a run that publishes; NoRelease for a run that is no release and ReleaseError for one that fails."""
+              token: str | None = None, *, manual: bool = False) -> dict[str, dict]:
+    """The decisions for the release workflow parts; NoRelease for a run that is no release and ReleaseError for one that fails."""
     if not ref.startswith(TAG_PREFIX) or len(ref) == len(TAG_PREFIX):
         raise NoRelease("the run is not for a tag")
     tag = ref.removeprefix(TAG_PREFIX)
-    settings, version = release_configuration(root, schemas)
+    parts, version = release_parts(root, schemas)
+    settings = parts[PART]
     selected, kinds = select_kind(settings, tag)
     values = selected.values
     local = values.get("local-build")
-    require_release_event(values, tag, manual)
     named = "release-kinds" in settings
+    has_nexus = select_nexus_target(parts, selected, named=named) is not None
+    require_release_event(values, tag, manual, has_nexus_target=has_nexus)
     problems = [] if named else value_problems(values)
     if problems:
         raise ReleaseError(f"`{plan.CONFIGURATION}` cannot be used:\n" + "\n".join(f"- {line}" for line in problems))
@@ -260,7 +313,20 @@ def make_plan(root: Path, schemas: Path, ref: str, default_branch: str, reposito
             raise ReleaseError(f"the checked-out `{plan.CONFIGURATION}` must match the file at the verified commit `{commit}`.")
     if not repository:
         raise ReleaseError(f"the repository is not set, so the verdict `{VERDICT_CHECK}` of commit `{commit}` cannot be checked.")
-    check_verdict(f"{api_url.rstrip('/')}/repos/{repository}", commit, token)
+    repository_url = f"{api_url.rstrip('/')}/repos/{repository}"
+    check_verdict(repository_url, commit, token)
+    nexus = nexus_plan(parts, selected, tag, commit, named=named)
+    if manual and not local:
+        try:
+            status, published = request("GET", f"{repository_url}/releases/tags/{urllib.parse.quote(tag, safe='')}", token)
+        except ReleaseError as error:
+            raise ReleaseError(f"looking up the published release of the tag `{tag}` failed: {error}.") from error
+        if status == 404 or not isinstance(published, dict) or published.get("draft") is not False:
+            raise ReleaseError(f"the tag `{tag}` has no published GitHub release; a manual dispatch for a hosted release only retries `{NEXUS_PART}` after GitHub publication.")
+        return {
+            PART: {"run": False, "reason": f"the tag `{tag}` is already published on GitHub; manual dispatch retries `{NEXUS_PART}`"},
+            NEXUS_PART: nexus,
+        }
     if "notes" in values:
         tracked_notes(root, commit, values["notes"])
     if named and not local and "script" not in values:
@@ -270,7 +336,7 @@ def make_plan(root: Path, schemas: Path, ref: str, default_branch: str, reposito
         historical = named_history(selected, kinds, history)
     else:
         historical = {"earlier-tags": [record.name for record in history if selected.matching_pattern(record.name)]}
-    return {
+    github = {
         "run": not bool(local),
         "reason": f"the tag `{tag}` matches `{selected.matching_pattern(tag)}` "
                   + ("and was selected by manual dispatch" if local else "and carries a valid signature of an allowed key"),
@@ -287,6 +353,7 @@ def make_plan(root: Path, schemas: Path, ref: str, default_branch: str, reposito
         **({"local-build": True, "verifier": local.get("verifier", "")} if local else {}),
         **historical,
     }
+    return {PART: github, NEXUS_PART: nexus}
 
 
 @dataclass(frozen=True)
@@ -482,7 +549,8 @@ def run_preflight(options: argparse.Namespace) -> int:
             append(options.summary, f"{title}\n\n**Failed.** Nothing is published: {no_release}.\n")
             return 1
         print(f"Nothing is published: {no_release}.")
-        append(options.github_output, "match=false\nplan=" + json.dumps({"parts": {PART: {"run": False, "reason": str(no_release)}}}, separators=(",", ":")) + "\n")
+        empty_plan = {"parts": {PART: {"run": False, "reason": str(no_release)}, NEXUS_PART: {"run": False, "reason": str(no_release)}}}
+        append(options.github_output, "match=false\nplan=" + json.dumps(empty_plan, separators=(",", ":")) + "\n")
         append(options.summary, f"{title}\n\nNothing is published: {no_release}.\n")
         return 0
     except ReleaseError as error:
@@ -502,16 +570,17 @@ def run_plan(options: argparse.Namespace) -> int:
     selected = options.dispatch_tag if options.event_name == "workflow_dispatch" else ""
     try:
         ref = dispatch_ref(options.ref, options.default_branch, selected)
-        decision = make_plan(Path(options.root), Path(options.schemas), ref, options.default_branch,
-                             options.repository, options.api_url, os.environ.get("GITHUB_TOKEN"),
-                             manual=bool(selected))
+        decisions = make_plan(Path(options.root), Path(options.schemas), ref, options.default_branch,
+                              options.repository, options.api_url, os.environ.get("GITHUB_TOKEN"),
+                              manual=bool(selected))
     except NoRelease as no_release:
         if selected:
             print(f"The release failed: {no_release}.")
             append(options.summary, f"{title}\n\n**Failed.** Nothing is published: {no_release}.\n")
             return 1
         print(f"Nothing is published: {no_release}.")
-        append(options.github_output, "plan=" + json.dumps({"parts": {PART: {"run": False, "reason": str(no_release)}}}, separators=(",", ":")) + "\n")
+        empty_plan = {"parts": {PART: {"run": False, "reason": str(no_release)}, NEXUS_PART: {"run": False, "reason": str(no_release)}}}
+        append(options.github_output, "plan=" + json.dumps(empty_plan, separators=(",", ":")) + "\n")
         append(options.summary, f"{title}\n\nNothing is published: {no_release}.\n")
         return 0
     except ReleaseError as error:
@@ -521,8 +590,15 @@ def run_plan(options: argparse.Namespace) -> int:
     except plan.SchemaError as error:
         print(f"::error::{error}", file=sys.stderr)
         return 2
+    decision = decisions[PART]
+    nexus = decisions[NEXUS_PART]
+    append(options.github_output, "plan=" + json.dumps({"parts": decisions}, separators=(",", ":")) + "\n")
+    if not decision.get("run") and not decision.get("local-build") and nexus.get("run"):
+        print(f"The tag {nexus['tag']} is already published on GitHub; retrying {NEXUS_PART}.")
+        lines = [title, "", f"The tag `{nexus['tag']}` is already published on GitHub at commit `{nexus['commit']}`; retrying `{NEXUS_PART}`: {nexus['reason']}."]
+        append(options.summary, "\n".join(lines) + "\n")
+        return 0
     print(f"The tag {decision['tag']} is released at commit {decision['commit']}.")
-    append(options.github_output, "plan=" + json.dumps({"parts": {PART: decision}}, separators=(",", ":")) + "\n")
     if decision.get("local-build"):
         build = "The release uses the signed local-build submission in the staged draft."
     elif decision["script"]:
@@ -531,7 +607,8 @@ def run_plan(options: argparse.Namespace) -> int:
         build = "The files are tracked files of the tagged commit."
     lines = [title, "", f"The tag `{decision['tag']}` is released at commit `{decision['commit']}`: {decision['reason']}.", "",
              build, "", *[f"- `{path}`" for path in decision["files"].splitlines()],
-             *(["", f"The release notes are the file `{decision['notes']}` of the tagged commit."] if decision["notes"] else [])]
+             *(["", f"The release notes are the file `{decision['notes']}` of the tagged commit."] if decision["notes"] else []),
+             *(["", f"After GitHub publication, `{NEXUS_PART}` runs: {nexus['reason']}."] if nexus.get("run") else [])]
     append(options.summary, "\n".join(lines) + "\n")
     return 0
 

@@ -17,7 +17,7 @@ The shared parts, with one row per shared step:
 | Python tests | `pipeline.yml` (`python-verify` and `python-test`) | Python tests, `python-tests/` | `python-tests/python_tests.py` | `python-tests` |
 | Pipeline | `pipeline.yml` | Pipeline, `pipeline/`; its job `plan` and job `repository-hygiene` load `repository-hygiene/`, `suite-selection/` and `publication-checks/`, and its job `plan` loads `suite-selection/` and `recording/` | `pipeline/plan.py`, `pipeline/consumer_checks.py` | `pipeline` |
 | Pipeline | `automation.yml`, the [automation workflow](#the-automation-workflow) | Issue-title normalisation, `issue-title/`; the workflow also loads `pipeline/`, `dependabot-auto-merge/`, `recording/`, `suite-selection/` and `repository-hygiene/` | `issue-title/issue_title.py` | `pipeline` |
-| GitHub release | `release.yml`, `release-stage.yml`, `release-verifier.yml` | Pipeline, `pipeline/` | `pipeline/release.py` | `pipeline` |
+| GitHub release | `release.yml`, `release-stage.yml`, `release-verifier.yml` | Pipeline, `pipeline/` | `pipeline/release.py`, `pipeline/nexus_release.py` | `pipeline` |
 | Sync | `sync.yml` | Sync, `sync/`; it reads the templates, the schema and the consumer checks of `pipeline/`, the ruleset template of `repository-ruleset/` and the shared surface of `repository-hygiene/` | `sync/sync.py` | `sync` |
 | Measurement | `measurement.yml` | Measurement, `measurement/` | `measurement/measurement.py` | `measurement` |
 
@@ -733,7 +733,7 @@ The consumer kit of the pipeline, `actions/pipeline/consumer-kit/`, holds the te
 | --- | --- | --- | --- | --- | --- |
 | `ci.yml` | read | `pull_request`, `push` to `main`, `repository_dispatch` of type `dependabot-merged` | `pipeline.yml` | `actions`, `contents`, `issues` and `pull-requests`, all `read` | none |
 | `automation.yml` | write | `workflow_run` of `CI`, `schedule`, `workflow_dispatch` with the inputs `part`, `run-id` and `verify-token`, `issues` of type `opened` | `automation.yml` | `actions: read`, `contents: write`, `issues: write`, `pull-requests: write` | `PUBLICATION_CHECKS_APP_PRIVATE_KEY`, by name |
-| `release.yml` | release | `push` of a tag, `workflow_dispatch` with `tag` | `release.yml` | `attestations: write`, `checks: read`, `contents: write`, `id-token: write` | `PUBLICATION_CHECKS_APP_PRIVATE_KEY` on a manual dispatch from the default branch |
+| `release.yml` | release | `push` of a tag, `workflow_dispatch` with `tag` | `release.yml` | `attestations: write`, `checks: read`, `contents: write`, `id-token: write` | `PUBLICATION_CHECKS_APP_PRIVATE_KEY` on a manual dispatch from the default branch; `NEXUSMODS_API_KEY`, by name |
 
 Each template sets `permissions: {}` at the top and holds one job, named after the file, that runs no step. `tests/test_ci_policy_fixed_callers.py` fails on `pull_request_target`, on `secrets: inherit`, on a secret passed under another name, on an event outside the caller's trigger class, on a write permission in the read caller and on any other rights of the release caller than the four in the table, for the templates and for each previous version. It also fails when the template or the previous version of `ci.yml` does not grant a permission that a job of `pipeline.yml` holds, so a consumer on either version starts every job of the pipeline. `tests/test_ci_policy_automation.py` does the same for `automation.yml` and the [automation workflow](#the-automation-workflow).
 
@@ -786,7 +786,7 @@ This repository's own configuration file switches the free job on with `runner-l
 
 #### The release part
 
-`release.yml` is the shared workflow that the fixed caller `release.yml` calls on a pushed tag or a manual dispatch. It runs `github-release`, the part whose fragment names it under `workflow`. A manual dispatch from the default branch can pass `tag` and the named secret `PUBLICATION_CHECKS_APP_PRIVATE_KEY` for a local-build kind. A repository switches the part on in its configuration file:
+`release.yml` is the shared workflow that the fixed caller `release.yml` calls on a pushed tag or a manual dispatch. It runs `github-release` and optional `nexus-release`, the parts whose fragments name it under `workflow`. A manual dispatch from the default branch can pass `tag` and `PUBLICATION_CHECKS_APP_PRIVATE_KEY` for a local-build kind or to retry `nexus-release` for an already-published release, and the caller passes optional `NEXUSMODS_API_KEY` by name. A repository switches the part on in its configuration file:
 
 ```yaml
 parts:
@@ -813,6 +813,7 @@ In the single-release form, `tags`, `allowed-signers` and `files` are required. 
 | `stage-local-release` | `checks: read`, `contents: write` | the plan selects a local-build kind | Calls `release-stage.yml` at the same revision. Its `stage` job uses `release.py stage` to read the draft and verify its tag and signed submission against the signer policy. It needs `contents: write` to download draft assets. The called workflow returns a receipt with the approved names, asset IDs and digests. |
 | `stage-local-release / verify` | `contents: read` | the signed submission passed and the kind names a verifier | Calls `release-verifier.yml` at the same revision. It checks the encrypted archive's digest, extracts the files and runs `release.py verify-staged` against the receipt. It then checks out the tagged commit and runs the verifier on those files. |
 | `publish-local-release` | `checks: read`, `contents: write` | the local-build checks passed | Mints an installation token scoped to the consumer and `Administration: read` for the immutability check. Runs `release.py publish` to recheck the draft, publish it and read back the immutable release before retention can remove earlier releases. |
+| `nexus-release` | `contents: read` | `parts['nexus-release'].run` is true and the planned GitHub publication succeeded (or was skipped on a manual retry of an already-published hosted release) | Runs `nexus_release.py upload` without a checkout or consumer scripts. Reads the published non-draft GitHub release asset and notes, strips internal workflow markers, checks existing Nexus Mods versions and changelogs, uploads via single-part MD5 (up to 100 MiB) or multipart (larger files), and posts a missing non-empty changelog. Only this step receives `NEXUSMODS_API_KEY`. |
 
 `plan` decides from the configuration file of the checked-out commit:
 
@@ -825,7 +826,8 @@ In the single-release form, `tags`, `allowed-signers` and `files` are required. 
 | The tag matches and the configured `notes` file is missing or exceeds 125000 characters of UTF-8 text | The run fails with the reason in the job summary. |
 | The planner cannot validate the hosted tag's signature or resolve the local-build tag's identity | The run fails with the reason in the job summary. |
 | A pushed tag matches a local-build kind | The run leaves the draft alone and passes. |
-| A manual dispatch names a tag outside a local-build kind | The run fails with the reason in the job summary. |
+| A manual dispatch names a tag outside a local-build kind and outside a configured `nexus-release` target | The run fails with the reason in the job summary. |
+| A manual dispatch names a signed tag matching a hosted `nexus-release` target | After verifying the tag signature, `ci / verdict` and an existing published non-draft GitHub release, the plan skips `github-release` and schedules only `nexus-release`. |
 | The selected tag passes the checks for its publication path and its verdict passed | The plan allows the later jobs to run. |
 
 For a hosted release, the planner reads signer policy from `origin/<default branch>` and verifies the SSH signature with `git verify-tag`. For a local build, the planner resolves the tag identity and reads the configuration at its commit. The stage and publish jobs check the tag and submission signatures against the current policy on the protected default branch. A run that recognizes an already-published immutable release checks against the historical policy recorded at publication. The [release guide](../actions/pipeline/consumer-kit/docs/agents/release.md) gives the consumer's submission and draft handoff.
@@ -852,7 +854,7 @@ The filter reads each line of the answer:
 
 When no change line stays, the body is "No user-facing changes are listed for this release.", a blank line and the line "Full Changelog". A filtered body of more than 125000 characters keeps the most change lines from the start of the list that fit, with the sentence "The list is shortened to its first <n> of <total> changes to fit the length that GitHub accepts for a release." above "Full Changelog". The types that the filter hides and the sentence of an empty list are fixed; no setting changes them.
 
-The hosted package job `github-release-files` and the local verifier job `verify-local-release` are the only jobs that execute consumer code. Both have `contents: read` and check out without persisted credentials. Only the verifier job's download step receives the run token. The publishing jobs use the files as data. Only the App token step in `publish-local-release` receives the App key. No job restores or saves a cache. The CI policy suite checks these job boundaries and the permissions and inputs of the two callers.
+The hosted package job `github-release-files` and the local verifier job `verify-local-release` are the only jobs that execute consumer code. Both have `contents: read` and check out without persisted credentials. Only the verifier job's download step receives the run token. The publishing jobs and `nexus-release` use the files as data. Only the App token step in `publish-local-release` receives the App key, and only the upload step in `nexus-release` receives `NEXUSMODS_API_KEY`. No job restores or saves a cache. The CI policy suite checks these job boundaries and the permissions and inputs of the two callers.
 
 Named publication jobs share one concurrency group in the consumer repository. When the workflow publishes a named release it adds a hidden marker tied to the release ID, kind, tag object and commit. After confirmed publication, `replace-previous` can remove one eligible predecessor and `keep-releases` can remove eligible predecessors beyond the declared limit. Cleanup checks that the release came from the shared workflow and that its signed tag is older and reachable from the publishing tag. It deletes releases by ID and retains the Git refs.
 

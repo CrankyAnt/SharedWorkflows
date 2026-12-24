@@ -475,7 +475,7 @@ class OtherWorkflowTests(unittest.TestCase):
 
     def test_every_part_of_another_workflow_is_a_job_of_that_workflow_that_its_plan_starts(self) -> None:
         self.assertEqual({"additions": "automation.yml", "dependabot-auto-merge": "automation.yml", "full-recording": "automation.yml",
-                          "github-release": "release.yml", "issue-title": "automation.yml"}, {name: fragment["workflow"] for name, fragment in self.elsewhere.items()})
+                          "github-release": "release.yml", "issue-title": "automation.yml", "nexus-release": "release.yml"}, {name: fragment["workflow"] for name, fragment in self.elsewhere.items()})
         for name, fragment in self.elsewhere.items():
             with self.subTest(part=name):
                 self.assertEqual([], other_workflow_problems(name, fragment, self.workflows))

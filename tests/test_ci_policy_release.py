@@ -19,9 +19,11 @@ CALLER = WORKFLOWS / "release-caller.yml"
 TEMPLATE = REPOSITORY_ROOT / "actions" / "pipeline" / "consumer-kit" / "release.yml"
 PREVIOUS_TEMPLATE = TEMPLATE.parent / "previous" / TEMPLATE.name
 PART = "github-release"
+NEXUS_PART = "nexus-release"
 PLAN, FILES = "plan", "github-release-files"
-STAGE, LOCAL = "stage-local-release", "publish-local-release"
+STAGE, LOCAL, NEXUS = "stage-local-release", "publish-local-release", "nexus-release"
 PART_PLAN = f"fromJSON(needs.plan.outputs.plan).parts['{PART}']"
+NEXUS_PLAN = f"fromJSON(needs.plan.outputs.plan).parts['{NEXUS_PART}']"
 STAGE_PLAN = f"fromJSON(inputs.plan).parts['{PART}']"
 HOSTED_RUNS = f"${{{{ {PART_PLAN}.run }}}}"
 LOCAL_RUNS = f"${{{{ {PART_PLAN}['local-build'] }}}}"
@@ -29,6 +31,7 @@ VERIFIER_CONFIGURED = f"${{{{ {STAGE_PLAN}.verifier != '' }}}}"
 PUBLISHING_RIGHTS = {"attestations": "write", "checks": "read", "contents": "write", "id-token": "write"}
 LOCAL_RIGHTS = {"checks": "read", "contents": "write"}
 APP_KEY = "PUBLICATION_CHECKS_APP_PRIVATE_KEY"
+NEXUS_KEY = "NEXUSMODS_API_KEY"
 TRANSPORT_KEY = "RELEASE_TRANSPORT_KEY"
 LEVELS = {"none": 0, "read": 1, "write": 2}
 
@@ -53,21 +56,23 @@ def cache_problems(workflow: dict) -> list[str]:
 
 
 def secret_problems(text: str, workflow: dict) -> list[str]:
-    """A secret outside local publication, or a token outside its declared step."""
+    """A secret outside its declared step, or a token outside its declared step."""
     problems = []
     declarations = workflow["on"]["workflow_call"].get("secrets")
-    if declarations != {APP_KEY: {"required": "false"}}:
-        problems.append("the workflow accepts only the optional updater App key")
-    if re.findall(r"\bsecrets\.([\w-]+)", text) != [APP_KEY]:
-        problems.append("the workflow uses only the updater App key, once")
+    if declarations != {APP_KEY: {"required": "false"}, NEXUS_KEY: {"required": "false"}}:
+        problems.append("the workflow accepts only the optional updater App key and Nexus Mods API key")
+    if re.findall(r"\bsecrets\.([\w-]+)", text) != [APP_KEY, NEXUS_KEY]:
+        problems.append("the workflow uses only the updater App key and Nexus Mods API key, each once")
     for name, job in workflow.get("jobs", {}).items():
         for index, step in enumerate(steps_of(job)):
             contents = json.dumps(step)
             label = step.get('name') or step.get('uses')
-            if "secrets." in contents and (name != LOCAL or not str(step.get("uses", "")).startswith("actions/create-github-app-token@")):
-                problems.append(f"{name}: the step {label} holds a secret outside the App token action")
+            allowed_app = name == LOCAL and str(step.get("uses", "")).startswith("actions/create-github-app-token@")
+            allowed_nexus = name == NEXUS and index == len(steps_of(job)) - 1 and f"secrets.{APP_KEY}" not in contents
+            if "secrets." in contents and not (allowed_app or allowed_nexus):
+                problems.append(f"{name}: the step {label} holds a secret outside its declared step")
             holds = any(word in contents for word in ("github.token", "GITHUB_TOKEN"))
-            if holds and (name == FILES or name in (PART, LOCAL) and index != len(steps_of(job)) - 1):
+            if holds and (name == FILES or name in (PART, LOCAL, NEXUS) and index != len(steps_of(job)) - 1):
                 problems.append(f"{name}: the step {label} holds the run's token")
     return problems
 
@@ -85,14 +90,14 @@ class WorkflowTests(unittest.TestCase):
         self.text, self.workflow = read_workflow(RELEASE)
         self.jobs = self.workflow["jobs"]
 
-    def test_the_workflow_is_only_called_with_an_optional_tag_and_app_key(self) -> None:
+    def test_the_workflow_is_only_called_with_an_optional_tag_and_named_secrets(self) -> None:
         self.assertEqual({"workflow_call"}, set(self.workflow["on"]))
         contract = self.workflow["on"]["workflow_call"]
         self.assertEqual({"type": "string", "required": "false"}, contract["inputs"]["tag"])
-        self.assertEqual({"PUBLICATION_CHECKS_APP_PRIVATE_KEY": {"required": "false"}}, contract["secrets"])
+        self.assertEqual({APP_KEY: {"required": "false"}, NEXUS_KEY: {"required": "false"}}, contract["secrets"])
 
-    def test_hosted_and_local_release_jobs_are_separate(self) -> None:
-        self.assertEqual({PLAN, FILES, PART, STAGE, LOCAL}, set(self.jobs))
+    def test_hosted_local_and_nexus_release_jobs_are_separate(self) -> None:
+        self.assertEqual({PLAN, FILES, PART, STAGE, LOCAL, NEXUS}, set(self.jobs))
         self.assertEqual([STAGE], [name for name, job in self.jobs.items() if "uses" in job])
 
     def test_without_a_decision_to_publish_only_the_plan_runs(self) -> None:
@@ -128,7 +133,7 @@ class WorkflowTests(unittest.TestCase):
     def test_the_program_comes_from_the_workflow_s_own_revision(self) -> None:
         jobs = [*self.jobs.values(), *read_workflow(RELEASE_STAGE)[1]["jobs"].values(), *read_workflow(RELEASE_VERIFIER)[1]["jobs"].values()]
         loaded = [step["uses"] for job in jobs for step in steps_of(job) if str(step.get("uses", "")).startswith("$/")]
-        self.assertEqual(["$/actions/pipeline"] * 5, loaded)
+        self.assertEqual(["$/actions/pipeline"] * 6, loaded)
         self.assertEqual([], [name for name in (FILES,) if any(str(step.get("uses", "")).startswith("$/") for step in steps_of(self.jobs[name]))])
 
 
@@ -169,12 +174,16 @@ class CacheAndSecretTests(unittest.TestCase):
 
     def test_a_secret_or_a_token_in_the_files_job_or_earlier_publishing_step_is_named(self) -> None:
         jobs = self.workflow["jobs"]
-        self.assertEqual(["the workflow uses only the updater App key, once"],
+        self.assertEqual(["the workflow uses only the updater App key and Nexus Mods API key, each once"],
                          secret_problems(self.text + "          KEY: ${{ secrets.RELEASE_KEY }}\n", self.workflow))
         leaking_secret = {"name": "A step with the App key", "run": "echo key", "env": {"KEY": f"${{{{ secrets.{APP_KEY} }}}}"}}
         changed = {**self.workflow, "jobs": {**jobs, FILES: {**jobs[FILES], "steps": [*jobs[FILES]["steps"], leaking_secret]}}}
-        self.assertEqual([f"{FILES}: the step A step with the App key holds a secret outside the App token action"],
+        self.assertEqual([f"{FILES}: the step A step with the App key holds a secret outside its declared step"],
                          secret_problems(self.text, changed))
+        leaking_nexus = {"name": "A step with Nexus key", "run": "echo key", "env": {"KEY": f"${{{{ secrets.{NEXUS_KEY} }}}}"}}
+        changed_nexus = {**self.workflow, "jobs": {**jobs, PART: {**jobs[PART], "steps": [jobs[PART]["steps"][0], leaking_nexus, *jobs[PART]["steps"][1:]]}}}
+        self.assertEqual([f"{PART}: the step A step with Nexus key holds a secret outside its declared step"],
+                         secret_problems(self.text, changed_nexus))
         leaking = {"name": "A step with the token", "run": "gh api user", "env": {"GH_TOKEN": "${{ github.token }}"}}
         changed = {**self.workflow, "jobs": {**jobs, FILES: {**jobs[FILES], "steps": [*jobs[FILES]["steps"], leaking]}}}
         self.assertEqual([f"{FILES}: the step A step with the token holds the run's token"], secret_problems(self.text, changed))
@@ -326,6 +335,8 @@ class LocalBuildJobTests(unittest.TestCase):
         self.assertIn('--receipt "$RUNNER_TEMP/release-receipt.json"', publish["steps"][-1]["run"])
         self.assertNotIn(APP_KEY, self.stage_text)
         self.assertNotIn(APP_KEY, self.verifier_text)
+        self.assertNotIn(NEXUS_KEY, self.stage_text)
+        self.assertNotIn(NEXUS_KEY, self.verifier_text)
 
     def test_only_the_optional_verifier_receives_the_encrypted_artifact_and_key(self) -> None:
         seal, upload = self.stage["steps"][-2:]
@@ -346,6 +357,75 @@ class LocalBuildJobTests(unittest.TestCase):
         self.assertEqual("${{ inputs.archive-sha256 }}", decrypt["env"]["ARCHIVE_SHA256"])
         self.assertEqual("${{ inputs.receipt }}", verify["env"]["RECEIPT"])
         self.assertIn('release.py" verify-staged --receipt "$RUNNER_TEMP/release-receipt.json" --files "$RUNNER_TEMP/release-files"', verify["run"])
+
+class NexusReleaseJobTests(unittest.TestCase):
+    """The nexus-release job reads published assets with contents: read, checks out nothing, runs no consumer scripts,
+    and is the only place NEXUSMODS_API_KEY reaches."""
+
+    def setUp(self) -> None:
+        self.text, self.workflow = read_workflow(RELEASE)
+        self.job = self.workflow["jobs"][NEXUS]
+        self.steps = self.job["steps"]
+
+    def test_permissions_checkout_and_secret_isolation(self) -> None:
+        self.assertEqual({"contents": "read"}, self.job["permissions"])
+        self.assertEqual("ubuntu-26.04", self.job["runs-on"])
+        self.assertEqual(["Load the release program from this workflow revision", "Upload the published release asset to Nexus Mods"],
+                         [step.get("name") or str(step["uses"]).split("@", 1)[0] for step in self.steps])
+        self.assertEqual([], [step for step in self.steps if str(step.get("uses", "")).startswith("actions/checkout@")])
+        self.assertEqual([], [step for step in self.steps if "uses" in step and not str(step["uses"]).startswith(("$/", "actions/"))])
+        self.assertNotIn("continue-on-error", json.dumps(self.job))
+        upload = self.steps[-1]
+        self.assertEqual({
+            "RESOURCE_PATH": "${{ steps.resources.outputs.path }}",
+            "GITHUB_TOKEN": "${{ github.token }}",
+            "NEXUSMODS_API_KEY": f"${{{{ secrets.{NEXUS_KEY} }}}}",
+            "PLAN": "${{ needs.plan.outputs.plan }}",
+        }, upload["env"])
+        self.assertIn('nexus_release.py" upload --plan "$RUNNER_TEMP/release-plan.json" --summary "$GITHUB_STEP_SUMMARY"', upload["run"])
+        self.assertEqual({"group": f"${{{{ format('nexus-release-{{0}}', {NEXUS_PLAN}.tag) }}}}", "cancel-in-progress": "false"}, self.job["concurrency"])
+        for other_name, other_job in self.workflow["jobs"].items():
+            if other_name != NEXUS:
+                self.assertNotIn(NEXUS_KEY, json.dumps(other_job))
+
+    def test_job_condition_gates_on_plan_and_publication_outcome(self) -> None:
+        self.assertEqual([PLAN, PART, LOCAL], needed(self.job))
+        raw = str(self.job["if"]).strip()
+        self.assertTrue(raw.startswith("${{") and raw.endswith("}}"))
+        expr = raw[3:-2]
+
+        def evaluates(*, cancelled: bool, plan_res: str, gh_res: str, local_res: str, nexus_run: bool, gh_run: bool, local_build: bool) -> bool:
+            rendered = (
+                expr.replace("cancelled()", "True" if cancelled else "False")
+                .replace("needs.plan.result", repr(plan_res))
+                .replace("needs.github-release.result", repr(gh_res))
+                .replace("needs.publish-local-release.result", repr(local_res))
+                .replace(f"{NEXUS_PLAN}.run", str(nexus_run))
+                .replace(f"{PART_PLAN}.run", str(gh_run))
+                .replace(f"{PART_PLAN}['local-build']", str(local_build))
+                .replace("&&", " and ")
+                .replace("||", " or ")
+                .replace("!", " not ")
+            )
+            return bool(eval(rendered, {"__builtins__": {}}, {}))
+
+        cases = (
+            ("hosted success", False, "success", "success", "skipped", True, True, False, True),
+            ("hosted failed", False, "success", "failure", "skipped", True, True, False, False),
+            ("hosted skipped after files failure", False, "success", "skipped", "skipped", True, True, False, False),
+            ("local success", False, "success", "skipped", "success", True, False, True, True),
+            ("local failed", False, "success", "skipped", "failure", True, False, True, False),
+            ("local skipped after stage failure", False, "success", "skipped", "skipped", True, False, True, False),
+            ("manual hosted retry", False, "success", "skipped", "skipped", True, False, False, True),
+            ("nexus disabled", False, "success", "success", "skipped", False, True, False, False),
+            ("plan failed", False, "failure", "skipped", "skipped", True, False, False, False),
+            ("cancelled", True, "success", "success", "skipped", True, True, False, False),
+        )
+        for label, cancelled, plan_res, gh_res, local_res, nexus_run, gh_run, local_build, expected in cases:
+            with self.subTest(case=label):
+                self.assertEqual(expected, evaluates(cancelled=cancelled, plan_res=plan_res, gh_res=gh_res, local_res=local_res,
+                                                     nexus_run=nexus_run, gh_run=gh_run, local_build=local_build))
+
 
 class CallerTests(unittest.TestCase):
     def setUp(self) -> None:

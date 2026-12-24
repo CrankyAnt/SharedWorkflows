@@ -47,7 +47,7 @@ class AssembledSchemaTests(unittest.TestCase):
 
     def test_a_fragment_with_a_rule_that_the_plan_does_not_read_fails_instead_of_being_skipped(self) -> None:
         for fragment, message in (
-            ({"description": "x", "configuration": {"type": "object", "additionalProperties": False, "properties": {"a": {"maxLength": 3}}}}, "the keyword maxLength is not supported"),
+            ({"description": "x", "configuration": {"type": "object", "additionalProperties": False, "properties": {"a": {"multipleOf": 2}}}}, "the keyword multipleOf is not supported"),
             ({"description": "x", "configuration": {"type": "object", "properties": {}}}, "an object without additional properties"),
             ({"description": "x", "always": True, "configuration": {"type": "object", "properties": {}}}, "an object without additional properties"),
             ({"description": "x", "enabled": True, "configuration": {"type": "object", "additionalProperties": False}}, "a fragment holds a description and a configuration, always, or both"),
@@ -375,6 +375,157 @@ class DotnetVerifySchemaTests(PipelineFixture):
                 outcome = self.plan()
                 self.assertEqual(1, outcome.status, outcome.summary)
                 self.assertIn(expected, outcome.summary)
+
+
+class NexusReleaseSchemaTests(unittest.TestCase):
+    """Schema and cross-part validation for ``parts.nexus-release``."""
+
+    SINGLE_GH = (
+        "version: 1\n"
+        "parts:\n"
+        "  github-release:\n"
+        "    tags: [v*]\n"
+        "    allowed-signers: .github/allowed_signers\n"
+        "    files: [dist/ExampleMod.zip, dist/README.txt]\n"
+    )
+    KINDS_GH = (
+        "version: 1\n"
+        "parts:\n"
+        "  github-release:\n"
+        "    allowed-signers: .github/allowed_signers\n"
+        "    release-kinds:\n"
+        "      - name: stable\n"
+        "        tags: [v*]\n"
+        "        local-build:\n"
+        "          files: [ExampleMod.zip]\n"
+        "          archives:\n"
+        "            ExampleMod.zip: [manifest.json]\n"
+        "          claims: [loads-in-game]\n"
+        "      - name: preview\n"
+        "        tags: [preview/*]\n"
+        "        files: [dist/PreviewMod.zip]\n"
+        "        prerelease: true\n"
+        "      - name: review\n"
+        "        tags: [review/*]\n"
+        "        files: [dist/ReviewMod.zip]\n"
+        "        draft: true\n"
+    )
+
+    def setUp(self) -> None:
+        self.versions = plan_program.schema_versions(SCHEMAS)
+
+    def test_accepts_valid_single_release_and_release_kinds_mappings(self) -> None:
+        single = (
+            self.SINGLE_GH
+            + "  nexus-release:\n"
+            + '    mod-id: "2760"\n'
+            + "    targets:\n"
+            + '      - file-id: "9001"\n'
+            + "        asset: ExampleMod.zip\n"
+            + "        category: optional\n"
+            + "        archive-previous: true\n"
+            + "        update-mod-version: true\n"
+            + '        display-name: "Example Mod (Main)"\n'
+            + '        description: "Release package."\n'
+        )
+        document, _ = plan_program.checked_configuration(single, self.versions)
+        self.assertEqual("2760", document["parts"]["nexus-release"]["mod-id"])
+        self.assertEqual("ExampleMod.zip", document["parts"]["nexus-release"]["targets"][0]["asset"])
+
+        kinds = (
+            self.KINDS_GH
+            + "  nexus-release:\n"
+            + '    mod-id: "42"\n'
+            + "    targets:\n"
+            + "      - release-kind: stable\n"
+            + '        file-id: "100"\n'
+            + "        asset: ExampleMod.zip\n"
+            + "      - release-kind: preview\n"
+            + '        file-id: "101"\n'
+            + "        asset: PreviewMod.zip\n"
+            + "        category: miscellaneous\n"
+        )
+        document, _ = plan_program.checked_configuration(kinds, self.versions)
+        self.assertEqual(["stable", "preview"], [item["release-kind"] for item in document["parts"]["nexus-release"]["targets"]])
+
+    def test_rejects_missing_github_release_invalid_targets_and_field_constraints(self) -> None:
+        long_desc = "x" * 256
+        long_name = "a" * 51
+        cases = (
+            (
+                'version: 1\nparts:\n  nexus-release:\n    mod-id: "12"\n    targets:\n      - file-id: "1"\n        asset: mod.zip\n',
+                "parts.nexus-release: requires the part `github-release`",
+            ),
+            (
+                self.KINDS_GH + '  nexus-release:\n    mod-id: "12"\n    targets:\n      - file-id: "1"\n        asset: ExampleMod.zip\n',
+                "parts.nexus-release.targets[0].release-kind:",
+            ),
+            (
+                self.KINDS_GH + '  nexus-release:\n    mod-id: "12"\n    targets:\n      - release-kind: missing\n        file-id: "1"\n        asset: ExampleMod.zip\n',
+                "unknown release kind 'missing'",
+            ),
+            (
+                self.KINDS_GH + '  nexus-release:\n    mod-id: "12"\n    targets:\n      - release-kind: stable\n        file-id: "1"\n        asset: ExampleMod.zip\n'
+                '      - release-kind: stable\n        file-id: "2"\n        asset: ExampleMod.zip\n',
+                "release kind 'stable' is already configured",
+            ),
+            (
+                self.KINDS_GH + '  nexus-release:\n    mod-id: "12"\n    targets:\n      - release-kind: review\n        file-id: "1"\n        asset: ReviewMod.zip\n',
+                "draft release kind 'review'",
+            ),
+            (
+                self.SINGLE_GH + '  nexus-release:\n    mod-id: "12"\n    targets:\n      - release-kind: stable\n        file-id: "1"\n        asset: ExampleMod.zip\n',
+                "parts.nexus-release.targets[0].release-kind:",
+            ),
+            (
+                self.SINGLE_GH + '  nexus-release:\n    mod-id: "12"\n    targets:\n      - file-id: "1"\n        asset: ExampleMod.zip\n'
+                '      - file-id: "2"\n        asset: README.txt\n',
+                "holds at most 1 item",
+            ),
+            (
+                self.SINGLE_GH + '  nexus-release:\n    mod-id: "12"\n    targets:\n      - file-id: "1"\n        asset: missing.zip\n',
+                "not a declared asset",
+            ),
+            (
+                self.KINDS_GH + '  nexus-release:\n    mod-id: "12"\n    targets:\n      - release-kind: stable\n        file-id: "1"\n        asset: PreviewMod.zip\n',
+                "not a declared asset",
+            ),
+            (
+                self.SINGLE_GH + '  nexus-release:\n    mod-id: "12"\n    targets:\n      - file-id: "1"\n        asset: ExampleMod.zip\n        category: update\n',
+                "parts.nexus-release.targets[0].category:",
+            ),
+            (
+                self.SINGLE_GH + '  nexus-release:\n    mod-id: "abc"\n    targets:\n      - file-id: "1"\n        asset: ExampleMod.zip\n',
+                "parts.nexus-release.mod-id:",
+            ),
+            (
+                self.SINGLE_GH + '  nexus-release:\n    mod-id: "12"\n    targets:\n      - file-id: "1"\n        asset: ExampleMod.zip\n        display-name: "Bad/Name"\n',
+                "parts.nexus-release.targets[0].display-name:",
+            ),
+            (
+                self.SINGLE_GH + f'  nexus-release:\n    mod-id: "12"\n    targets:\n      - file-id: "1"\n        asset: ExampleMod.zip\n        display-name: "{long_name}"\n',
+                "parts.nexus-release.targets[0].display-name:",
+            ),
+            (
+                self.SINGLE_GH + f'  nexus-release:\n    mod-id: "12"\n    targets:\n      - file-id: "1"\n        asset: ExampleMod.zip\n        description: "{long_desc}"\n',
+                "parts.nexus-release.targets[0].description: holds at most 255 characters",
+            ),
+            (
+                self.SINGLE_GH + '  nexus-release:\n    mod-id: "12"\n    targets: []\n',
+                "parts.nexus-release.targets: needs at least 1 item",
+            ),
+            (
+                "version: 1\nparts:\n  github-release:\n    tags: [v*]\n    allowed-signers: .github/allowed_signers\n"
+                "    files: [dist/Mod+Extra.zip]\n  nexus-release:\n    mod-id: \"12\"\n    targets:\n"
+                "      - file-id: \"1\"\n        asset: Mod+Extra.zip\n",
+                "parts.nexus-release.targets[0].asset: effective display name",
+            ),
+        )
+        for text, expected in cases:
+            with self.subTest(expected=expected):
+                with self.assertRaises(plan_program.PlanError) as caught:
+                    plan_program.checked_configuration(text, self.versions)
+                self.assertIn(expected, str(caught.exception))
 
 
 if __name__ == "__main__":

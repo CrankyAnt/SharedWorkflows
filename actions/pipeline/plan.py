@@ -157,7 +157,7 @@ VERSION_FOLDER = re.compile(r"^v([1-9][0-9]*)$")
 WORKFLOW_FILE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*\.yml$")
 # The schema keywords that say nothing about a value, and those the check reads; any other keyword fails the check.
 ANNOTATIONS = {"$schema", "$id", "$defs", "title", "description", "examples", "default"}
-KEYWORDS = {"type", "const", "enum", "pattern", "minLength", "minimum", "minItems", "maxItems", "uniqueItems", "items", "minProperties", "properties", "required",
+KEYWORDS = {"type", "const", "enum", "pattern", "minLength", "maxLength", "minimum", "minItems", "maxItems", "uniqueItems", "items", "minProperties", "properties", "required",
             "additionalProperties", "propertyNames", "oneOf", "allOf", "if", "then", "else", "$ref"}
 TYPES = {"object": dict, "array": list, "string": str, "integer": int, "boolean": bool, "null": type(None)}
 TYPE_NAMES = {"object": "a mapping", "array": "a list", "string": "a string", "integer": "a whole number", "boolean": "true or false", "null": "nothing"}
@@ -349,6 +349,8 @@ def problems(value: object, schema: dict | bool, root: dict, path: tuple = ()) -
             found.append(Problem(path, f"does not match the pattern {schema['pattern']}"))
         if len(value) < schema.get("minLength", 0):
             found.append(Problem(path, "is empty" if not value else f"needs at least {schema['minLength']} characters"))
+        if "maxLength" in schema and len(value) > schema["maxLength"]:
+            found.append(Problem(path, f"holds at most {schema['maxLength']} characters"))
     if has_type(value, "integer") and "minimum" in schema and value < schema["minimum"]:  # type: ignore[operator]
         found.append(Problem(path, f"must be {schema['minimum']} or more"))
     if isinstance(value, list):
@@ -514,6 +516,68 @@ def dotnet_project_problems(projects: list[dict]) -> list[Problem]:
     return found
 
 
+NEXUS_DISPLAY_NAME = re.compile(r"^[a-zA-Z0-9 _'().-]{1,50}\Z")
+
+
+def release_declared_assets(values: dict) -> set[str]:
+    """The published asset file names declared by one ``github-release`` configuration or release kind."""
+    if "local-build" in values:
+        return set(values["local-build"]["files"])
+    return {PurePosixPath(file).name for file in values["files"]}
+
+
+def _nexus_target_asset_problems(target: dict, path: tuple, declared: set[str], owner: str) -> list[Problem]:
+    """Check one ``nexus-release`` target's asset membership and effective display name."""
+    found: list[Problem] = []
+    if target["asset"] not in declared:
+        found.append(Problem((*path, "asset"), f"{target['asset']!r} is not a declared asset of {owner}"))
+    effective = target.get("display-name", target["asset"])
+    if not NEXUS_DISPLAY_NAME.fullmatch(effective):
+        field = "display-name" if "display-name" in target else "asset"
+        found.append(Problem((*path, field), "effective display name must be 1 to 50 characters matching ^[a-zA-Z0-9 _'().-]+$"))
+    return found
+
+
+def nexus_release_problems(parts: dict) -> list[Problem]:
+    """Check ``parts.nexus-release`` against ``parts.github-release`` after schema validation."""
+    if "nexus-release" not in parts:
+        return []
+    if "github-release" not in parts:
+        return [Problem(("parts", "nexus-release"), "requires the part `github-release`")]
+    github = parts["github-release"]
+    targets = parts["nexus-release"]["targets"]
+    found: list[Problem] = []
+    if "release-kinds" in github:
+        kinds = {kind["name"]: kind for kind in github["release-kinds"]}
+        seen: set[str] = set()
+        for index, target in enumerate(targets):
+            path = ("parts", "nexus-release", "targets", index)
+            if "release-kind" not in target:
+                found.append(Problem((*path, "release-kind"), "is required when `parts.github-release` uses `release-kinds`", "structure"))
+                continue
+            kind_name = target["release-kind"]
+            if kind_name in seen:
+                found.append(Problem((*path, "release-kind"), f"release kind {kind_name!r} is already configured"))
+            seen.add(kind_name)
+            kind = kinds.get(kind_name)
+            if kind is None:
+                found.append(Problem((*path, "release-kind"), f"unknown release kind {kind_name!r}"))
+                continue
+            if kind.get("draft", False) is True:
+                found.append(Problem((*path, "release-kind"), f"cannot upload draft release kind {kind_name!r}"))
+            found += _nexus_target_asset_problems(target, path, release_declared_assets(kind), f"release kind {kind_name!r}")
+    else:
+        if len(targets) > 1:
+            found.append(Problem(("parts", "nexus-release", "targets"), "holds at most 1 item when `parts.github-release` does not use `release-kinds`"))
+        declared = release_declared_assets(github)
+        for index, target in enumerate(targets):
+            path = ("parts", "nexus-release", "targets", index)
+            if "release-kind" in target:
+                found.append(Problem((*path, "release-kind"), "cannot be set when `parts.github-release` does not use `release-kinds`", "structure"))
+            found += _nexus_target_asset_problems(target, path, declared, "`parts.github-release`")
+    return found
+
+
 def checked_configuration(text: str, versions: dict[int, SchemaVersion]) -> tuple[dict, SchemaVersion]:
     """The configuration and the schema version it matches; a PlanError names every mismatch."""
     document = read_configuration(text)
@@ -527,6 +591,7 @@ def checked_configuration(text: str, versions: dict[int, SchemaVersion]) -> tupl
     if not found:
         parts = document.get("parts", {})
         found = release_kind_problems(parts.get("github-release", {}).get("release-kinds", []))
+        found += nexus_release_problems(parts)
         found += dotnet_project_problems(parts.get("dotnet-test", {}).get("projects", []))
     if found:
         raise PlanError("\n".join(problem_text(problem, version) for problem in found))

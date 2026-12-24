@@ -149,6 +149,20 @@ GitHub's attestation covers the tag, commit and all release assets, including `v
 
 To verify the two SSH signatures after a key rotation or revocation, get the allowed signers file with `git show <revision>:<path>` using `signer-policy.revision` and `signer-policy.path` from `verification.json`. Verify the annotated tag with Git against that file. Use the indicated namespaces for the records. Compare the tag object, commit and SHA-256 digests with the release record and the evidence statement. Keep old policy revisions and public keys reachable so players can perform those checks for retained releases.
 
+## Nexus Mods uploads
+
+The `nexus-release` part uploads a selected asset and the release notes of a published, non-draft GitHub release to an existing file slot on Nexus Mods.
+
+Before switching `parts.nexus-release` on:
+
+1. Create the mod page and upload the initial file manually on Nexus Mods to obtain the numeric v3 `mod-id` and the existing `file-id`. The Nexus Mods API does not create mod pages.
+2. Add the personal Nexus Mods API key as the repository secret `NEXUSMODS_API_KEY`. Only the upload step of the `nexus-release` job receives this secret.
+3. Configure `parts.nexus-release` beside `parts.github-release` in `.github/ci-config.yml` with `mod-id` and `targets`. In `release-kinds` mode, list each non-draft `release-kind` that should upload to Nexus Mods.
+
+After GitHub release publication succeeds (for either hosted or `local-build` releases), `nexus-release` reads the published asset bytes and release notes with read-only repository permission, derives the version by stripping a single leading `v`, removes internal workflow HTML markers from the notes, and uploads the new file version and changelog. Unconfigured release kinds and `draft: true` kinds skip the job.
+
+If the Nexus Mods upload or changelog step fails, the published GitHub release stays intact. To complete the remaining step without creating a duplicate file version or duplicate changelog, rerun the failed jobs on the workflow run or run `gh workflow run release.yml --ref main -f tag="$tag"` from the protected default branch.
+
 Sync maintains this guide through the next heading. Under that heading, map each claim to the test steps and expected results for this game. Explain what to record during development tests and how to identify which claims to retest after a game, loader or dependency update. Document any other distribution channels there. GitHub publication can proceed independently of them.
 
 ## Repository instructions

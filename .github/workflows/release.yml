@@ -9,6 +9,8 @@ on:
     secrets:
       PUBLICATION_CHECKS_APP_PRIVATE_KEY:
         required: false
+      NEXUSMODS_API_KEY:
+        required: false
 
 permissions: {}
 
@@ -238,3 +240,26 @@ jobs:
           printf '%s' "$PLAN" > "$RUNNER_TEMP/release-plan.json"
           printf '%s' "$RECEIPT" > "$RUNNER_TEMP/release-receipt.json"
           PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" python3 "$RESOURCE_PATH/release.py" publish --plan "$RUNNER_TEMP/release-plan.json" --root . --default-branch "$DEFAULT_BRANCH" --receipt "$RUNNER_TEMP/release-receipt.json" --files "$RUNNER_TEMP/release-files" --summary "$GITHUB_STEP_SUMMARY"
+
+  nexus-release:
+    needs: [plan, github-release, publish-local-release]
+    if: ${{ (!cancelled() && needs.plan.result == 'success' && ((fromJSON(needs.plan.outputs.plan).parts['github-release'].run && needs.github-release.result == 'success') || (fromJSON(needs.plan.outputs.plan).parts['github-release']['local-build'] && needs.publish-local-release.result == 'success') || (!fromJSON(needs.plan.outputs.plan).parts['github-release'].run && !fromJSON(needs.plan.outputs.plan).parts['github-release']['local-build'] && needs.github-release.result == 'skipped' && needs.publish-local-release.result == 'skipped'))) && fromJSON(needs.plan.outputs.plan).parts['nexus-release'].run }}
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+    concurrency:
+      group: ${{ format('nexus-release-{0}', fromJSON(needs.plan.outputs.plan).parts['nexus-release'].tag) }}
+      cancel-in-progress: false
+    steps:
+      - name: Load the release program from this workflow revision
+        id: resources
+        uses: $/actions/pipeline
+      - name: Upload the published release asset to Nexus Mods
+        env:
+          RESOURCE_PATH: ${{ steps.resources.outputs.path }}
+          GITHUB_TOKEN: ${{ github.token }}
+          NEXUSMODS_API_KEY: ${{ secrets.NEXUSMODS_API_KEY }}
+          PLAN: ${{ needs.plan.outputs.plan }}
+        run: |
+          printf '%s' "$PLAN" > "$RUNNER_TEMP/release-plan.json"
+          PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" python3 "$RESOURCE_PATH/nexus_release.py" upload --plan "$RUNNER_TEMP/release-plan.json" --summary "$GITHUB_STEP_SUMMARY"

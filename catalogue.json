@@ -271,6 +271,19 @@
       "audience": "consumer"
     },
     {
+      "name": "nexus-release",
+      "runs": "After GitHub release publication succeeds, reads the published non-draft GitHub release asset and release notes with read-only repository permission, derives the version by stripping a single leading `v`, strips internal workflow HTML markers from the notes, checks existing Nexus Mods file versions and changelogs, uploads assets up to 100 MiB through `POST /uploads` with MD5 and larger assets through `POST /uploads/multipart`, creates the file version when missing, and posts the changelog when non-empty and missing.",
+      "purpose": "Uploads a selected published GitHub release asset and its release notes as a new file version on Nexus Mods.",
+      "configuration": "actions/pipeline/schema/v1/parts/nexus-release.json",
+      "workflows": [".github/workflows/release.yml"],
+      "steps": ["actions/pipeline"],
+      "required_checks": [],
+      "needs": "The fixed caller release.yml, parts.github-release, the repository secret NEXUSMODS_API_KEY, and parts.nexus-release in .github/ci-config.yml with mod-id and targets. Create the mod page and upload the initial file slot manually on Nexus Mods to obtain mod-id and file-id. The schema fragment actions/pipeline/schema/v1/parts/nexus-release.json lists the settings. The release guide at actions/pipeline/consumer-kit/docs/agents/release.md covers prerequisites and retries.",
+      "applies": "A repository that publishes releases with github-release and distributes a release asset on Nexus Mods.",
+      "consumer_kit": "actions/pipeline/consumer-kit",
+      "audience": "consumer"
+    },
+    {
       "name": "Sync",
       "runs": "Reads each reachable consumer's files, workflows and settings. Opens an auto-merge pull request for file differences and reports settings differences and unwanted workflows as issues; required checks must pass before merge.",
       "purpose": "Compares installed repositories with the fixed callers, managed guide sections, ruleset and merge settings, opens an auto-merging pull request for file differences, and reports settings differences and unwanted workflows as issues.",

@@ -517,6 +517,85 @@
             }
           }
         },
+        "nexus-release": {
+          "description": "The shared workflow release.yml uploads a configured asset and the release notes of a published GitHub release as a new file version on Nexus Mods. Requires `parts.github-release`.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "mod-id",
+            "targets"
+          ],
+          "properties": {
+            "mod-id": {
+              "description": "The Nexus Mods v3 mod ID (digits only). Create the mod page and initial file slot on Nexus Mods before enabling automated uploads.",
+              "type": "string",
+              "pattern": "^[0-9]+(?![\\s\\S])"
+            },
+            "targets": {
+              "description": "The upload targets for this mod. Each target maps a published GitHub release (or a named release kind when `parts.github-release` uses `release-kinds`) to an existing Nexus Mods file ID.",
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "file-id",
+                  "asset"
+                ],
+                "properties": {
+                  "release-kind": {
+                    "description": "The unique non-draft release kind from `parts.github-release.release-kinds`. Required when `parts.github-release` uses `release-kinds` and forbidden otherwise.",
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "file-id": {
+                    "description": "The existing Nexus Mods file ID that receives the new version.",
+                    "type": "string",
+                    "minLength": 1,
+                    "pattern": "^[^\\s/\\\\\\u0000-\\u001f]+(?![\\s\\S])"
+                  },
+                  "asset": {
+                    "description": "The exact file name of a declared asset in the matched `parts.github-release` configuration.",
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "category": {
+                    "description": "The Nexus Mods file category for the uploaded version. Defaults to `main`.",
+                    "type": "string",
+                    "enum": [
+                      "main",
+                      "optional",
+                      "miscellaneous"
+                    ],
+                    "default": "main"
+                  },
+                  "archive-previous": {
+                    "description": "Archive the previous active version of this file slot when uploading the new version. Defaults to `false`.",
+                    "type": "boolean",
+                    "default": false
+                  },
+                  "update-mod-version": {
+                    "description": "Update the mod's displayed version on Nexus Mods to the uploaded version. Defaults to `false`.",
+                    "type": "boolean",
+                    "default": false
+                  },
+                  "display-name": {
+                    "description": "The display name on Nexus Mods (at most 50 characters, matching `^[a-zA-Z0-9 _'().-]+$`). Defaults to `asset`.",
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 50,
+                    "pattern": "^[a-zA-Z0-9 _'().-]+(?![\\s\\S])"
+                  },
+                  "description": {
+                    "description": "An optional short file description on Nexus Mods (at most 255 characters).",
+                    "type": "string",
+                    "maxLength": 255
+                  }
+                }
+              }
+            }
+          }
+        },
         "node-test": {
           "description": "The install, build and tests of one or more Node projects with npm, each in a job of its own: the Node version of the project's .nvmrc, the npm version of packageManager in its package.json or else the npm of that Node, and then npm ci, npm run build when package.json defines the script build, and npm test. Invented example: {\"projects\": [{\"working-directory\": \"web\"}], \"paths\": [\"web/\"]}.",
           "type": "object",
