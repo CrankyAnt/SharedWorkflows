@@ -24,6 +24,7 @@ CLASSES = {
                     "rights": {"attestations": "write", "checks": "read", "contents": "write", "id-token": "write"}},
 }
 APP_KEY = "PUBLICATION_CHECKS_APP_PRIVATE_KEY"
+NEXUS_KEY = "NEXUSMODS_API_KEY"
 RELEASE_APP_KEY = ("${{ github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && "
                    "github.ref_name == github.event.repository.default_branch && secrets.PUBLICATION_CHECKS_APP_PRIVATE_KEY || '' }}")
 LEVELS = {"none": 0, "read": 1, "write": 2}
@@ -179,7 +180,7 @@ class TemplateTests(unittest.TestCase):
         release = caller["jobs"]["release"]
         self.assertEqual(CLASSES["release.yml"]["rights"], release["permissions"])
         self.assertEqual({"tag": "${{ inputs.tag || '' }}"}, release["with"])
-        self.assertEqual({APP_KEY: RELEASE_APP_KEY}, release["secrets"])
+        self.assertEqual({APP_KEY: RELEASE_APP_KEY, NEXUS_KEY: f"${{{{ secrets.{NEXUS_KEY} }}}}"}, release["secrets"])
 
     def test_the_release_caller_supplies_the_app_key_only_on_a_default_branch_dispatch(self) -> None:
         _, caller = read_workflow(REPOSITORY_ROOT / KIT / "release.yml")

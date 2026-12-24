@@ -535,6 +535,23 @@ class FreeJobRequestTests(ConsumerFixture):
                 self.assertIn(f"`{CONFIGURATION}` cannot be used", checked.summary)
                 self.assertIn(reason, checked.summary)
 
+    def test_switch_over_recognises_nexus_release_in_the_real_schema(self) -> None:
+        self.schemas = SCHEMAS
+        self.api.issue(257, "open")
+        self.consumer({
+            CONFIGURATION: (
+                "version: 1\n"
+                "local-workflows:\n"
+                f"  - workflow: {TEMPORARY}\n"
+                "    request: 257\n"
+                "    waits-for: nexus-release\n"
+            ),
+        })
+        checked = self.check("register")
+        self.assertEqual(1, checked.status, checked.stdout + checked.stderr + checked.summary)
+        self.assertIn("waits for the part `nexus-release`, which exists now", checked.summary)
+        self.assertIn("close the request #257", checked.summary)
+
 
 if __name__ == "__main__":
     unittest.main()

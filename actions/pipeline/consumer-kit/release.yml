@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Signed tag for the staged local build
+        description: Signed tag for a staged local build or Nexus Mods retry
         required: false
         type: string
 
@@ -24,4 +24,5 @@ jobs:
       tag: ${{ inputs.tag || '' }}
     secrets:
       PUBLICATION_CHECKS_APP_PRIVATE_KEY: ${{ github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && github.ref_name == github.event.repository.default_branch && secrets.PUBLICATION_CHECKS_APP_PRIVATE_KEY || '' }}
+      NEXUSMODS_API_KEY: ${{ secrets.NEXUSMODS_API_KEY }}
     uses: CrankyAnt/SharedWorkflows/.github/workflows/release.yml@v1

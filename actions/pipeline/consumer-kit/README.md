@@ -16,7 +16,7 @@ Each caller sets `permissions: {}` at the top, holds one job named after its fil
 
 - `ci.yml` is the read caller. Its job `ci` holds `actions: read`, `contents: read`, `issues: read` and `pull-requests: read` and passes no secret. The pipeline's verdict reports as the check `ci / verdict`. The part `dependabot-auto-merge` merges with the workflow's own token, and such a merge starts no push run, so it sends a `repository_dispatch` of type `dependabot-merged` with the merged commit: on it the pipeline runs for that commit as for a push of it, after it checked that the commit is on the default branch.
 - `automation.yml` is the write caller. Its job holds `actions: read`, `contents: write`, `issues: write` and `pull-requests: write` and passes the secret `PUBLICATION_CHECKS_APP_PRIVATE_KEY` under its own name. [The parts of the automation workflow](#the-parts-of-the-automation-workflow) names what it runs.
-- `release.yml` is the release caller. Its job holds `attestations: write`, `checks: read`, `contents: write` and `id-token: write`. On a manual dispatch from the default branch it passes `PUBLICATION_CHECKS_APP_PRIVATE_KEY` by name for the `local-build` immutability check. Without release configuration it publishes nothing and starts no clone, as [The release part](#the-release-part) says.
+- `release.yml` is the release caller. Its job holds `attestations: write`, `checks: read`, `contents: write` and `id-token: write`. On a manual dispatch from the default branch it passes `PUBLICATION_CHECKS_APP_PRIVATE_KEY` by name for the `local-build` immutability check, and it passes optional `NEXUSMODS_API_KEY` by name for `nexus-release`. Without release configuration it publishes nothing and starts no clone, as [The release part](#the-release-part) says.
 
 No caller starts on `pull_request_target`, and none inherits secrets.
 
@@ -249,6 +249,10 @@ The workflow verifies the tag's SSH signature and the tagged commit's passing ve
 Give each release a new signed tag. Once GitHub confirms publication with the approved assets, `replace-previous: true` can remove one prior release. `keep-releases: N` keeps the current release and up to `N - 1` of its newest eligible predecessors. An eligible release was published by the shared workflow for the same kind and has an earlier signed tag in the publishing tag's Git history. An earlier signed tag on the same commit qualifies. Releases on diverging histories can leave more than `N` releases available. The workflow preserves manual releases, other kinds and Git tags. It reports each removal and any cleanup failure. Removing a release also removes its attached records and evidence. A failed or unconfirmed publication leaves earlier releases available. Omit both settings to keep all earlier releases.
 
 Named releases in the same repository publish one at a time. If several publishing jobs are ready at once, GitHub can cancel a waiting job when another joins the queue. Rerun the canceled workflow to resume publication.
+
+### Nexus Mods uploads
+
+Add `parts.nexus-release` beside `parts.github-release` in `.github/ci-config.yml` to upload a published release asset and its release notes as a new version of an existing Nexus Mods file slot. Set the repository secret `NEXUSMODS_API_KEY`. The schema fragment [nexus-release.json](../schema/v1/parts/nexus-release.json) states every setting, and the [release guide](docs/agents/release.md#nexus-mods-uploads) covers prerequisites and the retry route.
 
 ## What repository hygiene checks in these files
 
