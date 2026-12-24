@@ -243,7 +243,7 @@ jobs:
 
   nexus-release:
     needs: [plan, github-release, publish-local-release]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.plan).parts['nexus-release'].run && ((fromJSON(needs.plan.outputs.plan).parts['github-release'].run && needs.github-release.result == 'success') || (fromJSON(needs.plan.outputs.plan).parts['github-release']['local-build'] && needs.publish-local-release.result == 'success') || (!fromJSON(needs.plan.outputs.plan).parts['github-release'].run && !fromJSON(needs.plan.outputs.plan).parts['github-release']['local-build'] && needs.github-release.result == 'skipped' && needs.publish-local-release.result == 'skipped')) }}
+    if: ${{ (!cancelled() && needs.plan.result == 'success' && ((fromJSON(needs.plan.outputs.plan).parts['github-release'].run && needs.github-release.result == 'success') || (fromJSON(needs.plan.outputs.plan).parts['github-release']['local-build'] && needs.publish-local-release.result == 'success') || (!fromJSON(needs.plan.outputs.plan).parts['github-release'].run && !fromJSON(needs.plan.outputs.plan).parts['github-release']['local-build'] && needs.github-release.result == 'skipped' && needs.publish-local-release.result == 'skipped'))) && fromJSON(needs.plan.outputs.plan).parts['nexus-release'].run }}
     runs-on: ubuntu-26.04
     permissions:
       contents: read
