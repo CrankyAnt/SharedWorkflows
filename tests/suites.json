@@ -64,33 +64,33 @@
       "entry_durations": {
         "tests/test_ci_policy_action_pins.py": 0.71,
         "tests/test_ci_policy_additions.py": 0.5,
-        "tests/test_ci_policy_auto_merge_caller.py": 0.42,
-        "tests/test_ci_policy_automation.py": 1.2,
+        "tests/test_ci_policy_auto_merge_caller.py": 0.67,
+        "tests/test_ci_policy_automation.py": 0.86,
         "tests/test_ci_policy_catalogue.py": 1.27,
-        "tests/test_ci_policy_entry_files.py": 0.46,
-        "tests/test_ci_policy_etw_consumer.py": 0.46,
+        "tests/test_ci_policy_entry_files.py": 0.78,
+        "tests/test_ci_policy_etw_consumer.py": 0.83,
         "tests/test_ci_policy_fixed_callers.py": 0.66,
         "tests/test_ci_policy_full_recording.py": 0.52,
-        "tests/test_ci_policy_hygiene_caller.py": 0.54,
-        "tests/test_ci_policy_hygiene_promotion.py": 0.42,
+        "tests/test_ci_policy_hygiene_caller.py": 0.68,
+        "tests/test_ci_policy_hygiene_promotion.py": 0.57,
         "tests/test_ci_policy_hygiene_promotion_surface.py": 0.7,
-        "tests/test_ci_policy_hygiene_updater.py": 0.74,
-        "tests/test_ci_policy_hygiene_validate.py": 0.49,
+        "tests/test_ci_policy_hygiene_updater.py": 0.5,
+        "tests/test_ci_policy_hygiene_validate.py": 0.8,
         "tests/test_ci_policy_measurement.py": 0.85,
-        "tests/test_ci_policy_off_path_runners.py": 0.55,
-        "tests/test_ci_policy_pipeline.py": 4.03,
-        "tests/test_ci_policy_pipeline_parts.py": 0.57,
-        "tests/test_ci_policy_publication.py": 0.4,
+        "tests/test_ci_policy_off_path_runners.py": 0.71,
+        "tests/test_ci_policy_pipeline.py": 2.35,
+        "tests/test_ci_policy_pipeline_parts.py": 1.02,
+        "tests/test_ci_policy_publication.py": 0.73,
         "tests/test_ci_policy_publication_document.py": 0.48,
-        "tests/test_ci_policy_python_language_step.py": 0.46,
-        "tests/test_ci_policy_python_tests_caller.py": 0.42,
+        "tests/test_ci_policy_python_language_step.py": 0.93,
+        "tests/test_ci_policy_python_tests_caller.py": 0.73,
         "tests/test_ci_policy_recording_action.py": 0.62,
-        "tests/test_ci_policy_release.py": 0.72,
-        "tests/test_ci_policy_reuse.py": 0.51,
-        "tests/test_ci_policy_shared_surface.py": 1.76,
-        "tests/test_ci_policy_suite_jobs.py": 1.03,
-        "tests/test_ci_policy_sync.py": 0.94,
-        "tests/test_ci_policy_temporary_files.py": 2.36,
+        "tests/test_ci_policy_release.py": 0.54,
+        "tests/test_ci_policy_reuse.py": 0.99,
+        "tests/test_ci_policy_shared_surface.py": 2.31,
+        "tests/test_ci_policy_suite_jobs.py": 1.32,
+        "tests/test_ci_policy_sync.py": 1.27,
+        "tests/test_ci_policy_temporary_files.py": 2.95,
         "tests/test_ci_policy_tool_pins.py": 0.56,
         "tests/test_ci_policy_zizmor.py": 0.41
       },
@@ -124,6 +124,7 @@
         "actions/dotnet-verify/dotnet_verify.py",
         "actions/fs25-verify/action.yml",
         "actions/fs25-verify/verify.py",
+        "actions/hygiene-checks/action.yml",
         "actions/issue-title/action.yml",
         "actions/issue-title/issue_title.py",
         "actions/measurement/action.yml",
@@ -643,6 +644,7 @@
           ".github/workflows/sync.yml",
           ".github/workflows/update-ci-pins.yml",
           ".github/workflows/update-publication-spec.yml",
+          "actions/hygiene-checks/action.yml",
           "actions/pipeline/plan.py",
           "actions/pipeline/schema/v1/parts/additions.json",
           "actions/pipeline/schema/v1/parts/custom.json",
@@ -728,6 +730,7 @@
           "actions/dotnet-verify/dotnet_verify.py",
           "actions/fs25-verify/action.yml",
           "actions/fs25-verify/verify.py",
+          "actions/hygiene-checks/action.yml",
           "actions/issue-title/action.yml",
           "actions/issue-title/issue_title.py",
           "actions/measurement/action.yml",
@@ -841,6 +844,7 @@
           ".github/workflows/sync.yml",
           ".github/workflows/update-ci-pins.yml",
           ".github/workflows/update-publication-spec.yml",
+          "actions/hygiene-checks/action.yml",
           "actions/pipeline/timeouts.json",
           "actions/suite-selection/ci_definition.py",
           "tests/ci_policy_support.py",
@@ -1161,6 +1165,8 @@
         "actions/dotnet-verify/**",
         "actions/fs25-verify",
         "actions/fs25-verify/**",
+        "actions/hygiene-checks",
+        "actions/hygiene-checks/**",
         "actions/issue-title",
         "actions/issue-title/**",
         "actions/measurement",
@@ -1297,6 +1303,7 @@
           "actions/dotnet-test/**",
           "actions/dotnet-verify/**",
           "actions/fs25-verify/**",
+          "actions/hygiene-checks/**",
           "actions/issue-title/**",
           "actions/measurement/**",
           "actions/measurement/caller.yml/**",
@@ -1372,6 +1379,7 @@
           "actions/dotnet-test",
           "actions/dotnet-verify",
           "actions/fs25-verify",
+          "actions/hygiene-checks",
           "actions/issue-title",
           "actions/measurement",
           "actions/node-test",
@@ -1427,6 +1435,7 @@
           "actions/dotnet-test/**",
           "actions/dotnet-verify/**",
           "actions/fs25-verify/**",
+          "actions/hygiene-checks/**",
           "actions/issue-title/**",
           "actions/measurement/**",
           "actions/node-test/**",
@@ -1598,6 +1607,14 @@
         },
         {
           "path": "actions/fs25-verify/consumer-kit",
+          "kind": "any"
+        },
+        {
+          "path": "actions/hygiene-checks",
+          "kind": "any"
+        },
+        {
+          "path": "actions/hygiene-checks/consumer-kit",
           "kind": "any"
         },
         {
@@ -3065,6 +3082,10 @@
           },
           {
             "path": "actions/fs25-verify",
+            "kind": "any"
+          },
+          {
+            "path": "actions/hygiene-checks",
             "kind": "any"
           },
           {
@@ -4798,6 +4819,10 @@
             "kind": "any"
           },
           {
+            "path": "actions/hygiene-checks",
+            "kind": "any"
+          },
+          {
             "path": "actions/issue-title",
             "kind": "any"
           },
@@ -5552,6 +5577,10 @@
             "kind": "any"
           },
           {
+            "path": "actions/hygiene-checks/consumer-kit",
+            "kind": "any"
+          },
+          {
             "path": "actions/issue-title/consumer-kit",
             "kind": "any"
           },
@@ -6254,14 +6283,14 @@
         "python"
       ],
       "entry_durations": {
-        "tests/test_consumer_kit_automation_additions.py": 48.76,
+        "tests/test_consumer_kit_automation_additions.py": 33.55,
         "tests/test_consumer_kit_automation_full_recording.py": 6.7,
         "tests/test_consumer_kit_fixed_callers.py": 0.66,
         "tests/test_consumer_kit_install_by_need.py": 0.9,
         "tests/test_consumer_kit_own_dependabot.py": 0.55,
-        "tests/test_consumer_kit_publication.py": 0.52,
+        "tests/test_consumer_kit_publication.py": 0.72,
         "tests/test_consumer_kit_templates.py": 0.62,
-        "tests/test_consumer_kit_validation_workflow.py": 1.95
+        "tests/test_consumer_kit_validation_workflow.py": 1.33
       },
       "entry_selection": true,
       "paths": [
@@ -6540,6 +6569,14 @@
         },
         {
           "path": "actions/fs25-verify/consumer-kit/publication-checks.yml",
+          "kind": "any"
+        },
+        {
+          "path": "actions/hygiene-checks/consumer-kit",
+          "kind": "any"
+        },
+        {
+          "path": "actions/hygiene-checks/consumer-kit/publication-checks.yml",
           "kind": "any"
         },
         {
@@ -7528,6 +7565,14 @@
             "kind": "any"
           },
           {
+            "path": "actions/hygiene-checks/consumer-kit",
+            "kind": "any"
+          },
+          {
+            "path": "actions/hygiene-checks/consumer-kit/publication-checks.yml",
+            "kind": "any"
+          },
+          {
             "path": "actions/issue-title/consumer-kit",
             "kind": "any"
           },
@@ -8039,7 +8084,7 @@
       ],
       "entry_durations": {
         "tests/test_suite_selection.py": 9.57,
-        "tests/test_suite_selection_caller_entries.py": 9.4,
+        "tests/test_suite_selection_caller_entries.py": 17.95,
         "tests/test_suite_selection_ci_step_precision.py": 5.03,
         "tests/test_suite_selection_code_boundary.py": 0.61,
         "tests/test_suite_selection_digest_scope.py": 21.86,
@@ -8050,9 +8095,9 @@
         "tests/test_suite_selection_recording_classification.py": 18.21,
         "tests/test_suite_selection_recording_etw.py": 27.07,
         "tests/test_suite_selection_recording_full.py": 38.34,
-        "tests/test_suite_selection_recording_full_close.py": 7.34,
+        "tests/test_suite_selection_recording_full_close.py": 13.54,
         "tests/test_suite_selection_recording_lookups.py": 1.14,
-        "tests/test_suite_selection_recording_modules.py": 2.92,
+        "tests/test_suite_selection_recording_modules.py": 5.21,
         "tests/test_suite_selection_recording_pathspecs.py": 27.18,
         "tests/test_suite_selection_recording_setups.py": 34.17,
         "tests/test_suite_selection_reuse.py": 13.53,
@@ -8078,6 +8123,7 @@
         "actions/dotnet-verify/dotnet_verify.py",
         "actions/fs25-verify/action.yml",
         "actions/fs25-verify/verify.py",
+        "actions/hygiene-checks/action.yml",
         "actions/node-test/action.yml",
         "actions/node-test/node_test.py",
         "actions/pipeline/action.yml",
@@ -8607,6 +8653,7 @@
           "actions/dotnet-verify/dotnet_verify.py",
           "actions/fs25-verify/action.yml",
           "actions/fs25-verify/verify.py",
+          "actions/hygiene-checks/action.yml",
           "actions/node-test/action.yml",
           "actions/node-test/node_test.py",
           "actions/pipeline/action.yml",
@@ -9460,6 +9507,7 @@
         "actions/dotnet-test/action.yml/**",
         "actions/dotnet-verify",
         "actions/fs25-verify",
+        "actions/hygiene-checks",
         "actions/node-test",
         "actions/node-test/action.yml/**",
         "actions/pipeline",
@@ -9664,6 +9712,7 @@
           "actions/dotnet-test",
           "actions/dotnet-verify",
           "actions/fs25-verify",
+          "actions/hygiene-checks",
           "actions/node-test",
           "actions/pipeline",
           "actions/pipeline/consumer-kit",
@@ -17069,12 +17118,12 @@
         "tests/test_hygiene_push_and_reuse.py": 16.66,
         "tests/test_hygiene_repository_hygiene.py": 0.56,
         "tests/test_hygiene_reuse.py": 4.72,
-        "tests/test_hygiene_v1_promotion.py": 13.48,
-        "tests/test_hygiene_v1_promotion_document.py": 0.57,
+        "tests/test_hygiene_v1_promotion.py": 25.69,
+        "tests/test_hygiene_v1_promotion_document.py": 1.03,
         "tests/test_hygiene_v1_promotion_manual.py": 68.45,
         "tests/test_hygiene_zizmor.py": 2.37,
         "tests/test_hygiene_zizmor_configuration.py": 3.38,
-        "tests/test_hygiene_zizmor_surface.py": 2.99
+        "tests/test_hygiene_zizmor_surface.py": 6.7
       },
       "entry_selection": true,
       "paths": [
@@ -20816,22 +20865,22 @@
         "python"
       ],
       "entry_durations": {
-        "tests/test_pipeline_automation_invocations.py": 1.3,
+        "tests/test_pipeline_automation_invocations.py": 2.54,
         "tests/test_pipeline_callers.py": 6.72,
-        "tests/test_pipeline_custom.py": 3.62,
-        "tests/test_pipeline_dependabot.py": 6.04,
+        "tests/test_pipeline_custom.py": 6.94,
+        "tests/test_pipeline_dependabot.py": 4.3,
         "tests/test_pipeline_fs25_testrunner.py": 4.08,
         "tests/test_pipeline_issue_title.py": 11.14,
-        "tests/test_pipeline_nexus_release.py": 7.65,
-        "tests/test_pipeline_parts.py": 16.5,
+        "tests/test_pipeline_nexus_release.py": 12.38,
+        "tests/test_pipeline_parts.py": 23.21,
         "tests/test_pipeline_plan.py": 76.06,
         "tests/test_pipeline_powershell_test_job.py": 21.98,
-        "tests/test_pipeline_register.py": 7.5,
+        "tests/test_pipeline_register.py": 9.43,
         "tests/test_pipeline_release.py": 92.72,
         "tests/test_pipeline_release_local_submission.py": 4.73,
         "tests/test_pipeline_schema.py": 11.01,
         "tests/test_pipeline_steps_shell.py": 14.33,
-        "tests/test_pipeline_verdict.py": 3.84,
+        "tests/test_pipeline_verdict.py": 4.95,
         "tests/test_pipeline_workflow.py": 16.65
       },
       "entry_selection": true,
@@ -20845,6 +20894,7 @@
         "actions/dependabot-auto-merge/auto_merge.py",
         "actions/dotnet-test/action.yml",
         "actions/dotnet-test/dotnet_test.py",
+        "actions/hygiene-checks/action.yml",
         "actions/issue-title/issue_title.py",
         "actions/node-test/action.yml",
         "actions/node-test/node_test.py",
@@ -20885,6 +20935,17 @@
         "actions/pipeline/schema/v1/setups.json",
         "actions/pipeline/timeouts.json",
         "actions/powershell-test/run.py",
+        "actions/publication-checks/action.yml",
+        "actions/publication-checks/check-branch.cjs",
+        "actions/publication-checks/check-commits.cjs",
+        "actions/publication-checks/check-references.cjs",
+        "actions/publication-checks/commitlint.config.cjs",
+        "actions/publication-checks/package-lock.json",
+        "actions/publication-checks/package.json",
+        "actions/publication-checks/spec-metadata.json",
+        "actions/publication-checks/spec.json",
+        "actions/publication-checks/update_spec.py",
+        "actions/publication-checks/verify-spec.cjs",
         "actions/python-tests/action.yml",
         "actions/python-tests/python_tests.py",
         "actions/repository-hygiene/action.yml",
@@ -21301,6 +21362,7 @@
         ],
         "tests/test_pipeline_steps_shell.py": [
           ".github/workflows/pipeline.yml",
+          "actions/hygiene-checks/action.yml",
           "actions/pipeline/action.yml",
           "actions/pipeline/changelog.py",
           "actions/pipeline/consumer_checks.py",
@@ -21329,6 +21391,17 @@
           "actions/pipeline/schema/v1/parts/suite-selection.json",
           "actions/pipeline/schema/v1/setups.json",
           "actions/pipeline/timeouts.json",
+          "actions/publication-checks/action.yml",
+          "actions/publication-checks/check-branch.cjs",
+          "actions/publication-checks/check-commits.cjs",
+          "actions/publication-checks/check-references.cjs",
+          "actions/publication-checks/commitlint.config.cjs",
+          "actions/publication-checks/package-lock.json",
+          "actions/publication-checks/package.json",
+          "actions/publication-checks/spec-metadata.json",
+          "actions/publication-checks/spec.json",
+          "actions/publication-checks/update_spec.py",
+          "actions/publication-checks/verify-spec.cjs",
           "actions/python-tests/action.yml",
           "actions/python-tests/python_tests.py",
           "actions/repository-hygiene/action.yml",
@@ -21387,6 +21460,7 @@
         ],
         "tests/test_pipeline_workflow.py": [
           ".github/workflows/pipeline.yml",
+          "actions/hygiene-checks/action.yml",
           "actions/pipeline/consumer_checks.py",
           "actions/pipeline/plan.py",
           "actions/pipeline/schema/v1/base.json",
@@ -21425,10 +21499,12 @@
         ]
       },
       "directory_memberships": [
+        "actions/hygiene-checks",
         "actions/pipeline",
         "actions/pipeline/schema",
         "actions/pipeline/schema/v1",
         "actions/pipeline/schema/v1/parts",
+        "actions/publication-checks",
         "actions/python-tests",
         "actions/repository-hygiene",
         "actions/suite-selection",
@@ -21477,10 +21553,12 @@
           "actions/pipeline/schema/v1/parts"
         ],
         "tests/test_pipeline_steps_shell.py": [
+          "actions/hygiene-checks",
           "actions/pipeline",
           "actions/pipeline/schema",
           "actions/pipeline/schema/v1",
           "actions/pipeline/schema/v1/parts",
+          "actions/publication-checks",
           "actions/python-tests",
           "actions/repository-hygiene",
           "actions/suite-selection"
@@ -25381,7 +25459,7 @@
       ],
       "entry_durations": {
         "tests/test_sync_adoption.py": 3.05,
-        "tests/test_sync_files.py": 4.45,
+        "tests/test_sync_files.py": 6.1,
         "tests/test_sync_settings.py": 5.23
       },
       "entry_selection": true,
@@ -27089,7 +27167,7 @@
         "mypy"
       ],
       "entry_durations": {
-        "tests/test_python_floor.py": 11.42
+        "tests/test_python_floor.py": 8.19
       },
       "paths": [
         "actions/dependabot-auto-merge/auto_merge.py",
@@ -27152,6 +27230,7 @@
         "actions/dotnet-test",
         "actions/dotnet-verify",
         "actions/fs25-verify",
+        "actions/hygiene-checks",
         "actions/issue-title",
         "actions/measurement",
         "actions/node-test",
@@ -27362,7 +27441,7 @@
         ]
       },
       "entry_durations": {
-        "tests/test_publication_author.py": 0.96,
+        "tests/test_publication_author.py": 1.23,
         "tests/test_publication_branch.py": 2.21,
         "tests/test_publication_checks.py": 0.65,
         "tests/test_publication_commits.py": 7.55,
