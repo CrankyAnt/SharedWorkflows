@@ -57,10 +57,11 @@ The same two files govern the scans of the automation parts that push: `addition
 
 The scan uses the Gitleaks version that `tools.gitleaks.version` in the [pins file](../../repository-hygiene/pins.json) pins at `v1`. A local scan uses that version too, since another version can report other findings.
 
-A run scans the commits it adds: on a pull request the commits since its merge base, on a push the commits that the push lands. The job `repository-hygiene`, whose result `ci / verdict` reports, scans the full history instead, every pushed branch and tag, when:
+A run scans the commits it adds: on a pull request the commits since its merge base, on a push to the default branch every commit since the last commit there that passed. The job `repository-hygiene`, whose result `ci / verdict` reports, scans the full history instead, every pushed branch and tag, when:
 
 - the change touches `.gitleaks.toml` or `.gitleaks-baseline.json`;
 - the default-branch scan marker is missing or differs. A run on the default branch records the marker after a passing full scan, with the Gitleaks version, configuration and baseline it scanned with. A move of `v1` to a new pin therefore makes the next run scan the full history, and every run does so until a run on the default branch records the new marker;
+- a push to the default branch finds no earlier commit there that passed;
 - the added commits or the files they change cannot be determined.
 
 ### The baseline

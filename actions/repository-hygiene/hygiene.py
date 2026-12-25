@@ -17,7 +17,10 @@ check. A change that cannot be read, or one to a shared ``--definition`` glob or
 (``PATH#value:parts.repository-hygiene.link-exclude``) compares the value at that dotted path as the YAML reader of the
 configuration file reads it; a value that neither revision states is unchanged, and a revision that the reader cannot
 read counts as a change. Check-specific definitions select only their check. ``--lookup``
-takes the push lookup of ``suite_selection.py lookup`` in place of ``--base`` and ``--head``. ``--tools`` names the directory
+takes the push lookup of ``suite_selection.py lookup`` in place of ``--base`` and ``--head``: ``changes`` then decides over
+every change since the last passed commit and writes ``taken-over``, a JSON object from each check whose pass it takes
+from the landing's pull request to the run that earned it, and ``gitleaks`` scans every commit since the last passed
+commit. ``--tools`` names the directory
 that install_tools.py filled; without it the tools come from PATH. An empty ``--persona``, ``--config`` or
 ``--baseline`` leaves the tool on its own default. The exit code is the tool's.
 """
@@ -26,18 +29,19 @@ from __future__ import annotations
 
 import argparse
 import fnmatch
+import functools
 import hashlib
 import json
 import re
 import shutil
 import subprocess
 import sys
-from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 RESOURCES = Path(__file__).resolve().parent
-sys.path.insert(0, str(RESOURCES))
+sys.path[:0] = [str(RESOURCES), str(RESOURCES.parent / "suite-selection")]
 import dependabot_coverage  # noqa: E402
+import landing_lookup  # noqa: E402
 import link_check  # noqa: E402
 
 ZIZMOR_POLICY = RESOURCES / "zizmor-policy.yml"
@@ -178,11 +182,14 @@ UNREADABLE_PUSH_LOOKUP = "hygiene-unreadable-push-lookup"
 CHANGED_FILES_UNKNOWN = "hygiene-changed-files-unknown"
 GITLEAKS_UNREADABLE_PUSH_LOOKUP = "gitleaks-unreadable-push-lookup"
 GITLEAKS_RANGE_UNKNOWN = "gitleaks-range-unknown"
+# Why a landing without a last passed commit scans the full history. That is the rule: the push lookup counts the
+# fallback when an unreadable answer or its request limit hid the commit.
+NO_LAST_PASSED_COMMIT = "no last passed commit was found, so no commit is known to be scanned"
 UNREADABLE_SHARED_DIGESTS = "hygiene-unreadable-shared-digests"
 UNREADABLE_TESTED_DIGESTS = "hygiene-unreadable-tested-digests"
 SHARED_DIGEST_FALLBACK_SUFFIX = "digest could not be compared"
 TESTED_DIGEST_FALLBACK_SUFFIX = "digest could not be compared with the tested digests"
-HEX_DIGEST = re.compile(r"[0-9a-f]{64}")
+MISSING_PULL_REQUEST_RECORD = "hygiene-{}"  # with the reason why the pull request's record could not be read
 # Shared CI hygiene digests checked for each hygiene check when ``--shared-lookup`` is passed.
 CHECK_DIGESTS: dict[str, tuple[str, ...]] = {
     "actionlint": ("hygiene:actionlint",),
@@ -191,19 +198,6 @@ CHECK_DIGESTS: dict[str, tuple[str, ...]] = {
     "markdown": ("hygiene:markdown",),
     "reuse": ("hygiene:reuse",),
 }
-
-
-def parse_digests(value: object) -> dict[str, str] | None:
-    """Validate a shared CI digests mapping (non-empty dict of non-empty name to 64-hex SHA-256); None when invalid."""
-    if (not isinstance(value, dict) or not value
-            or not all(isinstance(k, str) and k and isinstance(v, str) and HEX_DIGEST.fullmatch(v) for k, v in value.items())):
-        return None
-    return {k: value[k] for k in sorted(value)}
-
-
-def moved_digest_names(current: dict[str, str], other: dict[str, str]) -> set[str]:
-    """Digest names whose value differs between ``current`` and ``other``; a name absent on either side counts as moved."""
-    return {name for name in set(current) | set(other) if current.get(name) != other.get(name)}
 
 
 def _check_digests(root: Path | None) -> dict[str, tuple[str, ...]]:
@@ -215,40 +209,11 @@ def _check_digests(root: Path | None) -> dict[str, tuple[str, ...]]:
     return mapping
 
 
-@dataclass(frozen=True)
-class HygieneDigestComparison:
-    """Moved hygiene digests for the run and, on a ``behind`` push, also against the default-branch record."""
-    moved: set[str] | None
-    fallback: str | None
-    base_moved: set[str] | None = None
-    base_fallback: str | None = None
-
-
-def _compare_hygiene_digests(shared_lookup: Path, found: dict | None) -> HygieneDigestComparison:
-    """Compare current shared digests with ``tested_digests`` on ``identical``/``behind`` pushes or with ``previous``
-    otherwise; on ``behind``, also compare with ``previous`` so checks selected by the newer base are not skipped when
-    ``v1`` moved between the landing base and the pull request."""
+def _read_shared_lookup(path: Path) -> landing_lookup.SharedLookup | None:
     try:
-        raw = json.loads(shared_lookup.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return HygieneDigestComparison(None, UNREADABLE_SHARED_DIGESTS)
-    digests = parse_digests(raw.get("digests")) if isinstance(raw, dict) else None
-    if digests is None:
-        return HygieneDigestComparison(None, UNREADABLE_SHARED_DIGESTS)
-    previous = parse_digests(raw.get("previous"))
-    if found is not None and found.get("case") in ("identical", "behind"):
-        tested = parse_digests(found.get("tested_digests"))
-        if tested is None:
-            return HygieneDigestComparison(None, UNREADABLE_TESTED_DIGESTS)
-        moved = moved_digest_names(digests, tested)
-        if found.get("case") == "behind":
-            if previous is None:
-                return HygieneDigestComparison(moved, None, base_moved=None, base_fallback=UNREADABLE_SHARED_DIGESTS)
-            return HygieneDigestComparison(moved, None, base_moved=moved_digest_names(digests, previous), base_fallback=None)
-        return HygieneDigestComparison(moved, None)
-    if previous is None:
-        return HygieneDigestComparison(None, UNREADABLE_SHARED_DIGESTS)
-    return HygieneDigestComparison(moved_digest_names(digests, previous), None)
+        return landing_lookup.read_shared_lookup(path)
+    except landing_lookup.RecordError:
+        return None
 
 
 def fallback_notice(reason: str, detail: str) -> str:
@@ -259,13 +224,12 @@ def fallback_notice(reason: str, detail: str) -> str:
 def _resolve_gitleaks_range(root: Path, base: str, head: str, compare: str, lookup: Path | None) -> tuple[str | None, str | None, str]:
     if lookup is not None:
         try:
-            found = read_lookup(lookup)
-        except ValueError as error:
+            found = landing_lookup.read_lookup(lookup)
+        except landing_lookup.RecordError as error:
             return None, None, f"push lookup could not be read: {error}"
-        start = found.get("landing_base") or ""
-        target = found["head"]
-        if not start or ALL_ZERO.match(start) or not target:
-            return None, None, "the push lookup names no landing base"
+        if found.last_passed is None:
+            return None, None, NO_LAST_PASSED_COMMIT
+        start, target = found.last_passed.commit, found.head
     elif base or head:
         if not base or ALL_ZERO.match(base) or not head:
             return None, None, "the added commit range could not be determined"
@@ -289,6 +253,8 @@ def gitleaks_fallback(root: Path, base: str, head: str, compare: str, lookup: Pa
     commits, or None when it can: the push lookup cannot be read, the range cannot be resolved, or the changed files of
     the range cannot be determined. ``changes`` counts it from the same arguments as the Gitleaks step."""
     start, target, reason = _resolve_gitleaks_range(root, base, head, compare, lookup)
+    if reason == NO_LAST_PASSED_COMMIT:
+        return None
     if start is None or target is None:
         key = GITLEAKS_UNREADABLE_PUSH_LOOKUP if reason.startswith("push lookup could not be read") else GITLEAKS_RANGE_UNKNOWN
         return key, f"Gitleaks scans the full history: {reason}"
@@ -300,8 +266,10 @@ def gitleaks_fallback(root: Path, base: str, head: str, compare: str, lookup: Pa
 def gitleaks(root: Path, tools: Path | None, config: str, baseline: str, base: str = "", head: str = "", compare: str = "direct",
              lookup: Path | None = None, pins: Path | None = None, marker: Path | None = None, record_marker: Path | None = None,
              github_output: Path | None = None) -> int:
-    """Gitleaks over the commits a run adds to a ref, or over all reachable history when the configuration, baseline or
-    pinned version changes, or when the default-branch marker is missing or does not match."""
+    """Gitleaks over the commits a run adds to a ref, on a landing (``lookup``) every commit since the last passed
+    commit. It scans all reachable history when the configuration, baseline or pinned version changes, when the
+    default-branch marker is missing or does not match, when a landing has no last passed commit, or when the range
+    cannot be read."""
     start, target, fallback_reason = _resolve_gitleaks_range(root, base, head, compare, lookup)
     full_scan = False
     reason = ""
@@ -792,134 +760,107 @@ def decisions_between(root: Path, base: str, head: str, compare: str, definition
     return changed, decide_changes(changed, global_definitions, definition_inputs_changed(root, start, head, packages_definition, "--packages-definition", changed_paths), definition_inputs_changed(root, start, head, markdown_definition, "--markdown-definition", changed_paths), dependabot_coverage.load_ecosystems(ecosystems), root, comment_only_paths(root, start, head, changed), added_or_removed_files(root, start, head), reuse_tag_changed_files(root, start, head))
 
 
-LOOKUP_CASES = ("identical", "behind", "pull-request", "own")
+def _moved_digest(digests: tuple[str, ...], moved: frozenset[str] | None) -> str | None:
+    """The first of a check's ``digests`` that moved; every digest counts as moved when ``moved`` is unknown."""
+    return next((digest for digest in digests if moved is None or digest in moved), None)
 
 
-def read_lookup(path: Path) -> dict:
-    """The push lookup that ``suite_selection.py lookup`` wrote."""
-    try:
-        found = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as error:
-        raise ValueError(f"the push lookup {path} cannot be read: {error}") from error
-    if not isinstance(found, dict) or found.get("case") not in LOOKUP_CASES or not isinstance(found.get("head"), str) or not found["head"]:
-        raise ValueError(f"the push lookup {path} must name a case and the pushed commit")
-    if found["case"] == "behind" and not (isinstance(found.get("tested_base"), str) and isinstance(found.get("landing_base"), str)):
-        raise ValueError(f"the push lookup {path} of a behind pull request must name the tested base and the landing base")
-    return found
-
-
-def both_sides(pull_request: dict[str, tuple[bool, str]], main: dict[str, tuple[bool, str]], *,
-               landing_base_passed: bool = True) -> dict[str, tuple[bool, str]]:
-    """On a behind push whose landing base passed, a check runs only when both sides select it; until the landing base
-    has passed, every check the newer base selects runs so nothing it can affect is taken over."""
-    decisions = {}
-    for name in CHECKS:
-        (ours, reason), (theirs, base_reason) = pull_request[name], main[name]
-        if ours and theirs:
-            decisions[name] = (True, f"both sides select it: {reason}")
-        elif theirs and not landing_base_passed:
-            decisions[name] = (True, f"the newer base has not passed: {base_reason}")
-        elif ours:
-            decisions[name] = (False, "only the pull request's side selects it")
-        elif theirs:
-            decisions[name] = (False, "only main's side selects it")
-        else:
-            decisions[name] = (False, reason)
-    return decisions
+def _spare_landing(decisions: dict[str, tuple[bool, str]], found: landing_lookup.Lookup, shared: landing_lookup.SharedLookup | None,
+                   checks: dict[str, tuple[str, ...]], since_passed: frozenset[str] | None, between) -> tuple[dict[str, int], bool]:
+    """Drop from ``decisions`` the checks that the landing's pull request spares it. Returns the passes taken over, by
+    check with the run that earned each, and whether a check runs only because the tested digests are unreadable.
+    ``between`` gives the decisions over the changes between two commits."""
+    taken_over: dict[str, int] = {}
+    passes = shared.passed_on_tree if shared is not None else {}
+    since_tested = shared.moved_digests(found.tested_digests, use_given=True) if shared is not None else frozenset()
+    tested_unreadable = False
+    for name, digests in checks.items():
+        if not decisions[name][0]:
+            continue
+        key = f"hygiene:{name}"
+        spared = functools.partial(landing_lookup.spared, found, passed_on_tree=key in passes,
+                                   affects=lambda base, head: between(base, head)[name][0],
+                                   moved_since_passed=_moved_digest(digests, since_passed) is not None)
+        why = spared(moved_since_tested=_moved_digest(digests, since_tested) is not None)
+        if why == "taken-over":
+            taken_over[name] = passes[key]
+            decisions[name] = (False, f"takes over the pass of run {passes[key]} of pull request #{found.pull_request} on the same tree")
+        elif why == "unaffected":
+            decisions[name] = (False, f"only the change of pull request #{found.pull_request} can affect it, and its run {found.tested_run} passed")
+        elif since_tested is None and spared(moved_since_tested=False) is not None:
+            tested_unreadable = True
+            decisions[name] = (True, f"`{digests[0]}` {TESTED_DIGEST_FALLBACK_SUFFIX}")
+    return taken_over, tested_unreadable
 
 
 def changes(root: Path, base: str, head: str, compare: str, definition: list[str], packages_definition: list[str], markdown_definition: list[str], ecosystems: Path, output: Path | None, summary: Path | None, lookup: Path | None = None, fallbacks_output: Path | None = None, shared_lookup: Path | None = None) -> int:
     """Write individual check decisions and the compatible ``workflows`` union for the workflow's gates. With
-    ``lookup``, a push decides by its case; with ``shared_lookup``, each hygiene check also compares its hygiene-check
-    digests (against ``tested_digests`` on ``identical``/``behind`` pushes, or against the default-branch record's
-    digests otherwise). With ``fallbacks_output``,
-    write the hygiene fallbacks to running more as a JSON map of counts by reason: every check runs because the push
-    lookup, the changed files or the shared/tested digests cannot be read, and Gitleaks scans the full history because
-    it cannot read its range (``gitleaks_fallback``, whose notice the Gitleaks step emits)."""
+    ``shared_lookup``, a check also runs when one of its hygiene-check digests moved since the default branch's last
+    passed run. With ``lookup``, a landing decides over every change since the last passed commit, runs every check
+    without one, and leaves out the checks that its pull request spares it (``landing_lookup.spared``). With
+    ``fallbacks_output``, write the hygiene fallbacks to running more as a JSON map of counts by reason: a check runs
+    because the push lookup, the changed files, the shared or tested digests or the pull request's record cannot be
+    read, and Gitleaks scans the full history because it cannot read its range (``gitleaks_fallback``, whose notice the
+    Gitleaks step emits)."""
     inputs = (definition, packages_definition, markdown_definition, ecosystems)
+    every_check = functools.partial(decide_changes, None, definition, set(), set(), dependabot_coverage.load_ecosystems(ecosystems), root)
     heading = None
-    lookup_unreadable = False
-    found: dict | None = None
-    main_decisions: dict[str, tuple[bool, str]] | None = None
+    found: landing_lookup.Lookup | None = None
+    fallbacks: dict[str, int] = {}
+
+    def count_fallback(reason: str, detail: str) -> None:
+        fallbacks[reason] = 1
+        print(fallback_notice(reason, detail))
+
+    @functools.cache
+    def between(start: str, end: str) -> dict[str, tuple[bool, str]]:
+        return decisions_between(root, start, end, "direct", *inputs)[1]
+
     if lookup is None:
         changed, decisions = decisions_between(root, base, head, compare, *inputs)
     else:
         try:
-            found = read_lookup(lookup)
-        except ValueError as error:
+            found = landing_lookup.read_lookup(lookup)
+        except landing_lookup.RecordError as error:
             heading = f"Push lookup could not be read: {error}."
             print(f"::notice title=push-lookup::{error}")
-            lookup_unreadable = True
-            changed, decisions = None, decide_changes(None, definition, set(), set(), dependabot_coverage.load_ecosystems(ecosystems), root)
+            changed, decisions = None, every_check()
         else:
-            heading = f"Push lookup: `{found['case']}`, {found.get('reason', '')}."
-            landing = found.get("landing_base") or ""
-            if found["case"] == "identical":
-                reason = f"the tree equals the tested tree that passed on pull request #{found.get('pull_request')}"
-                changed, decisions = [], {name: (False, reason) for name in CHECKS}
-            elif found["case"] == "behind":
-                changed, ours = decisions_between(root, landing, found["head"], "direct", *inputs)
-                theirs_changed, theirs = decisions_between(root, found["tested_base"], landing, "direct", *inputs)
-                if changed is None or theirs_changed is None:
-                    changed = None
-                    decisions = decide_changes(None, definition, set(), set(), dependabot_coverage.load_ecosystems(ecosystems), root)
-                else:
-                    main_decisions = theirs
-                    decisions = both_sides(ours, theirs, landing_base_passed=(found.get("last_passed") or {}).get("commit") == landing)
+            heading = f"Push lookup: `{found.case}`, {found.reason}; {landing_lookup.last_passed_text(found)}."
+            if found.last_passed is None:
+                changed = []
+                decisions = {name: (run, "no last passed commit was found, so every check runs" if run else reason)
+                             for name, (run, reason) in every_check().items()}
             else:
-                changed, decisions = decisions_between(root, landing, found["head"], "direct", *inputs)
-    fallbacks: dict[str, int] = {}
-    if lookup_unreadable:
-        fallbacks[UNREADABLE_PUSH_LOOKUP] = 1
-        print(fallback_notice(UNREADABLE_PUSH_LOOKUP, "every hygiene check runs: the push lookup could not be read"))
+                changed, decisions = decisions_between(root, found.last_passed.commit, found.head, "direct", *inputs)
+    if lookup is not None and found is None:
+        count_fallback(UNREADABLE_PUSH_LOOKUP, "every hygiene check runs: the push lookup could not be read")
     elif changed is None:
-        fallbacks[CHANGED_FILES_UNKNOWN] = 1
-        print(fallback_notice(CHANGED_FILES_UNKNOWN, "every hygiene check runs: the changed files could not be determined"))
+        count_fallback(CHANGED_FILES_UNKNOWN, "every hygiene check runs: the changed files could not be determined")
     gitleaks_fell_back = gitleaks_fallback(root, base, head, compare, lookup)
     if gitleaks_fell_back is not None:
         fallbacks[gitleaks_fell_back[0]] = 1
+    checks = {name: digests for name, digests in _check_digests(root).items() if name != "reuse" or has_reuse_config(root)}
+    shared = _read_shared_lookup(shared_lookup) if shared_lookup is not None else None
+    moved: frozenset[str] | None = frozenset()
     if shared_lookup is not None:
-        comparison = _compare_hygiene_digests(shared_lookup, found)
-        digests_by_check = _check_digests(root)
-        if comparison.moved is None:
-            fell_back = False
-            suffix = TESTED_DIGEST_FALLBACK_SUFFIX if comparison.fallback == UNREADABLE_TESTED_DIGESTS else SHARED_DIGEST_FALLBACK_SUFFIX
-            for name, check_digests in digests_by_check.items():
-                if name == "reuse" and not has_reuse_config(root):
-                    continue
-                if not decisions[name][0]:
-                    decisions[name] = (True, f"`{check_digests[0]}` {suffix}")
-                    fell_back = True
-            if fell_back and comparison.fallback is not None:
-                fallbacks[comparison.fallback] = 1
-                detail = ("every hygiene check runs: the tested shared CI digests could not be read"
-                          if comparison.fallback == UNREADABLE_TESTED_DIGESTS
-                          else "every hygiene check runs: the shared CI digests could not be compared")
-                print(fallback_notice(comparison.fallback, detail))
-        else:
-            for name, check_digests in digests_by_check.items():
-                if name == "reuse" and not has_reuse_config(root):
-                    continue
-                moved = next((digest for digest in check_digests if digest in comparison.moved), None)
-                if moved is not None and not decisions[name][0]:
-                    decisions[name] = (True, f"`{moved}` digest moved")
-            if main_decisions is not None:
-                base_fell_back = False
-                for name, check_digests in digests_by_check.items():
-                    if name == "reuse" and not has_reuse_config(root):
-                        continue
-                    if decisions[name][0] or not main_decisions[name][0]:
-                        continue
-                    if comparison.base_moved is None:
-                        decisions[name] = (True, f"`{check_digests[0]}` {SHARED_DIGEST_FALLBACK_SUFFIX}")
-                        base_fell_back = True
-                    else:
-                        moved = next((digest for digest in check_digests if digest in comparison.base_moved), None)
-                        if moved is not None:
-                            decisions[name] = (True, f"`{moved}` digest moved since the landing base")
-                if base_fell_back and comparison.base_fallback is not None:
-                    fallbacks[comparison.base_fallback] = 1
-                    print(fallback_notice(comparison.base_fallback, "hygiene checks selected by the newer base run: the shared CI digests could not be compared"))
+        moved = shared.moved_digests() if shared is not None else None
+    uncompared = set()
+    for name, digests in checks.items():
+        digest = _moved_digest(digests, moved)
+        if digest is not None and not decisions[name][0]:
+            decisions[name] = (True, f"`{digest}` {SHARED_DIGEST_FALLBACK_SUFFIX}" if moved is None else f"`{digest}` digest moved")
+            if moved is None:
+                uncompared.add(name)
+    taken_over: dict[str, int] = {}
+    if found is not None:
+        taken_over, tested_unreadable = _spare_landing(decisions, found, shared, checks, moved, between)
+        if tested_unreadable:
+            count_fallback(UNREADABLE_TESTED_DIGESTS, "hygiene checks run: the tested shared CI digests could not be read")
+        if found.case == "identical" and shared is not None and shared.record_fallback and any(decisions[name][0] for name in checks):
+            count_fallback(MISSING_PULL_REQUEST_RECORD.format(shared.record_fallback), "hygiene checks run: the passed results of the pull request could not be read")
+    if any(decisions[name][0] for name in uncompared):
+        count_fallback(UNREADABLE_SHARED_DIGESTS, "hygiene checks run: the shared CI digests could not be compared")
     if fallbacks_output is not None:
         fallbacks_output.parent.mkdir(parents=True, exist_ok=True)
         fallbacks_output.write_text(json.dumps(dict(sorted(fallbacks.items()))) + "\n", encoding="utf-8")
@@ -942,6 +883,8 @@ def changes(root: Path, base: str, head: str, compare: str, definition: list[str
     if output is not None:
         with output.open("a", encoding="utf-8") as handle:
             handle.write("".join(f"{name}={'true' if decided else 'false'}\n" for name, (decided, _) in decisions.items()))
+            if found is not None:
+                handle.write(f"taken-over={json.dumps(taken_over, separators=(',', ':'))}\n")
     if summary is not None:
         with summary.open("a", encoding="utf-8") as handle:
             handle.write("\n".join(lines) + "\n")

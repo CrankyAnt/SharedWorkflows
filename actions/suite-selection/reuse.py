@@ -28,6 +28,8 @@ if TYPE_CHECKING:
 DIGEST_STEP = "Take the shared CI digests"  # the step of plan / suite-selection.yml that prints them
 RECORD_VERSION = 2
 UNLISTED_PREFIX = "unlisted:"  # starts the name under which a unit without a stored list stands in place of its key
+# What starts the name of a check without a key: such a unit, a hygiene check or a language step.
+NAME_PREFIXES = (UNLISTED_PREFIX, "hygiene:", "language:")
 FAILING_JOB_RESULTS = ("failure", "cancelled", "timed_out")
 
 
@@ -163,15 +165,18 @@ class Record:
         """Add a pass under a reuse key, or under the name of a check without a key."""
         if HEX_DIGEST.fullmatch(name):
             self.passed[name] = run
-        elif name.startswith(UNLISTED_PREFIX):
+        elif name.startswith(NAME_PREFIXES):
             self.passed_on_tree[name] = run
         else:
             raise RecordError(f"the pass {name!r} of run {run} has neither a reuse key nor the name of a check without one")
 
+    def named_passes(self, tree: str, digests: dict[str, str] | None) -> dict[str, int]:
+        """The passes by name, when a landing has exactly this record's tree and shared CI digests."""
+        return self.passed_on_tree if tree == self.tree and digests is not None and digests == self.digests else {}
+
     def passes(self, tree: str, digests: dict[str, str] | None) -> dict[str, int]:
         """The passes that hold for a landing with ``tree`` and the shared CI ``digests``, by key or name."""
-        exact = tree == self.tree and digests is not None and digests == self.digests
-        return self.passed | (self.passed_on_tree if exact else {})
+        return self.passed | self.named_passes(tree, digests)
 
 
 def is_run_map(value: object) -> bool:
@@ -249,6 +254,19 @@ def has_failing_job(needs: dict) -> bool:
 # --- the store ------------------------------------------------------------------------------------------------
 
 
+def read_checks(path: Path | None) -> dict[str, int]:
+    """The passes of a run's checks other than its units, by key or name, each with the run that earned it."""
+    if path is None:
+        return {}
+    try:
+        checks = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        raise RecordError(f"the passed checks {path} cannot be read: {error}") from error
+    if not is_run_map(checks):
+        raise RecordError(f"{path} must be a JSON object from each passed check to a run")
+    return checks
+
+
 def read_passed(directory: Path) -> tuple[set[tuple[str, str]], set[tuple[str, str]]]:
     """The entry files that passed in a run's jobs, from every JSON file under the directory: those without additions,
     and those that ``recording.py keep`` marked with ``additions: true``."""
@@ -268,10 +286,10 @@ def read_passed(directory: Path) -> tuple[set[tuple[str, str]], set[tuple[str, s
 
 
 def selection_job_outputs(needs: dict, selection_job: str) -> dict | None:
-    """The ``outputs`` dict of ``selection_job`` when it ran ``select`` to completion, or None otherwise. Accepts a
-    failed job whose ``plan`` output is non-empty and whose ``selection`` output is ``success``, so a failed light
-    hygiene check in ``plan`` does not drop passed pull-request results; ``store_default_branch`` rejects any
-    non-``success`` job before calling ``store``."""
+    """The ``outputs`` dict of ``selection_job`` when it ran ``select`` to completion or had no suites to select, or None
+    otherwise. Accepts a failed job whose ``plan`` output is non-empty and whose ``selection`` output is ``success`` or
+    ``skipped``, so a failed light hygiene check in ``plan`` does not drop passed pull-request results;
+    ``store_default_branch`` rejects any non-``success`` job before calling ``store``."""
     selection = needs.get(selection_job)
     if not isinstance(selection, dict):
         return None
@@ -279,15 +297,14 @@ def selection_job_outputs(needs: dict, selection_job: str) -> dict | None:
     outputs = selection.get("outputs") if isinstance(selection.get("outputs"), dict) else {}
     if result == "success":
         return outputs
-    if result == "failure" and outputs.get("selection") == "success" and isinstance(outputs.get("plan"), str) and outputs.get("plan"):
+    if result == "failure" and outputs.get("selection") in ("success", "skipped") and isinstance(outputs.get("plan"), str) and outputs.get("plan"):
         return outputs
     return None
 
 
 def selection_outputs(needs: dict, selection_job: str) -> tuple[dict | None, dict | None]:
     """The outputs ``units`` and ``reused`` of the job that ran ``select``; None for both when it did not succeed
-    (unless ``result`` is ``failure`` with a non-empty ``plan`` output and ``selection == 'success'``) or its outputs
-    cannot be read."""
+    (as ``selection_job_outputs`` says) or its outputs cannot be read."""
     outputs = selection_job_outputs(needs, selection_job)
     if outputs is None:
         return None, None
@@ -315,12 +332,12 @@ def reused_unit_outputs(needs: dict, selection_job: str) -> dict:
 
 
 def store(needs: dict, passed: set[tuple[str, str]], run_id: int, commit: str, tree: str, digests: dict[str, str] | None,
-          selection_job: str = "select", *, with_additions: set[tuple[str, str]] = frozenset(),
-          applied: dict[str, str] | None = None) -> Record | None:
-    """The record of a run that tested ``commit``: the results ``select`` took over, and every unit that ran and passed
-    with all its entry files. ``selection_job`` names the job of the needs context that ran ``select``. Accepts a failed
-    ``plan`` job whose ``plan`` output is non-empty and whose ``selection`` output is ``success``; returns None when the
-    selection is not accepted, so that nothing is stored. A job that failed or was cancelled, such as a shard that
+          selection_job: str = "select", *, checks: dict[str, int] | None = None,
+          with_additions: set[tuple[str, str]] = frozenset(), applied: dict[str, str] | None = None) -> Record | None:
+    """The record of a run that tested ``commit``: the results ``select`` took over, every unit that ran and passed with
+    all its entry files, and the passes of the other ``checks`` by key or name, each with the run that earned it.
+    ``selection_job`` names the job of the needs context that ran ``select``; returns None when
+    ``selection_job_outputs`` does not accept it, so that nothing is stored. A job that failed or was cancelled, such as a shard that
     reached its time limit, costs the record only the units whose passes no job reports. A unit without a stored list
     passes only for this run's tree.
 
@@ -334,6 +351,8 @@ def store(needs: dict, passed: set[tuple[str, str]], run_id: int, commit: str, t
     if units is None or reused is None:
         return None
     record = Record(RECORD_VERSION, run_id, commit, tree, digests, {}, {})
+    for name, run in (checks or {}).items():
+        record.add_pass(name, run)
     taken = {key: run for key, run in reused.items() if isinstance(run, int) and not isinstance(run, bool)}
     for key, run in taken.items():
         record.add_pass(key, run)
@@ -353,12 +372,13 @@ def store(needs: dict, passed: set[tuple[str, str]], run_id: int, commit: str, t
 
 
 def store_default_branch(needs: dict, passed: set[tuple[str, str]], run_id: int, commit: str, tree: str,
-                         digests: dict[str, str] | None, selection_job: str = "plan") -> Record | None:
+                         digests: dict[str, str] | None, selection_job: str = "plan", *,
+                         checks: dict[str, int] | None = None) -> Record | None:
     """The default-branch record of a passed default-branch run, or None when any job failed or was cancelled."""
     selection = needs.get(selection_job)
     if not isinstance(selection, dict) or selection.get("result") != "success" or has_failing_job(needs):
         return None
-    return (store(needs, passed, run_id, commit, tree, digests, selection_job)
+    return (store(needs, passed, run_id, commit, tree, digests, selection_job, checks=checks)
             or Record(RECORD_VERSION, run_id, commit, tree, digests, {}, {}))
 
 

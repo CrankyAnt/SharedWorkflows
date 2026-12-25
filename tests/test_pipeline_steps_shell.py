@@ -28,8 +28,9 @@ from tests.pipeline_fixtures import git, write
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = REPOSITORY_ROOT / ".github" / "workflows" / "pipeline.yml"
-# The part folders that the steps under test load; the plan program imports from its sibling repository-hygiene.
-PART_FOLDERS = ("pipeline", "repository-hygiene", "python-tests")
+# The part folders that the steps under test load; the plan program imports from its sibling
+# repository-hygiene, and that one from suite-selection.
+PART_FOLDERS = ("suite-selection", "pipeline", "repository-hygiene", "python-tests")
 PLATFORM = "linux-x64"
 PULL_REQUEST = "17"
 

@@ -30,7 +30,8 @@ class PipelineInvocationTests(unittest.TestCase):
         self.invocations = script_invocations(WORKFLOW, "plan.py")
 
     def test_the_pipeline_uses_commands_and_options_that_the_plan_program_accepts(self) -> None:
-        self.assertEqual(["plan", "plan", "setting", "setting", "wait-for-code", "verdict"], [tokens[0] for tokens in self.invocations])
+        self.assertEqual(["plan", "plan", "setting", "setting", "wait-for-code", "verdict", "passed-checks", "passed-checks"],
+                         [tokens[0] for tokens in self.invocations])
         for tokens in self.invocations:
             with self.subTest(command=tokens[0]):
                 if tokens[0] == "plan":
@@ -44,7 +45,7 @@ class PipelineInvocationTests(unittest.TestCase):
                                      (options.head, options.pull_request, options.workflow_ref, options.run_id,
                                       options.github_output, options.summary))
                 else:
-                    plan_program.parser().parse_args(tokens)
+                    plan_program.parser().parse_args([{"--run-id": "12"}.get(before, token) for before, token in zip(["", *tokens], tokens)])
 
     def test_the_hygiene_job_reads_the_two_exclusions_of_repository_hygiene_from_the_checkout(self) -> None:
         settings = [plan_program.parser().parse_args(tokens) for tokens in self.invocations if tokens[0] == "setting"]
@@ -70,7 +71,7 @@ class PipelineInvocationTests(unittest.TestCase):
             self.assertIn(binding, text)
 
     def test_the_verdict_gets_the_needs_context_and_writes_its_summary(self) -> None:
-        options = plan_program.parser().parse_args(self.invocations[-1])
+        options = plan_program.parser().parse_args(next(tokens for tokens in self.invocations if tokens[0] == "verdict"))
         self.assertEqual(("x/needs.json", "x", "x"), (options.needs, options.summary, options.github_output))
 
     def test_powershell_has_one_secret_free_job_only_when_scripts_are_selected(self) -> None:

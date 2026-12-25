@@ -1775,6 +1775,40 @@ LIGHT_CHECKS = {"light-branch": "the pull request branch", "light-references": "
                 "light-links": "relative links in tracked Markdown"}
 
 
+# The output that holds the outcome of each hygiene check that a landing can take over, by the check's name. Both the
+# ``plan`` job and the hygiene job may run a check: the one that did gives the outcome.
+HYGIENE_CHECK_OUTPUTS = {"actionlint": "actionlint", "zizmor": "zizmor", "reuse": "reuse", "packages": "light-coverage", "markdown": "light-links"}
+
+
+def job_outputs(needs: dict, job: str) -> dict:
+    outputs = (needs.get(job) or {}).get("outputs")
+    return outputs if isinstance(outputs, dict) else {}
+
+
+def passed_checks(needs: dict, run: int) -> dict[str, int]:
+    """The checks without a reuse key that passed in ``run`` or took over a pass, by name with the run that earned it. A
+    check that ran nothing because no change could affect it proved nothing on this tree, so it is left out. The suite
+    jobs do not report their language steps apart, so a step counts as passed only when all of them passed."""
+    plan_outputs = job_outputs(needs, PLAN_JOB)
+    passed = {}
+    for prefix, output in (("hygiene", "hygiene-taken-over"), ("language", "language-steps-taken-over")):
+        taken_over, _ = decode_json_output(plan_outputs, output, dict)
+        passed.update({f"{prefix}:{name}": earned for name, earned in (taken_over or {}).items()})
+    for name, output in HYGIENE_CHECK_OUTPUTS.items():
+        if "success" in (job_outputs(needs, job).get(output) for job in (PLAN_JOB, HYGIENE_JOB)):
+            passed[f"hygiene:{name}"] = run
+    steps, _ = decode_json_output(plan_outputs, "language-steps", dict)
+    if (needs.get(SUITE_SELECTION_JOBS) or {}).get("result") == "success":
+        passed.update({f"language:{name}": run for name, state in (steps or {}).items() if state == "run"})
+    return passed
+
+
+def run_passed_checks(options: argparse.Namespace) -> int:
+    needs = json.loads(Path(options.needs).read_text(encoding="utf-8"))
+    Path(options.output).write_text(json.dumps(passed_checks(needs, options.run_id), sort_keys=True) + "\n", encoding="utf-8")
+    return 0
+
+
 def light_check_failures(needs: dict) -> list[str]:
     """The light hygiene checks inside ``plan`` whose step failed, as the plan job's outputs name them."""
     plan_job = needs.get(PLAN_JOB)
@@ -1995,6 +2029,10 @@ def parser() -> argparse.ArgumentParser:
     deciding.add_argument("--needs", required=True, help="a file with toJSON(needs) of the verdict job")
     deciding.add_argument("--summary", help="the file that receives the Markdown summary")
     deciding.add_argument("--github-output", help="the file that receives the verdict's classification of text-check failures")
+    passing = commands.add_parser("passed-checks", help="write the checks without a reuse key that passed, for the record of passed results")
+    passing.add_argument("--needs", required=True, help="a file with toJSON(needs) of the verdict job")
+    passing.add_argument("--run-id", type=int, required=True, help="the id of the run")
+    passing.add_argument("--output", required=True, help="the file that receives a JSON object from each check to the run that earned its pass")
     waiting = commands.add_parser(WAIT_FOR_CODE_JOB, help="wait for the code verdict of an edited pull request's head")
     waiting.add_argument("--head", required=True)
     waiting.add_argument("--pull-request", type=int, required=True)
@@ -2015,7 +2053,7 @@ def parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     options = parser().parse_args(argv)
-    return {"plan": run_plan, "verdict": run_verdict, WAIT_FOR_CODE_JOB: run_wait_for_code,
+    return {"plan": run_plan, "verdict": run_verdict, "passed-checks": run_passed_checks, WAIT_FOR_CODE_JOB: run_wait_for_code,
             "schema": run_schema, "setting": run_setting}[options.command](options)
 
 

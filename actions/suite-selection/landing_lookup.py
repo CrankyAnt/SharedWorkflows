@@ -6,6 +6,7 @@ verifies the tested merge commit from its parents through ``git/commits/<merge>`
 (``CASES``): its tree equals the passed tested tree, its pull request was behind, its pull request has no usable tested
 state, or no pull request counts. In every case it names the last passed commit (``last_passed_commit``) from the default
 branch's own runs of the calling workflow and their verdict jobs, never from the default-branch record.
+``spared`` states which checks without a reuse key the landing's pull request spares it.
 The shared lookup (``shared_lookup``) compares the shared CI digests with those of the default-branch record. On a
 landing it takes them from the plan of the last passed commit's run when the record is gone or belongs to another commit.
 Every answer that is missing or unreadable is a counted fallback by reason.
@@ -516,6 +517,26 @@ def pull_request_case(root: Path, api: Api, workflow: str, sha: str, landing: st
                            "tested-tree-differs", tested_merge=full, tested_base=base)
 
 
+def spared(found: Lookup, *, passed_on_tree: bool, affects: Callable[[str, str], bool], moved_since_passed: bool,
+           moved_since_tested: bool) -> str | None:
+    """Why a landing does not run a selected check that has no reuse key, or None when the check runs: ``taken-over``
+    when its pull request's record holds the check's pass for exactly the landed tree and digests (``passed_on_tree``),
+    ``unaffected`` when that pull request was tested on an older base and its passed run covers the check, because
+    nothing but the pull request's own change can affect it. ``affects`` says whether the changes between two commits
+    can affect the check; ``moved_since_passed`` and ``moved_since_tested`` whether a digest of the check moved since
+    the last passed commit's run and since the tested run."""
+    if found.last_passed is None or found.landing_base is None or found.tested_base is None or found.tested_run is None:
+        return None
+    newer_base = found.tested_base != found.landing_base and affects(found.tested_base, found.landing_base)
+    if passed_on_tree and (found.landing_base_passed or not newer_base):
+        return "taken-over"
+    if found.case != "behind" or newer_base or moved_since_tested:
+        return None
+    if not found.landing_base_passed and (moved_since_passed or affects(found.last_passed.commit, found.landing_base)):
+        return None
+    return "unaffected"
+
+
 @dataclass(frozen=True)
 class SharedLookup:
     """The shared CI digests that a run took, and those of the default branch's last passed run; ``previous`` is None
@@ -527,6 +548,10 @@ class SharedLookup:
     run: int | None = None
     commit: str | None = None
     fallback: str | None = None
+    # On a landing: the checks without a reuse key that its pull request's record holds for exactly the landed tree and
+    # these digests, by name with the run that earned the pass, and why that record could not be read.
+    passed_on_tree: dict[str, int] = field(default_factory=dict)
+    record_fallback: str | None = None
     log: tuple[str, ...] = field(default=(), compare=False)  # the lines the lookup logs; not in the document
 
     def moved_digests(self, previous: dict[str, str] | None = None, *, use_given: bool = False) -> frozenset[str] | None:
@@ -545,7 +570,8 @@ class SharedLookup:
 
     def document(self) -> dict:
         return {"digests": self.digests, "previous": self.previous, "reason": self.reason,
-                "run": self.run, "commit": self.commit, "fallback": self.fallback}
+                "run": self.run, "commit": self.commit, "fallback": self.fallback,
+                "passed_on_tree": self.passed_on_tree, "record_fallback": self.record_fallback}
 
 
 def read_shared_lookup(path: Path) -> SharedLookup:
@@ -563,7 +589,8 @@ def read_shared_lookup(path: Path) -> SharedLookup:
     return SharedLookup(digests, previous, str(raw.get("reason", "")),
                         run if isinstance(run, int) and not isinstance(run, bool) else None,
                         commit if isinstance(commit, str) and commit else None,
-                        fallback if isinstance(fallback, str) and fallback else None)
+                        fallback if isinstance(fallback, str) and fallback else None,
+                        dict(raw.get("passed_on_tree") or {}), raw.get("record_fallback"))
 
 
 def shared_lookup(digests: dict[str, str], restored: tuple[Record | None, str | None, str], found: Lookup | None = None,
@@ -607,11 +634,6 @@ def plan_digests(api: Api, run_id: int) -> tuple[dict[str, str] | None, str]:
         return None, f"the `{PLAN_ARTIFACT}` artifact of run {run_id} is {problem}"
     digests = parse_digests(plan.get("digests")) if isinstance(plan, dict) else None
     return digests, "" if digests is not None else f"the plan of run {run_id} holds no readable shared CI digests"
-
-
-def uses_tested_digests(found: Lookup | None) -> bool:
-    """Whether ``found`` relies on the pull request's tested run and therefore compares against its tested digests."""
-    return found is not None and found.case in ("identical", "behind")
 
 
 def shared_markdown(found: SharedLookup) -> str:

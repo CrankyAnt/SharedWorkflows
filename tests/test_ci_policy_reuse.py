@@ -49,13 +49,13 @@ TEXT_ONLY = "Record that only the pull request text checks failed"
 FAILURE_REPORT = "Report that the passed results could not be stored"
 
 
-def storing_steps_that_run(steps: list[dict], record: str, *, verdict: str = "success", suite_jobs: str = "success",
+def storing_steps_that_run(steps: list[dict], record: str, *, verdict: str = "success", suite_jobs: str = "success", units: str = "given",
                            additions: str = "", failing: str = "") -> list[str]:
     """The ids, or names, of the steps after the decision that run in a run that was not cancelled, whose ``RECORD`` is
     ``record`` and whose step ``failing`` fails."""
     decision = next(index for index, step in enumerate(steps) if step.get("id") == "verdict")
     values = {f"steps.{step['id']}.outcome": "skipped" for step in steps if "id" in step}
-    values |= {"env.RECORD": record, "needs.suite-selection-jobs.result": suite_jobs, "steps.verdict.outcome": verdict,
+    values |= {"env.RECORD": record, "needs.suite-selection-jobs.result": suite_jobs, "needs.plan.outputs.units": units, "steps.verdict.outcome": verdict,
                "steps.additions.outputs.found": additions, "steps.store.outputs.stored": "", "steps.store-default.outputs.stored": ""}
     ran = []
     for step in steps[decision + 1:]:
@@ -99,7 +99,7 @@ class SelectionStepTests(unittest.TestCase):
         self.assertIn(f"--pull-request-record {record}", lookup["run"])
         self.assertIn(f'--lookup "$RUNNER_TEMP/push-lookup.json" --results {record} ', select["run"])
         shared = next(step for step in self.steps if step.get("name") == "Look up the shared CI digests of the default branch")
-        self.assertIn('--lookup "$RUNNER_TEMP/push-lookup.json"', shared["run"])
+        self.assertIn(f'--lookup "$RUNNER_TEMP/push-lookup.json" --pull-request-record {record}', shared["run"])
         self.assertEqual("${{ github.token }}", shared["env"]["GITHUB_TOKEN"])
 
     def test_plan_makes_read_only_cache_lookups_for_default_branch_and_pull_request_records_and_writes_tested_state(self) -> None:
@@ -163,7 +163,8 @@ class StoreStepTests(unittest.TestCase):
             ("pull request", "pull_request", "branch", "12/merge", planned, "pull-request"),
             ("pull request that took every unit over", "pull_request", "branch", "12/merge", {**planned, "units": ""}, "pull-request"),
             ("pull request without a plan", "pull_request", "branch", "12/merge", {**planned, "plan": ""}, ""),
-            ("pull request without a selection", "pull_request", "branch", "12/merge", {"plan": "written", "units": "", "reused": ""}, ""),
+            ("pull request without a selection", "pull_request", "branch", "12/merge", {"plan": "written", "units": "", "reused": ""}, "pull-request"),
+            ("edited pull request", "pull_request edited", "branch", "12/merge", planned, ""),
             ("default-branch push", "push", "branch", "main", planned, "default-branch"),
             ("default-branch push without a selection", "push", "branch", "main", {"plan": "written", "units": "", "reused": ""}, "default-branch"),
             ("dispatch run", "repository_dispatch", "branch", "main", planned, "default-branch"),
@@ -171,8 +172,9 @@ class StoreStepTests(unittest.TestCase):
             ("tag named as the default branch", "push", "tag", "main", planned, ""),
         ):
             with self.subTest(case=case):
+                name, _, action = event.partition(" ")
                 self.assertEqual(expected, expression_value(record, {
-                    "github": {"event_name": event, "ref_type": ref_type, "ref_name": ref_name, "event": {"repository": {"default_branch": "main"}}},
+                    "github": {"event_name": name, "ref_type": ref_type, "ref_name": ref_name, "event": {"action": action, "repository": {"default_branch": "main"}}},
                     "needs": {"plan": {"outputs": outputs}},
                 }))
 
@@ -187,6 +189,7 @@ class StoreStepTests(unittest.TestCase):
             ("pull request with additions", "pull-request", {"verdict": "failure", "suite_jobs": "failure", "additions": "true"},
              [*fetch, "entry-times", "tested-tree", *written]),
             ("pull request that took every unit over", "pull-request", {"suite_jobs": "skipped"}, ["selection", *written]),
+            ("pull request without a selection", "pull-request", {"suite_jobs": "skipped", "units": ""}, ["selection", "store", "upload-record"]),
             ("pull request without a decision", "pull-request", {"verdict": "skipped"}, []),
             ("green default branch", "default-branch", {}, ["selection", "passed", *default]),
             ("green default branch without suite jobs", "default-branch", {"suite_jobs": "skipped"}, ["selection", *default]),
@@ -246,6 +249,21 @@ class StoreStepTests(unittest.TestCase):
                       store["run"])
         self.assertIn('--run-id "$RUN_ID" --commit "$COMMIT" --tree "$TREE" --digests "$DIGESTS" "$@" --output', store["run"])
         self.assertIn('--needs "$RUNNER_TEMP/needs.json" --selection-job plan ', store["run"], "the needs context that the verdict read")
+
+    def test_both_records_get_the_checks_that_the_plan_program_reads_from_the_needs_context(self) -> None:
+        _, pipeline = read_workflow(WORKFLOWS / "pipeline.yml")
+        steps = {step["id"]: step for step in steps_of(pipeline, "verdict") if "id" in step}
+        for name in ("store", "store-default"):
+            with self.subTest(step=name):
+                collect, store = [line for line in steps[name]["run"].splitlines() if "python3" in line]
+                self.assertIn('plan.py" passed-checks --needs "$RUNNER_TEMP/needs.json" --run-id "$RUN_ID" --output "$RUNNER_TEMP/passed-checks.json"', collect)
+                self.assertIn('--checks "$RUNNER_TEMP/passed-checks.json" ', store)
+        outputs = pipeline["jobs"]["repository-hygiene"]["outputs"]
+        self.assertEqual({name: f"${{{{ steps.{name}.outcome }}}}" for name in ("actionlint", "zizmor", "reuse")},
+                         {name: outputs[name] for name in ("actionlint", "zizmor", "reuse")})
+        plan = pipeline["jobs"]["plan"]["outputs"]
+        self.assertEqual(("${{ steps.changes.outputs.taken-over }}", "${{ steps.select.outputs.language-steps-taken-over }}"),
+                         (plan["hygiene-taken-over"], plan["language-steps-taken-over"]))
 
     def test_a_record_that_the_cache_did_not_take_fails_a_storing_step(self) -> None:
         # actions/cache/save ends successfully when it saved nothing.

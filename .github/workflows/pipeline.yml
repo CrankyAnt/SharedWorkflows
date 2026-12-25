@@ -23,6 +23,7 @@ jobs:
       hygiene-actionlint: ${{ steps.changes.outputs.actionlint }}
       hygiene-zizmor: ${{ steps.changes.outputs.zizmor }}
       hygiene-reuse: ${{ steps.changes.outputs.reuse }}
+      hygiene-taken-over: ${{ steps.changes.outputs.taken-over }}
       pr-author-skip: ${{ steps.author-decision.outputs.skip }}
       suites: ${{ steps.select.outputs.suites }}
       entries: ${{ steps.select.outputs.entries }}
@@ -30,6 +31,7 @@ jobs:
       windows: ${{ steps.select.outputs.windows }}
       jobs: ${{ steps.select.outputs.jobs }}
       language-steps: ${{ steps.select.outputs.language-steps }}
+      language-steps-taken-over: ${{ steps.select.outputs.language-steps-taken-over }}
       units: ${{ steps.select.outputs.units }}
       reused: ${{ steps.select.outputs.reused }}
       reused-units: ${{ steps.select.outputs.reused-units }}
@@ -121,7 +123,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           set --
-          if [ -f "$RUNNER_TEMP/push-lookup.json" ]; then set -- --lookup "$RUNNER_TEMP/push-lookup.json"; fi
+          if [ -f "$RUNNER_TEMP/push-lookup.json" ]; then set -- --lookup "$RUNNER_TEMP/push-lookup.json" --pull-request-record "$RUNNER_TEMP/pull-request-record/record.json"; fi
           PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" python3 "$RESOURCE_PATH/suite_selection.py" shared-lookup --root . --digests "$DIGESTS" --default-record "$RUNNER_TEMP/default-branch-record/record.json" "$@" --output "$RUNNER_TEMP/shared-lookup.json" --summary "$GITHUB_STEP_SUMMARY"
       - name: Decide which checks the changed files can affect
         id: changes
@@ -712,6 +714,9 @@ jobs:
     outputs:
       title: ${{ steps.title.outcome }}
       references: ${{ steps.pr-references.outcome }}
+      actionlint: ${{ steps.actionlint.outcome }}
+      zizmor: ${{ steps.zizmor.outcome }}
+      reuse: ${{ steps.reuse.outcome }}
     steps:
       - name: Load resources from this workflow revision
         id: resources
@@ -957,7 +962,7 @@ jobs:
       contents: read
     env:
       # The record of passed results that this run writes after its decision: that of its pull request or of the default branch.
-      RECORD: ${{ (github.event_name == 'pull_request' && needs.plan.outputs.plan != '' && (needs.plan.outputs.units != '' || needs.plan.outputs.reused != '') && 'pull-request') || ((github.event_name == 'repository_dispatch' || (github.event_name == 'push' && github.ref_type == 'branch' && github.ref_name == github.event.repository.default_branch)) && 'default-branch') || '' }}
+      RECORD: ${{ (github.event_name == 'pull_request' && github.event.action != 'edited' && needs.plan.outputs.plan != '' && 'pull-request') || ((github.event_name == 'repository_dispatch' || (github.event_name == 'push' && github.ref_type == 'branch' && github.ref_name == github.event.repository.default_branch)) && 'default-branch') || '' }}
     steps:
       - name: Load the plan program from this workflow revision
         id: resources
@@ -1033,6 +1038,7 @@ jobs:
         timeout-minutes: 1
         env:
           RESOURCE_PATH: ${{ steps.selection.outputs.path }}
+          PIPELINE_PATH: ${{ steps.resources.outputs.path }}
           RUN_ID: ${{ github.run_id }}
           ADDITIONS: ${{ steps.additions.outputs.found }}
           COMMIT: ${{ needs.plan.outputs.commit }}
@@ -1040,10 +1046,11 @@ jobs:
           DIGESTS: ${{ needs.plan.outputs.shared-digests }}
         run: |
           if [ "$ADDITIONS" = true ]; then set -- --additions "$RUNNER_TEMP/suite-results/additions" --root .; else set --; fi
-          PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" python3 "$RESOURCE_PATH/suite_selection.py" store --needs "$RUNNER_TEMP/needs.json" --selection-job plan --passed "$RUNNER_TEMP/suite-results/passed" --run-id "$RUN_ID" --commit "$COMMIT" --tree "$TREE" --digests "$DIGESTS" "$@" --output "$RUNNER_TEMP/suite-results/record.json" --github-output "$GITHUB_OUTPUT"
+          PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" python3 "$PIPELINE_PATH/plan.py" passed-checks --needs "$RUNNER_TEMP/needs.json" --run-id "$RUN_ID" --output "$RUNNER_TEMP/passed-checks.json"
+          PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" python3 "$RESOURCE_PATH/suite_selection.py" store --needs "$RUNNER_TEMP/needs.json" --selection-job plan --passed "$RUNNER_TEMP/suite-results/passed" --checks "$RUNNER_TEMP/passed-checks.json" --run-id "$RUN_ID" --commit "$COMMIT" --tree "$TREE" --digests "$DIGESTS" "$@" --output "$RUNNER_TEMP/suite-results/record.json" --github-output "$GITHUB_OUTPUT"
       - name: Store the passed results in the pull request's cache
         id: cache-record
-        if: ${{ !cancelled() && steps.store.outputs.stored == 'true' }}
+        if: ${{ !cancelled() && steps.store.outputs.stored == 'true' && needs.plan.outputs.units != '' }}
         continue-on-error: true
         timeout-minutes: 1
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -1081,11 +1088,14 @@ jobs:
         timeout-minutes: 1
         env:
           SELECTION_PATH: ${{ steps.selection.outputs.path }}
+          PIPELINE_PATH: ${{ steps.resources.outputs.path }}
           RUN_ID: ${{ github.run_id }}
           COMMIT: ${{ needs.plan.outputs.commit }}
           TREE: ${{ needs.plan.outputs.tree }}
           DIGESTS: ${{ needs.plan.outputs.shared-digests }}
-        run: PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" python3 "$SELECTION_PATH/suite_selection.py" store --default-branch --needs "$RUNNER_TEMP/needs.json" --selection-job plan --passed "$RUNNER_TEMP/suite-results/passed" --run-id "$RUN_ID" --commit "$COMMIT" --tree "$TREE" --digests "$DIGESTS" --output "$RUNNER_TEMP/default-branch-record/record.json" --github-output "$GITHUB_OUTPUT"
+        run: |
+          PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" python3 "$PIPELINE_PATH/plan.py" passed-checks --needs "$RUNNER_TEMP/needs.json" --run-id "$RUN_ID" --output "$RUNNER_TEMP/passed-checks.json"
+          PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" python3 "$SELECTION_PATH/suite_selection.py" store --default-branch --needs "$RUNNER_TEMP/needs.json" --selection-job plan --passed "$RUNNER_TEMP/suite-results/passed" --checks "$RUNNER_TEMP/passed-checks.json" --run-id "$RUN_ID" --commit "$COMMIT" --tree "$TREE" --digests "$DIGESTS" --output "$RUNNER_TEMP/default-branch-record/record.json" --github-output "$GITHUB_OUTPUT"
       - name: Store the default-branch record in the default branch's cache
         id: cache-default-record
         if: ${{ !cancelled() && steps.store-default.outputs.stored == 'true' }}

@@ -464,34 +464,22 @@ class SharedLookupTests(SharedLookupFixture):
         self.assertEqual(json.loads(outputs["language-steps"]), {"python": "run"})
         self.assertEqual(len(json.loads(outputs["shards"])), 1, "shard 1 runs to execute the language step")
 
-    def test_the_case_of_a_landing_decides_whether_a_language_step_runs(self) -> None:
+    def test_a_language_step_of_a_landing_on_a_newer_base_compares_its_digest_with_the_tested_one(self) -> None:
         self.write_default_record()
-        lang_moved = self.DIGESTS | {"language:python": "e" * 64}
-        code, other = {"src/feature.py": "feature v2\n"}, {"README.md": "read by no language step\n"}
+        moved = self.DIGESTS | {"language:python": "e" * 64}
         lookup, decisions = self.root.parent / "lookup.json", self.root.parent / "decisions.json"
-        for case, newer_files, files, tested, passed, expected in (
-                ("identical", other, code, self.DIGESTS, True, "skip"),
-                ("identical", other, code, lang_moved, True, "run"),
-                ("identical", other, code, None, True, "run"),
-                ("behind", other, code, self.DIGESTS, True, "skip"),
-                ("behind", code, {"src/moved.py": "moved v2\n"}, self.DIGESTS, True, "run"),
-                ("behind", code, other, self.DIGESTS, True, "skip"),
-                ("behind", code, other, self.DIGESTS, False, "run"),
-                ("behind", other, code, self.DIGESTS, False, "skip"),
-                ("own", other, code, None, True, "run"),
-                ("own", code, other, None, True, "skip")):
-            with self.subTest(case=case, tested=tested, landing_base_passed=passed, expected=expected):
-                git(self.root, "checkout", "-q", "--detach", self.base)
-                newer = self.commit("the newer base", newer_files)
-                head = self.commit("the landing", files)
+        newer = self.commit("the newer base", {"README.md": "read by no language step\n"})
+        head = self.commit("the landing", {"src/feature.py": "feature v2\n"})
+        for label, tested, expected, fallbacks in (("the same digest", self.DIGESTS, "skip", {}), ("a moved digest", moved, "run", {}),
+                                                   ("unknown digests", None, "run", {"unreadable-tested-digests": 1})):
+            with self.subTest(label):
                 lookup.write_text(json.dumps({
-                    "case": case, "head": head, "landing_base": newer, "tested_base": self.base, "reason": "tested", "pull_request": 7,
-                    "tested_run": 4100, "tested_digests": tested, "last_passed": {"commit": newer if passed else self.base, "run": 5100}}), encoding="utf-8")
+                    "case": "behind", "head": head, "landing_base": newer, "tested_base": self.base, "reason": "tested", "pull_request": 7,
+                    "tested_run": 4100, "tested_digests": tested, "last_passed": {"commit": newer, "run": 5100}}), encoding="utf-8")
                 outputs, _, _ = self.select("--lookup", str(lookup), "--language-step", "python", "--unit-decisions", str(decisions),
                                             "--shared-lookup", str(self.shared_lookup(self.DIGESTS)))
                 self.assertEqual({"python": expected}, json.loads(outputs["language-steps"]))
-                self.assertEqual({"unreadable-tested-digests": 1} if tested is None and case != "own" else {},
-                                 json.loads(decisions.read_text(encoding="utf-8"))["fallbacks"])
+                self.assertEqual(fallbacks, json.loads(decisions.read_text(encoding="utf-8"))["fallbacks"])
 
     def test_the_shared_lookup_has_no_commit_walk_limit_and_makes_no_api_calls(self) -> None:
         self.write_default_record(commit=self.base, digests=self.DIGESTS)

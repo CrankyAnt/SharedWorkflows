@@ -99,7 +99,7 @@ from suite_list import (  # noqa: E402, F401
 )
 
 if TYPE_CHECKING:
-    from landing_lookup import Lookup
+    from landing_lookup import Lookup, SharedLookup
     from reuse import Record
     from unrecorded import Cause, EntryFile, Parts
 
@@ -847,25 +847,33 @@ def windows_json(selection: Selection, suite_list: SuiteList, full: bool = False
 # --- the push lookup and the reuse of passed results ------------------------------------------------------
 
 
-def landing_language_steps(names: list[str], found, moved: frozenset[str] | None,
-                           between: Callable[[str, str], tuple[list[str] | None, Selection]]) -> dict[str, str]:
-    """``run`` or ``skip`` for each language step on a landing. A step has no record of its passes, so the case of the
-    landing decides: none runs on the tested tree; behind its base, a step runs when both sides select it, or while the
-    landing base has not passed when the newer base does; otherwise the landing's own changes decide. ``moved`` holds the
-    moved shared CI digests, or None when they are unknown."""
-    if not names:
-        return {}
-    ranges = [(found.landing_base or "", found.head)]
-    if found.case == "identical":
-        ranges = []
-    elif found.case == "behind":
-        ranges = [(found.tested_base, found.landing_base)] + (ranges if found.landing_base_passed else [])
-    sides = [between(*commits) for commits in ranges]
-    if moved is None or any(selection.undetermined is not None for _, selection in sides):
-        return {name: "run" for name in names}
-    selected = [language_steps(names, selection, changed) for changed, selection in sides]
-    return {name: "run" if f"language:{name}" in moved or (selected and all(steps[name] == "run" for steps in selected)) else "skip"
-            for name in names}
+def landing_language_steps(selected: dict[str, str], found: Lookup, shared: SharedLookup | None,
+                           between: Callable[[str, str], tuple[list[str] | None, Selection]]) -> tuple[dict[str, str], dict[str, int]]:
+    """``run`` or ``skip`` for each language step on a landing, from the steps ``selected`` since the last passed commit
+    without those that its pull request spares it (``landing_lookup.spared``), and the passes that it takes over, by
+    step with the run that earned each."""
+    import landing_lookup
+
+    def moved(name: str, digests: frozenset[str] | None) -> bool:
+        return digests is None or f"language:{name}" in digests
+
+    steps, taken_over = dict(selected), {}
+    passes = shared.passed_on_tree if shared is not None else {}
+    since_passed = shared.moved_digests() if shared is not None else frozenset()
+    since_tested = shared.moved_digests(found.tested_digests, use_given=True) if shared is not None else frozenset()
+    for name in [name for name, state in selected.items() if state == "run"]:
+        def affects(base: str, head: str) -> bool:
+            changed, selection = between(base, head)
+            return language_steps([name], selection, changed)[name] == "run"
+
+        key = f"language:{name}"
+        why = landing_lookup.spared(found, passed_on_tree=key in passes, affects=affects,
+                                    moved_since_passed=moved(name, since_passed), moved_since_tested=moved(name, since_tested))
+        if why is not None:
+            steps[name] = "skip"
+        if why == "taken-over":
+            taken_over[name] = passes[key]
+    return steps, taken_over
 
 
 def unit_digests(suite: Suite, tools: tuple[str, ...], digests: dict[str, str] | None,
@@ -1196,6 +1204,8 @@ def parse_arguments(argv: list[str]) -> argparse.Namespace:
     shared_parser.add_argument("--root", type=Path, default=Path("."), help="the checkout directory")
     shared_parser.add_argument("--default-record", type=Path, help="the restored default-branch record; may be missing")
     shared_parser.add_argument("--lookup", type=Path, help="on a landing: the push lookup, whose last passed commit gives the digests to compare with")
+    shared_parser.add_argument("--pull-request-record", type=Path, help="with --lookup: the record of the run that tested the landing's pull request, whose "
+                                                                        "passes by name go into the output when they hold for the landing; may be missing")
     shared_parser.add_argument("--branch", default="", help="deprecated; kept for caller compatibility")
     shared_parser.add_argument("--default-branch", default="", help="deprecated; kept for caller compatibility")
     shared_parser.add_argument("--pushed", default="", help="deprecated; kept for caller compatibility")
@@ -1206,6 +1216,7 @@ def parse_arguments(argv: list[str]) -> argparse.Namespace:
     storing.add_argument("--needs", type=Path, required=True, help="a file with the closing job's needs context as JSON")
     storing.add_argument("--selection-job", default=SELECTION_JOB, help="the job of the needs context that ran select (default: select)")
     storing.add_argument("--passed", type=Path, required=True, help="a directory with the passed entry files of each job")
+    storing.add_argument("--checks", type=Path, help="a file with the passes of the run's other checks: a JSON object from each key or name to the run that earned it")
     storing.add_argument("--run-id", type=int, required=True, help="github.run_id")
     storing.add_argument("--output", type=Path, required=True, help="write the record to this file")
     storing.add_argument("--github-output", type=Path, help="append stored=true or stored=false to this file")
@@ -1302,6 +1313,7 @@ def run_select(options: argparse.Namespace) -> int:
             count_fallback(reason, emit=False)
         if found.last_passed is None:
             changed, selection = [], every_suite(suite_list, "every suite runs: no last passed commit was found")
+            selection = dataclasses.replace(selection, started=tuple(options.language_step))
         else:
             changed, selection = between(found.last_passed.commit, found.head)
     elif options.base is not None:
@@ -1326,14 +1338,14 @@ def run_select(options: argparse.Namespace) -> int:
             selection = dataclasses.replace(selection, started=tuple(options.language_step))
         elif moved:
             selection = select_for_moved_digests(selection, suite_list, moved, shared_lookup.reason, options.language_step)
-    steps = None
+    steps = language_steps(options.language_step, selection, changed)
     if found is not None:
-        language_moved = shared_lookup.moved_digests() if shared_lookup is not None else frozenset()
-        if shared_lookup is not None and landing_lookup.uses_tested_digests(found):
-            language_moved = shared_lookup.moved_digests(found.tested_digests, use_given=True)
-            if language_moved is None and options.language_step:
-                count_fallback("unreadable-tested-digests", f"the shared CI digests of run {found.tested_run} of pull request #{found.pull_request} could not be read")
-        steps = landing_language_steps(options.language_step, found, language_moved, between)
+        if shared_lookup is not None and found.case == "behind" and found.tested_digests is None and options.language_step:
+            count_fallback("unreadable-tested-digests", f"the shared CI digests of run {found.tested_run} of pull request #{found.pull_request} could not be read")
+        steps, steps_taken_over = landing_language_steps(steps, found, shared_lookup, between)
+        if options.json_output is not None and steps_taken_over:
+            with options.json_output.open("a", encoding="utf-8") as handle:
+                handle.write(f"language-steps-taken-over={json.dumps(steps_taken_over, separators=(',', ':'))}\n")
     running = reused_units = None
     reused = ReusedPasses({}, {})
     if options.results is not None or options.default_record is not None:
@@ -1355,17 +1367,16 @@ def run_select(options: argparse.Namespace) -> int:
             reused = reused_passes(root, found, units, every_unit, default_rec, pr_record, between, digests_map, re_run=options.run_attempt > 1)
             selection, running = apply_reuse(selection, units, reused.taken_over)
             reused_units = {unit.key: _unit_payload(unit) for unit in units if unit.key in reused.taken_over}
-    effective_steps = steps if steps is not None else language_steps(options.language_step, selection, changed)
     planned_shards: list[dict] | None = None
     planned_windows: str | None = None
     planned_departures: list[tuple[int, str]] | None = None
     if options.json_output is not None or options.summary is not None or options.unit_decisions is not None:
-        assigned, planned_departures = plan_linux_shards(selection, suite_list, effective_steps, False)
+        assigned, planned_departures = plan_linux_shards(selection, suite_list, steps, False)
         if options.json_output is not None or options.unit_decisions is not None:
             tools = tool_versions(suite_list, root)
-            planned_shards = _shards_document(assigned, suite_list, effective_steps, False, tools)
+            planned_shards = _shards_document(assigned, suite_list, steps, False, tools)
             planned_windows = windows_json(selection, suite_list, False, tools)
-    write_selection(options, suite_list, selection, changed, steps=effective_steps,
+    write_selection(options, suite_list, selection, changed, steps=steps,
                     planned=(planned_shards, planned_windows, planned_departures))
     if options.unit_decisions is not None:
         assert planned_shards is not None and planned_windows is not None
@@ -1680,6 +1691,11 @@ def run_shared_lookup(options: argparse.Namespace) -> int:
         with record_errors():
             landing = landing_lookup.read_lookup(options.lookup)
         found = landing_lookup.shared_lookup(digests, reuse.read_default_record(options.default_record), landing, landing_lookup.environment_api())
+        if options.pull_request_record is not None:
+            with record_errors():
+                tree = reuse.tree_id(options.root.resolve(), landing.head)
+            record, fallback, _ = reuse.read_pr_record_safe(options.pull_request_record, landing)
+            found = dataclasses.replace(found, passed_on_tree=record.named_passes(tree, digests) if record is not None else {}, record_fallback=fallback)
     options.output.parent.mkdir(parents=True, exist_ok=True)
     options.output.write_text(json.dumps(found.document(), indent=2) + "\n", encoding="utf-8")
     for line in found.log:
@@ -1744,6 +1760,7 @@ def run_store(options: argparse.Namespace) -> int:
     try:
         needs = parse_needs(options.needs.read_text(encoding="utf-8"))
         passed, with_additions = reuse.read_passed(options.passed)
+        checks = reuse.read_checks(options.checks)
         for option, value in (("--commit", options.commit), ("--tree", options.tree)):
             if not FULL_COMMIT_ID.fullmatch(value):
                 raise SuiteListError(f"store requires {option} as a 40-character lowercase hex SHA")
@@ -1752,8 +1769,8 @@ def run_store(options: argparse.Namespace) -> int:
             raise SuiteListError("--digests must be a non-empty JSON object from digest name to 64-character hex SHA-256")
         tested = (options.run_id, options.commit, options.tree, digests, options.selection_job)
         if options.default_branch:
-            return write_record(options, reuse.store_default_branch(needs, passed, *tested), "the default-branch run did not pass or was cancelled",
-                                options.output)
+            return write_record(options, reuse.store_default_branch(needs, passed, *tested, checks=checks),
+                                "the default-branch run did not pass or was cancelled", options.output)
         applied, named = None, set()
         units, _ = reuse.selection_outputs(needs, options.selection_job)
         reused_units = reuse.reused_unit_outputs(needs, options.selection_job)
@@ -1763,7 +1780,7 @@ def run_store(options: argparse.Namespace) -> int:
         # A marked entry file whose additions no downloaded document names, as after a failed upload of its job's
         # additions, would be keyed under lists without them: it counts as not passed.
         with_additions &= named
-        record = reuse.store(needs, passed, *tested, with_additions=with_additions, applied=applied)
+        record = reuse.store(needs, passed, *tested, checks=checks, with_additions=with_additions, applied=applied)
     except reuse.RecordError as error:
         raise SuiteListError(str(error)) from error
     return write_record(options, record, "the selection did not succeed", options.output)

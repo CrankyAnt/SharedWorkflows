@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import unittest
 
-from tests.pipeline_fixtures import CONFIGURATION, SCHEMAS, PipelineFixture
+from tests.pipeline_fixtures import CONFIGURATION, SCHEMAS, PipelineFixture, plan_program
 
 
 def plan_output(switched_off: tuple[str, ...] = (), added: tuple[str, ...] = (), compared: bool = True,
@@ -111,6 +111,27 @@ class VerdictTests(PipelineFixture):
         outcome = self.verdict(needs(plan="failure", outputs=outputs, fixture_floor="success", fixture_test="success"))
         self.assertEqual(1, outcome.status, "a failed light check fails the verdict when every part passed")
         self.assertIn("**Failed.** `plan` ended failure; the light check of relative links in tracked Markdown in `plan` failed.", outcome.summary)
+
+    def test_the_passed_checks_name_what_ran_and_passed_or_took_over_a_pass_and_no_check_that_was_skipped(self) -> None:
+        every = {"light-coverage": "success", "light-links": "success", "language-steps": '{"python":"run"}'}
+        hygiene = {"actionlint": "success", "zizmor": "success", "reuse": "success"}
+        nothing = {"light-coverage": "skipped", "light-links": "skipped", "language-steps": '{"python":"skip"}'}
+        linters = {"hygiene:actionlint": 12, "hygiene:reuse": 12, "hygiene:zizmor": 12}
+        for label, plan, job, suites, expected in (
+                ("everything passed", every, hygiene, "success", linters | {"hygiene:markdown": 12, "hygiene:packages": 12, "language:python": 12}),
+                ("nothing that a check reads changed", nothing, dict.fromkeys(hygiene, "skipped"), "skipped", {}),
+                ("failed checks", every | {"light-links": "failure"}, hygiene | {"zizmor": "failure"}, "failure",
+                 {"hygiene:actionlint": 12, "hygiene:packages": 12, "hygiene:reuse": 12}),
+                ("passes taken over", nothing | {"hygiene-taken-over": '{"markdown":7}', "language-steps-taken-over": '{"python":8}'}, {}, "success",
+                 {"hygiene:markdown": 7, "language:python": 8}),
+                ("a check in the planning job", nothing | hygiene, {}, "skipped", linters),
+                ("no outputs", {}, {}, "skipped", {})):
+            with self.subTest(label):
+                needs_file, output = self.directory / "needs.json", self.directory / "passed-checks.json"
+                needs_file.write_text(json.dumps({"plan": {"result": "success", "outputs": plan}, "repository-hygiene": {"result": "success", "outputs": job},
+                                                  "suite-selection-jobs": {"result": suites, "outputs": {}}}), encoding="utf-8")
+                self.assertEqual(0, plan_program.main(["passed-checks", "--needs", str(needs_file), "--run-id", "12", "--output", str(output)]))
+                self.assertEqual(expected, json.loads(output.read_text(encoding="utf-8")))
 
     def test_a_failed_light_check_in_a_plan_that_gave_no_plan_output_is_named_and_fails_the_verdict(self) -> None:
         outcome = self.verdict(needs(plan="failure", outputs={"plan": "", "light-branch": "failure"}))

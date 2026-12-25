@@ -200,12 +200,9 @@ class SharedDigestScopeTests(unittest.TestCase):
         good = {"a": "0" * 64, "b": "1" * 64}
         other = {"a": "0" * 64, "c": "2" * 64}
         for sample in (good, {}, None, "bad", {"": "0" * 64}, {"a": "not-hex"}):
-            vals = [lookup_mod.parse_digests(sample), plan_mod.parse_digests(sample), hygiene_mod.parse_digests(sample)]
-            self.assertEqual(vals[0], vals[1], sample)
-            self.assertEqual(vals[1], vals[2], sample)
+            self.assertEqual(lookup_mod.parse_digests(sample), plan_mod.parse_digests(sample), sample)
         self.assertEqual(lookup_mod.moved_digest_names(good, other), {"b", "c"})
         self.assertEqual(plan_mod.moved_digest_names(good, other), {"b", "c"})
-        self.assertEqual(hygiene_mod.moved_digest_names(good, other), {"b", "c"})
         self.assertEqual(checks, check_keys)
         self.assertEqual(sorted(name for name in self.scopes() if name.startswith("hygiene:")), digest_names)
 

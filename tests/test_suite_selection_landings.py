@@ -6,7 +6,7 @@ import io
 import json
 import unittest
 from collections.abc import Collection
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from typing import NamedTuple
 
@@ -48,6 +48,7 @@ class LandingFixture(LookupFixture):
     LINUX_MOVED = DIGESTS | {"platform:linux": "b" * 64}
     EVERY = ["tests/test_both.py", "tests/test_main.py", "tests/test_one.py", "tests/test_pr.py", "tests/test_two.py", "tests/test_win.py"]
     READ_FEATURE = ["tests/test_both.py", "tests/test_one.py", "tests/test_pr.py", "tests/test_win.py"]
+    LANGUAGE_STEPS: tuple[str, ...] = ()  # the arguments with which the pipeline names its language steps
 
     def setUp(self) -> None:
         super().setUp()
@@ -67,13 +68,16 @@ class LandingFixture(LookupFixture):
         self.earned |= {(key, run) for key, unit in units.items() if not set(failing) & set(unit["entries"])}
         ran = sorted(entry for unit in units.values() for entry in unit["entries"])
         failed = sorted(set(failing) & set(ran))
-        needs, passed = self.root.parent / "needs.json", self.root.parent / f"passed-{run}"
+        needs, passed, checks = self.root.parent / "needs.json", self.root.parent / f"passed-{run}", self.root.parent / "checks.json"
+        steps = {f"language:{name}" for name, state in json.loads(outputs.get("language-steps", "{}")).items() if state == "run"}
+        taken_over = {f"language:{name}": earned for name, earned in json.loads(outputs.get("language-steps-taken-over", "{}")).items()}
+        checks.write_text(json.dumps(dict.fromkeys(steps - set(failing), run) | taken_over), encoding="utf-8")
         needs.write_text(json.dumps({"plan": {"result": "success", "outputs": outputs},
-                                     "suite-selection-jobs": {"result": "failure" if failed else "success", "outputs": {}}}), encoding="utf-8")
+                                     "suite-selection-jobs": {"result": "failure" if failed or steps & set(failing) else "success", "outputs": {}}}), encoding="utf-8")
         passed.mkdir()
         (passed / "passed.json").write_text(json.dumps([{"suite": unit["suite"], "entry": entry} for unit in units.values()
                                                         for entry in unit["entries"] if entry not in failed]), encoding="utf-8")
-        self.command("store", "--needs", str(needs), "--selection-job", "plan", "--passed", str(passed), "--run-id", str(run),
+        self.command("store", "--needs", str(needs), "--selection-job", "plan", "--passed", str(passed), "--checks", str(checks), "--run-id", str(run),
                      "--commit", git(self.root, "rev-parse", "HEAD"), "--tree", git(self.root, "rev-parse", "HEAD^{tree}"),
                      "--digests", json.dumps(digests), "--output", str(record), *extra)
         return ran
@@ -95,7 +99,8 @@ class LandingFixture(LookupFixture):
         merge = git(self.root, "rev-parse", "HEAD")
         outputs, _, _ = self.select("--base", base, "--head", head, "--compare", "merge-base", "--event", "pull_request",
                                     "--results", str(cached or self.root.parent / "no-record.json"),
-                                    "--default-record", str(self.default_record), "--shared-lookup", self.shared_lookup(digests))
+                                    "--default-record", str(self.default_record), "--shared-lookup", self.shared_lookup(digests),
+                                    *self.LANGUAGE_STEPS)
         record, state = self.record_of(run), self.root.parent / "tested-state.json"
         ran = self.run_and_store(outputs, run, digests, (), record)
         self.command("tested-state", "--root", str(self.root), "--pull-request", str(number), "--run-id", str(run),
@@ -126,12 +131,14 @@ class LandingFixture(LookupFixture):
         self.branch_runs({"id": run, "event": "push", "head_sha": landed, "status": "in_progress", "conclusion": None}, *self.branch)
         lookup, record, decisions = (self.root.parent / name for name in ("lookup.json", "pull-request-record.json", "decisions.json"))
         self.lookup(landed, onto, attempt, "--pull-request-record", str(record), own_run=run)
-        shared = self.shared_lookup(digests, "--lookup", str(lookup))
+        shared = self.shared_lookup(digests, "--lookup", str(lookup), "--pull-request-record", str(record))
         outputs, _, _ = self.select("--lookup", str(lookup), "--results", str(record), "--default-record", str(self.default_record),
-                                    "--run-attempt", str(attempt), "--shared-lookup", shared, "--unit-decisions", str(decisions))
+                                    "--run-attempt", str(attempt), "--shared-lookup", shared, "--unit-decisions", str(decisions),
+                                    *self.LANGUAGE_STEPS)
         if finished:
             ran = self.run_and_store(outputs, run, digests, failing, self.default_record, "--default-branch")
-            verdict = "failure" if set(failing) & set(ran) else "success"
+            started = {f"language:{name}" for name, state in json.loads(outputs.get("language-steps", "{}")).items() if state == "run"}
+            verdict = "failure" if set(failing) & (set(ran) | started) else "success"
             self.branch.insert(0, self.branch_run(run, landed, verdict))
         else:
             ran = sorted(entry for unit in json.loads(outputs["units"]).values() for entry in unit["entries"])
@@ -407,6 +414,106 @@ class UnlistedLandingTests(LandingFixture):
         self.assertEqual(self.UNLISTED, self.land(newer.commit, change).ran)
 
 
+class LanguageStepLandingTests(LandingFixture):
+    """The Python language step, which has no reuse key: its pass holds for exactly the tested tree and digests."""
+
+    STEP = "language:python"
+    LANGUAGE_STEPS = ("--language-step", "python")
+    CODE, OTHER = {"src/feature.py": "feature v2\n"}, {"README.md": "read by no language step\n"}
+
+    def step(self, landing: Landing) -> str:
+        return json.loads(landing.outputs["language-steps"])["python"]
+
+    def test_the_landings_after_a_red_language_step_run_it_until_a_run_passes_it(self) -> None:
+        for between in ("red", "unfinished"):
+            with self.subTest(landing_in_between=between):
+                self.setUp()
+                first = self.passed_base()
+                broken = self.land(first.commit, self.CODE, failing=[self.STEP])
+                second = self.land(broken.commit, self.pull_request(broken.commit, self.OTHER), failing=[self.STEP], finished=between == "red")
+                third = self.land(second.commit, self.OTHER | {"docs.md": "docs\n"})
+                self.assertEqual(["run", "run", "run"], [self.step(landing) for landing in (broken, second, third)])
+                self.assertEqual("skip", self.step(self.land(third.commit, {"docs.md": "after the green run\n"})))
+
+    def test_a_landing_takes_over_the_language_step_that_its_pull_request_passed_on_the_landed_tree_and_digests(self) -> None:
+        moved = self.DIGESTS | {self.STEP: "f" * 64}
+        for base in ("passed", "red"):
+            for label, digests, expected in (("unmoved", self.DIGESTS, "skip"), ("moved", moved, "run")):
+                with self.subTest(landing_base=base, digests=label):
+                    self.setUp()
+                    onto = self.passed_base()
+                    if base == "red":
+                        onto = self.land(onto.commit, {"src/moved.py": "moved v2\n"}, failing=[self.STEP])
+                    change = self.pull_request(onto.commit, self.CODE)
+                    landing = self.land(onto.commit, change, digests)
+                    self.assertEqual(expected, self.step(landing))
+                    self.assertEqual({self.STEP: change.run if expected == "skip" else landing.run}, self.default_passes()["passed_on_tree"])
+
+    def test_a_landing_on_a_newer_base_runs_the_language_step_when_that_base_can_affect_it(self) -> None:
+        for label, files, newer_files, passed, expected in (
+                ("both can affect it", self.CODE, {"src/moved.py": "moved v2\n"}, True, "run"),
+                ("only the pull request can", self.CODE, self.OTHER, True, "skip"),
+                ("only the pull request can, and the base has not passed", self.CODE, self.OTHER, False, "skip"),
+                ("only the newer base can, and it passed", {"docs.md": "docs\n"}, self.CODE, True, "skip"),
+                ("only the newer base can, and it has not passed", {"docs.md": "docs\n"}, self.CODE, False, "run")):
+            with self.subTest(label):
+                self.setUp()
+                first = self.passed_base()
+                change = self.pull_request(first.commit, files)
+                newer = self.land(first.commit, newer_files, finished=passed)
+                self.assertEqual(expected, self.step(self.land(newer.commit, change)))
+
+    def test_a_re_run_and_a_landing_without_a_last_passed_commit_run_the_language_step(self) -> None:
+        self.assertEqual("run", self.step(self.land(self.base, self.pull_request(self.base, self.OTHER))))
+        first = self.passed_base()
+        self.assertEqual("run", self.step(self.land(first.commit, self.pull_request(first.commit, self.CODE), attempt=2)))
+
+
+class NamedCheckRecordTests(LandingFixture):
+    """The passes of checks without a reuse key that a consumer without suites hands over in ``--checks``."""
+
+    CHECKS = {"hygiene:markdown": 5001, "hygiene:zizmor": 4000, "language:python": 5001}
+
+    def store(self, checks: object, plan: dict, *extra: str) -> tuple[int, dict | None]:
+        needs, passes, record, passed = (self.root.parent / name for name in ("needs.json", "checks.json", "record.json", "passed"))
+        needs.write_text(json.dumps({"plan": plan}), encoding="utf-8")
+        passes.write_text(json.dumps(checks), encoding="utf-8")
+        record.unlink(missing_ok=True)
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            code = suite_selection.main(["store", "--needs", str(needs), "--selection-job", "plan", "--passed", str(passed), "--checks", str(passes),
+                                         "--run-id", "5001", "--commit", self.base, "--tree", git(self.root, "rev-parse", "HEAD^{tree}"),
+                                         "--digests", json.dumps(self.DIGESTS), "--output", str(record), *extra])
+        return code, json.loads(record.read_text(encoding="utf-8")) if record.exists() else None
+
+    def test_a_run_without_suites_stores_the_checks_that_passed(self) -> None:
+        outputs = {"plan": "written", "units": "", "reused": "", "selection": "skipped"}
+        for label, plan, extra in (("a green pull request", {"result": "success", "outputs": outputs}, ()),
+                                   ("a pull request with a failed light check", {"result": "failure", "outputs": outputs}, ()),
+                                   ("a green landing", {"result": "success", "outputs": outputs}, ("--default-branch",))):
+            with self.subTest(label):
+                code, record = self.store(self.CHECKS, plan, *extra)
+                self.assertEqual((0, {}, self.CHECKS), (code, record["passed"], record["passed_on_tree"]))
+        self.assertEqual((0, None), self.store(self.CHECKS, {"result": "failure", "outputs": outputs}, "--default-branch"))
+
+    def test_a_check_under_an_unknown_name_or_without_its_run_is_refused(self) -> None:
+        for checks in ({"zizmor": 5001}, {"hygiene:zizmor": "5001"}, ["hygiene:zizmor"]):
+            with self.subTest(checks=checks):
+                self.assertEqual((2, None), self.store(checks, {"result": "success", "outputs": {"plan": "written"}}))
+
+    def test_the_shared_lookup_hands_on_the_named_passes_only_for_the_tested_tree_and_digests(self) -> None:
+        first = self.passed_base()
+        change = self.pull_request(first.commit, {"src/feature.py": "feature v2\n"})
+        record = json.loads(self.record_of(change.run).read_text(encoding="utf-8")) | {"passed_on_tree": self.CHECKS}
+        self.api.artifact(change.run, 10 * change.run + 1, "pull-request-record", {"record.json": json.dumps(record).encode()})
+        for label, onto, digests, expected in (("the tested tree and digests", first.commit, self.DIGESTS, self.CHECKS),
+                                               ("a moved digest", first.commit, self.LINUX_MOVED, {}),
+                                               ("another tree", self.land(first.commit, {"README.md": "newer\n"}).commit, self.DIGESTS, {})):
+            with self.subTest(label):
+                self.land(onto, change, digests)
+                shared = json.loads((self.root.parent / "shared.json").read_text(encoding="utf-8"))
+                self.assertEqual((expected, None), (shared["passed_on_tree"], shared["record_fallback"]))
+
+
 class FullRecordingTests(LandingFixture):
     """What the runs after a full recording take over from it. The suite ``pair`` is selected as a whole."""
 
@@ -437,11 +544,12 @@ class FullRecordingTests(LandingFixture):
 
     def test_a_later_run_repeats_only_what_failed_or_had_additions_in_the_recording(self) -> None:
         first = self.passed_base()
-        before = self.default_passes()
+        before = self.default_passes() | {"passed_on_tree": {"hygiene:markdown": first.run, "language:python": first.run}}
+        self.default_record.write_text(json.dumps(before), encoding="utf-8")
         run, stored = self.full_recording(first.commit, self.LINUX_MOVED, failing=[self.FAILED, self.PAIR[1]], with_additions=[self.ADDED])
         after = self.default_passes()
         self.assertTrue(stored)
-        self.assertEqual({**before, "passed": None}, {**after, "passed": None}, "the commit, tree and digests stay those of the landing")
+        self.assertEqual({**before, "passed": None}, {**after, "passed": None}, "the commit, tree, digests and passes by name stay those of the landing")
         self.assertLessEqual(before["passed"].items() - after["passed"].items(), {(key, first.run) for key in before["passed"]})
         self.assertLessEqual(before["passed"].keys(), after["passed"].keys())
         repeated = sorted([self.FAILED, self.ADDED, *self.PAIR])
