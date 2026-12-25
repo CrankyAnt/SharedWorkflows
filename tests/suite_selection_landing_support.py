@@ -179,3 +179,14 @@ class LandingFixture(LookupFixture):
     def passed_base(self) -> Landing:
         """The first landing on main, which passes every unit."""
         return self.land(self.base, {"README.md": "first\n"})
+
+
+class LanguageStepLanding(LandingFixture):
+    """Landings with the Python language step, which has no reuse key: its pass holds for exactly the tested tree and digests."""
+
+    STEP = "language:python"
+    LANGUAGE_STEPS = ("--language-step", "python")
+    CODE, OTHER = {"src/feature.py": "feature v2\n"}, {"README.md": "read by no language step\n"}
+
+    def step(self, landing: Landing) -> str:
+        return json.loads(landing.outputs["language-steps"])["python"]

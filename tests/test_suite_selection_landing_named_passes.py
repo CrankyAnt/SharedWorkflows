@@ -8,7 +8,7 @@ import unittest
 from contextlib import redirect_stderr, redirect_stdout
 
 from tests.suite_selection_fixtures import git
-from tests.suite_selection_landing_support import UNLISTED_SUITES, Landing, LandingFixture
+from tests.suite_selection_landing_support import UNLISTED_SUITES, LandingFixture, LanguageStepLanding
 from tests.suite_selection_reuse_support import suite_selection
 
 
@@ -54,15 +54,8 @@ class UnlistedLandingTests(LandingFixture):
         self.assertEqual(self.UNLISTED, self.land(newer.commit, change).ran)
 
 
-class LanguageStepLandingTests(LandingFixture):
-    """The Python language step, which has no reuse key: its pass holds for exactly the tested tree and digests."""
-
-    STEP = "language:python"
-    LANGUAGE_STEPS = ("--language-step", "python")
-    CODE, OTHER = {"src/feature.py": "feature v2\n"}, {"README.md": "read by no language step\n"}
-
-    def step(self, landing: Landing) -> str:
-        return json.loads(landing.outputs["language-steps"])["python"]
+class LanguageStepLandingTests(LanguageStepLanding):
+    """The Python language step on a landing on its tested base, on a re-run and without a last passed commit."""
 
     def test_the_landings_after_a_red_language_step_run_it_until_a_run_passes_it(self) -> None:
         for between in ("red", "unfinished"):
@@ -88,45 +81,6 @@ class LanguageStepLandingTests(LandingFixture):
                     landing = self.land(onto.commit, change, digests)
                     self.assertEqual(expected, self.step(landing))
                     self.assertEqual({self.STEP: change.run if expected == "skip" else landing.run}, self.default_passes()["passed_on_tree"])
-
-    def test_a_landing_on_a_newer_base_runs_the_language_step_when_that_base_can_affect_it(self) -> None:
-        for label, files, newer_files, passed, expected in (
-                ("both can affect it", self.CODE, {"src/moved.py": "moved v2\n"}, True, "run"),
-                ("only the pull request can", self.CODE, self.OTHER, True, "skip"),
-                ("only the pull request can, and the base has not passed", self.CODE, self.OTHER, False, "skip"),
-                ("only the newer base can, and it passed", {"docs.md": "docs\n"}, self.CODE, True, "skip"),
-                ("only the newer base can, and it has not passed", {"docs.md": "docs\n"}, self.CODE, False, "run")):
-            with self.subTest(label):
-                self.setUp()
-                first = self.passed_base()
-                change = self.pull_request(first.commit, files)
-                newer = self.land(first.commit, newer_files, finished=passed)
-                self.assertEqual(expected, self.step(self.land(newer.commit, change)))
-
-    def test_a_landing_on_a_newer_base_that_is_not_the_merge_of_its_tested_head_runs_what_its_own_changes_can_affect(self) -> None:
-        beside, fallback = {"src/moved.py": "changed at the merge\n"}, {"landing-merge-differs": 1}
-        for label, files, extra, expected, fallbacks in (
-                ("exactly the merge", self.CODE, None, "skip", {}),
-                ("an extra file that the step reads", self.CODE, beside, "run", fallback),
-                ("an extra file that the step reads, beside a change that it does not read", self.OTHER, beside, "run", fallback),
-                ("an extra file that the step does not read, beside a change that it does not read", self.OTHER, {"docs.md": "changed\n"}, "skip", fallback)):
-            with self.subTest(label):
-                self.setUp()
-                first = self.passed_base()
-                change = self.pull_request(first.commit, files)
-                newer = self.land(first.commit, {"docs.md": "docs\n"})
-                landing = self.land(newer.commit, change, extra=extra)
-                self.assertEqual((expected, fallbacks), (self.step(landing), landing.fallbacks))
-
-    def test_a_landing_whose_tested_head_is_gone_runs_the_language_step_unless_it_can_be_fetched(self) -> None:
-        for label, available, expected, fallbacks in (("fetched", True, "skip", {}), ("gone", False, "run", {"landing-merge-unknown": 1})):
-            with self.subTest(label):
-                self.setUp()
-                first = self.passed_base()
-                change = self.pull_request(first.commit, self.CODE)
-                newer = self.land(first.commit, {"docs.md": "docs\n"})
-                landing = self.land(newer.commit, change, prepare=lambda: self.leave_only_main(available))
-                self.assertEqual((expected, fallbacks), (self.step(landing), landing.fallbacks))
 
     def test_a_re_run_and_a_landing_without_a_last_passed_commit_run_the_language_step(self) -> None:
         self.assertEqual("run", self.step(self.land(self.base, self.pull_request(self.base, self.OTHER))))
