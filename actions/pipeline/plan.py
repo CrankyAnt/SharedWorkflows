@@ -781,7 +781,7 @@ def declared_input_patterns(name: str, config: dict) -> list[str]:
             if folder:
                 patterns.append(prefix)
             elif name == NODE_TEST:
-                patterns.extend(("package.json", "package-lock.json", ".nvmrc"))
+                patterns.append(".nvmrc")
             install = project.get("install")
             if isinstance(install, str) and install:
                 if install.endswith(".txt"):
@@ -807,7 +807,7 @@ IMPLIED_INPUT_NAMES: dict[str, frozenset[str]] = {
     }),
     PYTHON_VERIFY: frozenset({"pyproject.toml", "ruff.toml", ".ruff.toml", "mypy.ini", ".mypy.ini", "setup.cfg"}),
     NODE_TEST: frozenset({
-        "package.json", ".browserslistrc", "browserslist",
+        "package.json", "package-lock.json", ".npmrc", ".browserslistrc", "browserslist",
         ".postcssrc", ".postcssrc.json", ".postcssrc.yaml", ".postcssrc.yml", "postcss.config.json",
         *(f"{stem}.{extension}" for stem in (".postcssrc", "postcss.config") for extension in POSTCSS_SCRIPT_EXTENSIONS),
     }),

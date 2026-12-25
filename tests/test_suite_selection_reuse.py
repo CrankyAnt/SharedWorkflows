@@ -475,9 +475,9 @@ class SharedDigestTests(unittest.TestCase):
         first = self.taken()
         for key in self.HYGIENE:
             self.assertIn(key, first)
-        # Check-specific scripts move only their own digest.
+        # A check-specific script moves only its own digest; dependabot_coverage.py also reads the settings of both checks.
         for relative, expected in (
-            ("repository-hygiene/dependabot_coverage.py", {"hygiene:packages"}),
+            ("repository-hygiene/dependabot_coverage.py", {"hygiene:packages", "hygiene:markdown"}),
             ("repository-hygiene/package-ecosystems.json", {"hygiene:packages"}),
             ("repository-hygiene/link_check.py", {"hygiene:markdown"}),
             ("repository-hygiene/zizmor-policy.yml", {"hygiene:zizmor-policy"}),
@@ -559,13 +559,13 @@ class SharedDigestTests(unittest.TestCase):
     def test_part_digests_include_time_limits_and_custom_setups(self) -> None:
         self.add_parts()
         first = self.taken()
-        # Changing setups.json moves only part:custom.
+        # Changing setups.json moves part:custom and the hygiene checks whose settings the schema decides on.
         setups_path = self.shared_folder / "pipeline" / "schema" / "v1" / "setups.json"
         original_setups = setups_path.read_bytes()
         setups_doc = json.loads(original_setups.decode("utf-8"))
         setups_doc["python-3.14"]["version"] = "3.14.1"
         setups_path.write_bytes(json.dumps(setups_doc).encode("utf-8"))
-        self.assert_moves_only(first, self.taken(), {"part:custom"})
+        self.assert_moves_only(first, self.taken(), {"part:custom", "hygiene:markdown", "hygiene:packages"})
         setups_path.write_bytes(original_setups)
         # Changing one part's timeout in timeouts.json moves only that part's digest.
         timeouts_path = self.shared_folder / "pipeline" / "timeouts.json"
@@ -585,7 +585,7 @@ class SharedDigestTests(unittest.TestCase):
     def test_part_digests_leave_out_what_no_part_job_runs(self) -> None:
         self.add_parts()
         first = self.taken()
-        for relative in ("pipeline/consumer-kit/README.md", "pipeline/schema/README.md", "pipeline/release.py", "pipeline/plan.py",
+        for relative in ("pipeline/consumer-kit/README.md", "pipeline/schema/README.md", "pipeline/release.py",
                          "dotnet-test/consumer-kit/README.md",
                          "python-language-step/consumer-kit/README.md", "python-language-step/consumer-kit/python-language-step.yml"):
             with self.subTest(file=relative):

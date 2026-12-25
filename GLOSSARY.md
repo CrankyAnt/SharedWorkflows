@@ -302,7 +302,7 @@ Selecting more than a change needs because selection lacks what it needs to deci
 _Avoid_: Run-all, safety net
 
 **Avoidable work**:
-A run of a unit or a pipeline part that a passed result with the same inputs of its own could have replaced, or that started only through unknown inputs or a second run of the same event. A **full recording** and a manual re-run are none.
+A run of a unit or a pipeline part that a passed result with the same inputs of its own could have replaced, or that started only through causes that each are avoidable on their own: shared CI digests that moved since the last passed commit, digests that could not be compared, unknown inputs, or a second run of the same event. A **full recording** and a manual re-run are none.
 _Avoid_: Waste, redundant run, unnecessary run
 
 **Accepted risk**:

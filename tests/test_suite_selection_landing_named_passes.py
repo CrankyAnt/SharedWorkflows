@@ -103,6 +103,31 @@ class LanguageStepLandingTests(LandingFixture):
                 newer = self.land(first.commit, newer_files, finished=passed)
                 self.assertEqual(expected, self.step(self.land(newer.commit, change)))
 
+    def test_a_landing_on_a_newer_base_that_is_not_the_merge_of_its_tested_head_runs_what_its_own_changes_can_affect(self) -> None:
+        beside, fallback = {"src/moved.py": "changed at the merge\n"}, {"landing-merge-differs": 1}
+        for label, files, extra, expected, fallbacks in (
+                ("exactly the merge", self.CODE, None, "skip", {}),
+                ("an extra file that the step reads", self.CODE, beside, "run", fallback),
+                ("an extra file that the step reads, beside a change that it does not read", self.OTHER, beside, "run", fallback),
+                ("an extra file that the step does not read, beside a change that it does not read", self.OTHER, {"docs.md": "changed\n"}, "skip", fallback)):
+            with self.subTest(label):
+                self.setUp()
+                first = self.passed_base()
+                change = self.pull_request(first.commit, files)
+                newer = self.land(first.commit, {"docs.md": "docs\n"})
+                landing = self.land(newer.commit, change, extra=extra)
+                self.assertEqual((expected, fallbacks), (self.step(landing), landing.fallbacks))
+
+    def test_a_landing_whose_tested_head_is_gone_runs_the_language_step_unless_it_can_be_fetched(self) -> None:
+        for label, available, expected, fallbacks in (("fetched", True, "skip", {}), ("gone", False, "run", {"landing-merge-unknown": 1})):
+            with self.subTest(label):
+                self.setUp()
+                first = self.passed_base()
+                change = self.pull_request(first.commit, self.CODE)
+                newer = self.land(first.commit, {"docs.md": "docs\n"})
+                landing = self.land(newer.commit, change, prepare=lambda: self.leave_only_main(available))
+                self.assertEqual((expected, fallbacks), (self.step(landing), landing.fallbacks))
+
     def test_a_re_run_and_a_landing_without_a_last_passed_commit_run_the_language_step(self) -> None:
         self.assertEqual("run", self.step(self.land(self.base, self.pull_request(self.base, self.OTHER))))
         first = self.passed_base()

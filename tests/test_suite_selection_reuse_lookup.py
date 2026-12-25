@@ -501,7 +501,7 @@ class SharedLookupTests(SharedLookupFixture):
             with self.subTest(label):
                 lookup.write_text(json.dumps({
                     "case": "behind", "head": landed, "landing_base": newer if landed == head else head, "tested_base": self.base,
-                    "reason": "tested", "pull_request": 7, "tested_run": 4100, "tested_digests": tested,
+                    "reason": "tested", "pull_request": 7, "tested_run": 4100, "tested_digests": tested, "landed_is_merge": True,
                     "last_passed": {"commit": newer if landed == head else head, "run": 5100}}), encoding="utf-8")
                 outputs, _, _ = self.select("--lookup", str(lookup), "--language-step", "python", "--unit-decisions", str(decisions),
                                             "--shared-lookup", str(self.shared_lookup(self.DIGESTS)))

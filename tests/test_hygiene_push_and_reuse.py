@@ -58,14 +58,14 @@ class PushLookupTests(HygieneFixture):
     WORKFLOW, MARKDOWN, PACKAGE = {".github/workflows/ci.yml": "x: 1\n"}, {"docs/notes.md": "n\n"}, {"web/package.json": "{}\n"}
 
     def landing(self, case: str, head: str, landing_base: str, last_passed: str | None, tested_base: str | None = None,
-                passed: tuple[str, ...] = (), record_fallback: str | None = None) -> tuple[set[str], dict[str, int], dict[str, int]]:
+                passed: tuple[str, ...] = (), record_fallback: str | None = None, is_merge: bool = True) -> tuple[set[str], dict[str, int], dict[str, int]]:
         """The checks that a landing runs, those it takes over and its fallbacks. ``passed`` are the checks that the
         record of its pull request, whose run 4100 tested it, holds for the landed tree and digests."""
         shared, fallbacks = self.root / "shared-lookup.json", self.root / "fallbacks.json"
         shared.write_text(json.dumps({"digests": DIGESTS, "previous": DIGESTS, "passed_on_tree": {f"hygiene:{name}": 4100 for name in passed},
                                       "record_fallback": record_fallback}), encoding="utf-8")
         lookup = self.lookup(case=case, head=head, landing_base=landing_base, tested_base=tested_base or landing_base, pull_request=7,
-                             tested_run=4100, tested_digests=DIGESTS, last_passed=last_passed and {"commit": last_passed, "run": 5200})
+                             tested_run=4100, tested_digests=DIGESTS, landed_is_merge=is_merge, last_passed=last_passed and {"commit": last_passed, "run": 5200})
         decisions, _, _ = self.decide("--lookup", lookup, "--shared-lookup", str(shared), "--fallbacks", str(fallbacks))
         self.assertEqual("true" if {"true"} & {decisions["actionlint"], decisions["zizmor"]} else "false", decisions["workflows"])
         return ({name for name in CHECKS if decisions[name] == "true"}, json.loads(decisions["taken-over"]),
@@ -119,6 +119,12 @@ class PushLookupTests(HygieneFixture):
         head = self.commit({"docs/notes.md": "changed\n"})
         self.assertEqual(({"markdown"}, {}, {}), self.landing("behind", head, newer, passed, broken),
                          "a check that failed before the tested base runs, because the tree is not the one that the pull request passed")
+
+    def test_a_landing_that_is_not_the_merge_of_its_tested_head_runs_each_check_that_its_changes_can_affect(self) -> None:
+        newer = self.commit({"src/app.py": "print(2)\n"})
+        head = self.commit(self.WORKFLOW | self.MARKDOWN)
+        self.assertEqual((set(), {}, {}), self.landing("behind", head, newer, newer, self.base))
+        self.assertEqual(({"actionlint", "zizmor", "markdown"}, {}, {}), self.landing("behind", head, newer, newer, self.base, is_merge=False))
 
     def test_a_landing_without_a_tested_run_decides_over_every_change_since_the_last_passed_commit(self) -> None:
         broken = self.commit(self.MARKDOWN)
@@ -257,7 +263,7 @@ class HygieneSharedDigestTests(HygieneFixture):
                 ("unknown tested digests", self.DIGESTS, None, self.DIGESTS, newer, {"packages"}, {"hygiene-unreadable-tested-digests": 1})):
             with self.subTest(label):
                 lookup = self.lookup(case="behind", head=head, landing_base=newer, tested_base=tested_base, pull_request=9, tested_run=4100,
-                                     tested_digests=tested, last_passed={"commit": last_passed, "run": 5200})
+                                     tested_digests=tested, landed_is_merge=True, last_passed={"commit": last_passed, "run": 5200})
                 decisions, stdout, _ = self.decide("--lookup", lookup, "--shared-lookup", self.write_shared(current, previous), "--fallbacks", str(fallbacks))
                 self.assertEqual(runs, {name for name in CHECKS if decisions[name] == "true"}, stdout)
                 self.assertEqual(counted, json.loads(fallbacks.read_text(encoding="utf-8")))

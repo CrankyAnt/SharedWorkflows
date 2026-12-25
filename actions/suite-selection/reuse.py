@@ -17,6 +17,7 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import json
+import re
 from collections.abc import Callable, Collection
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -32,6 +33,9 @@ if TYPE_CHECKING:
 
 DIGEST_STEP = "Take the shared CI digests"  # the step of plan / suite-selection.yml that prints them
 RECORD_VERSION = 3
+# The artifact of a shard's passed list in the workflow of the suite jobs, or of the empty list with which a shard that
+# runs again starts. A download gives each artifact a folder of its name, except when it finds only one.
+ATTEMPT_LIST = re.compile(r"(?P<shard>.+)-attempt-(?P<attempt>[0-9]+)(?:-started)?")
 UNLISTED_PREFIX = "unlisted:"  # starts the name under which a unit without a stored list stands in place of its key
 # What starts the name of a check without a key: such a unit, a hygiene check or a language step.
 NAME_PREFIXES = (UNLISTED_PREFIX, "hygiene:", "language:")
@@ -350,9 +354,15 @@ def read_checks(path: Path | None) -> dict[str, int]:
 
 def read_passed(directory: Path) -> tuple[set[tuple[str, str]], set[tuple[str, str]]]:
     """The entry files that passed in a run's jobs, from every JSON file under the directory: those without additions,
-    and those that ``recording.py keep`` marked with ``additions: true``."""
+    and those that ``recording.py keep`` marked with ``additions: true``. Of a shard whose lists several attempts of the
+    run uploaded (``ATTEMPT_LIST``), only the newest attempt counts, also when it uploaded no more than its empty list."""
     passed, with_additions = set(), set()
-    for path in sorted(directory.rglob("*.json")) if directory.is_dir() else ():
+    lists = [(path, ATTEMPT_LIST.fullmatch(path.parent.name)) for path in sorted(directory.rglob("*.json"))] if directory.is_dir() else []
+    newest: dict[str, int] = {}
+    for _, attempt in lists:
+        if attempt:
+            newest[attempt["shard"]] = max(int(attempt["attempt"]), newest.get(attempt["shard"], 0))
+    for path in (path for path, attempt in lists if attempt is None or int(attempt["attempt"]) == newest[attempt["shard"]]):
         try:
             items = json.loads(path.read_text(encoding="utf-8-sig"))
         except (OSError, json.JSONDecodeError) as error:

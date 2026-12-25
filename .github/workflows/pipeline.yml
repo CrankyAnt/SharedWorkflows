@@ -41,6 +41,8 @@ jobs:
       ignore-rules: ${{ steps.select.outputs.ignore-rules }}
       selection: ${{ steps.select.outcome }}
       shared-digests: ${{ steps.digest.outputs.shared-digests }}
+      # The attempt that made this plan. A later attempt that starts this job again also starts every suite job again.
+      attempt: ${{ github.run_attempt }}
       # The outcome of each light hygiene check, so that the verdict names a failed one while the parts still run.
       light-branch: ${{ steps.branch.outcome }}
       light-references: ${{ steps.references.outcome }}
@@ -810,6 +812,7 @@ jobs:
       jobs: ${{ needs.plan.outputs.jobs }}
       language-steps: ${{ needs.plan.outputs.language-steps }}
       shared-digests: ${{ needs.plan.outputs.shared-digests }}
+      plan-attempt: ${{ needs.plan.outputs.attempt }}
       linux-timeout-minutes: ${{ fromJSON(needs.plan.outputs.plan).timeouts['suite-selection-linux'] }}
       windows-timeout-minutes: ${{ fromJSON(needs.plan.outputs.plan).timeouts['suite-selection-windows'] }}
 
@@ -879,7 +882,7 @@ jobs:
         timeout-minutes: 1
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: suite-results-*
+          pattern: suite-results-${{ needs.plan.outputs.attempt }}-*
           path: ${{ runner.temp }}/suite-results/passed
       - name: Download the additions of the run
         id: additions-artifacts

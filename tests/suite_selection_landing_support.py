@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import io
 import json
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 from contextlib import redirect_stdout
 from pathlib import Path
 from typing import NamedTuple
@@ -120,16 +120,21 @@ class LandingFixture(LookupFixture):
         return self.root.parent / f"record-{run}.json"
 
     def land(self, onto: str, change: PullRequest | dict[str, str], digests: dict[str, str] = DIGESTS, failing: Collection[str] = (),
-             finished: bool = True, attempt: int = 1) -> Landing:
-        """Land a pull request, or files as a direct push, on ``onto`` and run the default branch's run of that commit."""
+             finished: bool = True, attempt: int = 1, extra: dict[str, str] | None = None,
+             prepare: Callable[[], None] | None = None) -> Landing:
+        """Land a pull request, or files as a direct push, on ``onto`` and run the default branch's run of that commit.
+        ``extra`` holds files that the landing of a pull request changes beside the merge of its head,
+        and ``prepare`` changes the checkout between the landing and its run."""
         run = next(self.run_ids)
         git(self.root, "checkout", "-q", "-B", "main", onto)
         if isinstance(change, PullRequest):
             git(self.root, "merge", "-q", "--squash", change.head)
-            landed = self.commit(f"change (#{change.number})")
+            landed = self.commit(f"change (#{change.number})", extra)
             pulls = [{"number": change.number, "merge_commit_sha": landed, "head": {"sha": change.head}}]
         else:
             landed, pulls = self.commit("direct push", change), []
+        if prepare is not None:
+            prepare()
         self.api.json(f"commits/{landed}/pulls", pulls)
         self.branch_runs({"id": run, "event": "push", "head_sha": landed, "status": "in_progress", "conclusion": None}, *self.branch)
         lookup, record, decisions = (self.root.parent / name for name in ("lookup.json", "pull-request-record.json", "decisions.json"))
@@ -149,6 +154,15 @@ class LandingFixture(LookupFixture):
         self.api.artifact(run, 10 * run, "ci-plan", {"ci-plan.json": json.dumps({"digests": digests}).encode()})
         document = json.loads(decisions.read_text(encoding="utf-8"))
         return Landing(landed, run, ran, json.loads(outputs["reused"]), document["fallbacks"], outputs, document)
+
+    def leave_only_main(self, available: bool) -> None:
+        """Leave the checkout only ``main``, as the checkout of a landing has it after its pull request's branch is gone.
+        The other commits are ``available`` from its remote, or gone there too."""
+        remote = self.root.parent / f"remote-{next(self.numbers)}"
+        self.root.rename(remote)
+        git(self.root.parent, "clone", "-q", "--single-branch", "--branch", "main", remote.as_uri(), str(self.root))
+        if not available:
+            git(self.root, "remote", "remove", "origin")
 
     def default_passes(self) -> dict:
         return json.loads(self.default_record.read_text(encoding="utf-8"))

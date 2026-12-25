@@ -5,7 +5,9 @@ structured ``tested-state`` artifact of that pull request's last successful code
 verifies the tested merge commit from its parents through ``git/commits/<merge>``. It decides the case of the push
 (``CASES``): its tree equals the passed tested tree, its pull request was behind, its pull request has no usable tested
 state, or no pull request counts. In every case it names the last passed commit (``last_passed_commit``) from the default
-branch's own runs of the calling workflow and their verdict jobs, never from the default-branch record.
+branch's own runs of the calling workflow and their verdict jobs, never from the default-branch record. Of a pull
+request that was behind it also establishes whether the landed tree is the merge of the tested head onto the landing base
+(``merge_problem``).
 ``spared`` states which checks without a reuse key the landing's pull request spares it.
 ``newest_verdict`` gives the verdict on the newest of some commits by the same rule, for the notice of a red base
 (``base_verdict``) and for the Measurement.
@@ -23,6 +25,7 @@ import io
 import json
 import os
 import re
+import subprocess
 import time
 import urllib.error
 import urllib.parse
@@ -60,6 +63,7 @@ ANSWER_ATTEMPTS = 3
 ANSWER_DELAY_SECONDS = 2.0
 CASES = ("identical", "behind", "pull-request", "own")
 API_TIMEOUT = 20  # seconds per request
+FETCH_TIMEOUT = 60  # seconds per fetch of a commit
 
 
 class ApiError(Exception):
@@ -108,6 +112,7 @@ class Lookup:
     tested_base: str | None = None
     tested_run: int | None = None  # the passed pull-request run of an identical or behind merge
     tested_digests: dict[str, str] | None = None  # the shared CI digests that run took
+    landed_is_merge: bool = False  # behind: whether the landed tree is the merge of the tested head onto the landing base
     last_passed: LastPassed | None = None  # None when no commit at or before the landing base passed, or none was found
     fallbacks: dict[str, str] = field(default_factory=dict)  # each machine-readable reason to select more, with its detail
 
@@ -118,7 +123,7 @@ class Lookup:
     def document(self) -> dict:
         return {"case": self.case, "head": self.head, "landing_base": self.landing_base, "reason": self.reason,
                 "pull_request": self.pull_request, "tested_merge": self.tested_merge, "tested_base": self.tested_base,
-                "tested_run": self.tested_run, "tested_digests": self.tested_digests,
+                "tested_run": self.tested_run, "tested_digests": self.tested_digests, "landed_is_merge": self.landed_is_merge,
                 "last_passed": None if self.last_passed is None else {"commit": self.last_passed.commit, "run": self.last_passed.run},
                 "fallbacks": self.fallbacks}
 
@@ -136,7 +141,7 @@ def read_lookup(path: Path) -> Lookup:
     return Lookup(raw["case"], raw["head"], raw.get("landing_base") or None, str(raw.get("reason", "")), raw.get("pull_request"),
                   raw.get("tested_merge"), raw.get("tested_base"),
                   raw.get("tested_run") if isinstance(raw.get("tested_run"), int) and not isinstance(raw.get("tested_run"), bool) else None,
-                  parse_digests(raw.get("tested_digests")),
+                  parse_digests(raw.get("tested_digests")), raw.get("landed_is_merge") is True,
                   LastPassed(passed["commit"], passed["run"]) if isinstance(passed, dict) else None,
                   dict(raw.get("fallbacks") or {}))
 
@@ -509,6 +514,43 @@ def pushed_pull_request(pulls: object, sha: str) -> dict | None:
     return next((item for item in items if item.get("merge_commit_sha") == sha), items[0] if items else None)
 
 
+def fetch_problem(root: Path, commit: str) -> str:
+    """Why the checkout cannot get ``commit``, or an empty text once it has it. The checkout of a landing holds the head
+    of its pull request only while that branch exists, so a missing commit is fetched from ``origin``, again when that
+    fails, but not after a fetch that reached its time limit. The fetch writes no ref and leaves no credentials."""
+    if commit_id(root, commit) is not None:
+        return ""
+    problem = ""
+    for attempt in range(ANSWER_ATTEMPTS):
+        if attempt:
+            time.sleep(ANSWER_DELAY_SECONDS)
+        try:
+            fetched = subprocess.run(["git", "-C", str(root), "-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential",
+                                      "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "origin", commit],
+                                     capture_output=True, text=True, encoding="utf-8", errors="replace", check=False, timeout=FETCH_TIMEOUT,
+                                     env=os.environ | {"GIT_TERMINAL_PROMPT": "0"})
+        except subprocess.TimeoutExpired:
+            return f"the fetch took longer than {FETCH_TIMEOUT} seconds"
+        if commit_id(root, commit) is not None:
+            return ""
+        problem = " ".join(fetched.stderr.split()) or f"git fetch exited with {fetched.returncode}"
+    return problem
+
+
+def merge_problem(root: Path, landing: str, head: str, tree: str) -> dict[str, str]:
+    """The fallback of a landing of which ``tree`` is not the merge of ``head`` onto ``landing``, or of which that
+    cannot be established; empty when it is that merge."""
+    unavailable = fetch_problem(root, head)
+    if unavailable:
+        return {"landing-merge-unknown": f"the tested head {head} could not be fetched, so its merge onto {landing} is unknown: {unavailable}"}
+    merged = git(root, "merge-tree", "--write-tree", "--no-messages", landing, head)
+    if merged.returncode not in (0, 1):  # 1: the merge has conflicts
+        return {"landing-merge-unknown": f"the merge of {head} onto {landing} could not be computed: {merged.stderr.strip()}"}
+    if merged.returncode == 1 or merged.stdout.strip() != tree:
+        return {"landing-merge-differs": f"the landed tree {tree} is not the merge of the tested head {head} onto {landing}"}
+    return {}
+
+
 def names_head(pull: dict | None) -> bool:
     return (pull is not None and isinstance(pull.get("number"), int) and not isinstance(pull.get("number"), bool)
             and isinstance((pull.get("head") or {}).get("sha"), str))
@@ -575,7 +617,9 @@ def pull_request_case(root: Path, api: Api, workflow: str, sha: str, landing: st
                       f"the tree of {sha} equals the tested tree of {full}, which passed in run {chosen_run} of pull request #{number}",
                       number, **found)
     if landing is not None and base != landing and git(root, "merge-base", "--is-ancestor", base, landing).returncode == 0:
-        return Lookup("behind", sha, landing, f"pull request #{number} was tested on {base} and landed on {landing}", number, **found)
+        problem = merge_problem(root, landing, head, pushed_tree.stdout.strip())
+        return Lookup("behind", sha, landing, "; ".join([f"pull request #{number} was tested on {base} and landed on {landing}", *problem.values()]),
+                      number, **found, landed_is_merge=not problem, fallbacks=problem)
     return fallback_result(f"the tree of {sha} differs from the tested tree of {full}, and its tested base {base} is no earlier commit of the landing base",
                            "tested-tree-differs", tested_merge=full, tested_base=base)
 
@@ -584,16 +628,17 @@ def spared(found: Lookup, *, passed_on_tree: bool, affects: Callable[[str, str],
            moved_since_tested: bool) -> str | None:
     """Why a landing does not run a selected check that has no reuse key, or None when the check runs: ``taken-over``
     when its pull request's record holds the check's pass for exactly the landed tree and digests (``passed_on_tree``),
-    ``unaffected`` when that pull request was tested on an older base and its passed run covers the check, because
-    nothing but the pull request's own change can affect it. ``affects`` says whether the changes between two commits
-    can affect the check; ``moved_since_passed`` and ``moved_since_tested`` whether a digest of the check moved since
-    the last passed commit's run and since the tested run."""
+    ``unaffected`` when that pull request was tested on an older base, the landing is exactly the merge of its tested
+    head, and its passed run covers the check, because nothing but the pull request's own change can affect it.
+    ``affects`` says whether the changes between two commits can affect the check; ``moved_since_passed`` and
+    ``moved_since_tested`` whether a digest of the check moved since the last passed commit's run and since the tested
+    run."""
     if found.last_passed is None or found.landing_base is None or found.tested_base is None or found.tested_run is None:
         return None
     newer_base = found.tested_base != found.landing_base and affects(found.tested_base, found.landing_base)
     if passed_on_tree and (found.landing_base_passed or not newer_base):
         return "taken-over"
-    if found.case != "behind" or newer_base or moved_since_tested:
+    if found.case != "behind" or not found.landed_is_merge or newer_base or moved_since_tested:
         return None
     if not found.landing_base_passed and (moved_since_passed or affects(found.last_passed.commit, found.landing_base)):
         return None
