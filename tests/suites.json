@@ -69,10 +69,10 @@
         "tests/test_ci_policy_catalogue.py": 1.06,
         "tests/test_ci_policy_entry_files.py": 0.99,
         "tests/test_ci_policy_etw_consumer.py": 0.64,
-        "tests/test_ci_policy_fixed_callers.py": 0.94,
+        "tests/test_ci_policy_fixed_callers.py": 0.65,
         "tests/test_ci_policy_full_recording.py": 0.55,
         "tests/test_ci_policy_hygiene_caller.py": 0.54,
-        "tests/test_ci_policy_hygiene_promotion.py": 0.45,
+        "tests/test_ci_policy_hygiene_promotion.py": 0.57,
         "tests/test_ci_policy_hygiene_promotion_surface.py": 0.55,
         "tests/test_ci_policy_hygiene_updater.py": 0.55,
         "tests/test_ci_policy_hygiene_validate.py": 0.7,
@@ -92,7 +92,7 @@
         "tests/test_ci_policy_sync.py": 0.83,
         "tests/test_ci_policy_temporary_files.py": 1.81,
         "tests/test_ci_policy_tool_pins.py": 0.59,
-        "tests/test_ci_policy_zizmor.py": 0.89
+        "tests/test_ci_policy_zizmor.py": 0.57
       },
       "entry_selection": true,
       "paths": [
@@ -6098,10 +6098,10 @@
         "tests/test_consumer_kit_automation_additions.py": 40.31,
         "tests/test_consumer_kit_automation_full_recording.py": 5.09,
         "tests/test_consumer_kit_fixed_callers.py": 0.67,
-        "tests/test_consumer_kit_install_by_need.py": 0.9,
+        "tests/test_consumer_kit_install_by_need.py": 0.65,
         "tests/test_consumer_kit_own_dependabot.py": 0.55,
-        "tests/test_consumer_kit_publication.py": 0.38,
-        "tests/test_consumer_kit_templates.py": 1.46,
+        "tests/test_consumer_kit_publication.py": 0.53,
+        "tests/test_consumer_kit_templates.py": 0.64,
         "tests/test_consumer_kit_validation_workflow.py": 1.53
       },
       "entry_selection": true,
@@ -7806,7 +7806,7 @@
         "tests/test_suite_selection_setups.py": 7.77,
         "tests/test_suite_selection_shards.py": 10.1,
         "tests/test_suite_selection_unrecorded.py": 116.92,
-        "tests/test_suite_selection_workflow.py": 1.75,
+        "tests/test_suite_selection_workflow.py": 3.06,
         "tests/test_suite_selection_workflow_reader.py": 0.57
       },
       "entry_selection": true,
@@ -18167,6 +18167,7 @@
         "actions/pipeline/consumer-kit/docs/agents/ci.md",
         "actions/pipeline/consumer-kit/docs/agents/release.md",
         "actions/pipeline/consumer-kit/fixed-callers.json",
+        "actions/pipeline/consumer-kit/previous/ci.yml",
         "actions/pipeline/consumer-kit/previous/docs/agents/ci.md",
         "actions/pipeline/consumer-kit/release.yml",
         "actions/pipeline/consumer_checks.py",
@@ -18286,10 +18287,12 @@
           "tests/workflow_commands.py"
         ],
         "tests/test_pipeline_callers.py": [
+          "actions/dependabot-auto-merge/auto_merge.py",
           "actions/pipeline/consumer-kit/automation.yml",
           "actions/pipeline/consumer-kit/ci.yml",
           "actions/pipeline/consumer-kit/docs/agents/ci.md",
           "actions/pipeline/consumer-kit/fixed-callers.json",
+          "actions/pipeline/consumer-kit/previous/ci.yml",
           "actions/pipeline/consumer-kit/previous/docs/agents/ci.md",
           "actions/pipeline/consumer-kit/release.yml",
           "actions/pipeline/consumer_checks.py",
@@ -18300,6 +18303,7 @@
           "actions/repository-hygiene/dependabot_coverage.py",
           "actions/suite-selection/ci_definition.py",
           "tests/consumer_checks_fixtures.py",
+          "tests/dependabot_auto_merge_source.py",
           "tests/pipeline_fixtures.py",
           "tests/temporary_support.py",
           "tests/test_pipeline_callers.py"
@@ -18860,10 +18864,6 @@
         },
         {
           "path": "actions/pipeline/consumer-kit/previous/automation.yml",
-          "kind": "any"
-        },
-        {
-          "path": "actions/pipeline/consumer-kit/previous/ci.yml",
           "kind": "any"
         },
         {
@@ -19768,10 +19768,6 @@
             "kind": "any"
           },
           {
-            "path": "actions/pipeline/consumer-kit/previous/ci.yml",
-            "kind": "any"
-          },
-          {
             "path": "actions/pipeline/consumer-kit/previous/release.yml",
             "kind": "any"
           },
@@ -19881,6 +19877,22 @@
           },
           {
             "path": "tests/consumer_checks_fixtures.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/dependabot_auto_merge_source",
+            "kind": "directory"
+          },
+          {
+            "path": "tests/dependabot_auto_merge_source.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/dependabot_auto_merge_source.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/dependabot_auto_merge_source.so",
             "kind": "any"
           },
           {
@@ -22471,11 +22483,16 @@
           ".": [
             "tests"
           ],
+          "actions/pipeline": [
+            "tests"
+          ],
           "actions/repository-hygiene": [
-            "consumer_checks"
+            "consumer_checks",
+            "tests"
           ],
           "actions/suite-selection": [
-            "plan"
+            "plan",
+            "tests"
           ]
         },
         "tests/test_pipeline_custom.py": {
@@ -24295,7 +24312,7 @@
         "mypy"
       ],
       "entry_durations": {
-        "tests/test_python_floor.py": 12.94
+        "tests/test_python_floor.py": 7.67
       },
       "paths": [
         "actions/dependabot-auto-merge/auto_merge.py",
