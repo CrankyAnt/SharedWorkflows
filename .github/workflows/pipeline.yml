@@ -76,12 +76,22 @@ jobs:
           printf 'commit=%s\n' "$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           printf 'tree=%s\n' "$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_OUTPUT"
       - name: Restore the default-branch record
+        id: default-record
         if: ${{ !(github.event_name == 'pull_request' && github.event.action == 'edited') }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/default-branch-record/record.json
           key: default-branch-record-lookup-${{ github.run_id }}
           restore-keys: default-branch-record-
+      # A full recording stores that record with its passes under a key that names the entry it was made from, so an entry
+      # made from an older record is never restored.
+      - name: Restore that record with the passes of a full recording
+        if: steps.default-record.outputs.cache-matched-key != ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/default-branch-record/record.json
+          key: full-recording-passes-${{ steps.default-record.outputs.cache-matched-key }}-lookup-${{ github.run_id }}
+          restore-keys: full-recording-passes-${{ steps.default-record.outputs.cache-matched-key }}-
       - name: Look up the tested tree of the pushed commit's pull request
         id: lookup
         if: github.event_name == 'push' || github.event_name == 'repository_dispatch'

@@ -20,10 +20,12 @@ the file format, the rules and the commands.
         [--lookup <file from lookup>] --output <file>
     python suite_selection.py store --needs <needs context as JSON> [--selection-job <job>] --passed <directory> --run-id <id> \\
         --commit <commit> --tree <tree> [--digests <digests JSON>] [--default-branch] --output <record file>
+    python suite_selection.py store-recording --root <recorded tree> --suites <suite list> --digests <digests JSON> \\
+        --recording <directory> --run-id <id> --record <default-branch record>
     python suite_selection.py check-dispatch --root <repository> --sha <client_payload.sha> --branch <default branch>
 
-``lookup``, ``tested-state`` and ``shared-lookup`` live in ``landing_lookup.py``, ``store`` and the reuse of passed results in
-``reuse.py``.
+``lookup``, ``tested-state`` and ``shared-lookup`` live in ``landing_lookup.py``, ``store``, ``store-recording`` and the reuse of
+passed results in ``reuse.py``.
 """
 
 from __future__ import annotations
@@ -1213,6 +1215,19 @@ def parse_arguments(argv: list[str]) -> argparse.Namespace:
     storing.add_argument("--commit", required=True, help="the 40-character SHA of the tested commit")
     storing.add_argument("--tree", required=True, help="the 40-character SHA of the tested commit's tree")
     storing.add_argument("--digests", default="", help="the shared CI digests JSON taken in the run")
+    recording = commands.add_parser("store-recording", help="add the passes of a full recording to the default-branch record")
+    recording.add_argument("--root", type=Path, required=True, help="a checkout of the recorded commit")
+    recording.add_argument("--suites", type=Path, required=True, help="the suite list of the recorded commit")
+    recording.add_argument("--workflow", help="the workflow that runs the suites on a pull request, as select takes it there")
+    recording.add_argument("--pinned-tool", action="append", default=[], choices=PINNED_TOOLS, help="as for select (repeatable)")
+    recording.add_argument("--pins", type=Path, help="as for select")
+    recording.add_argument("--runner-label", action="append", default=[], help="as for select (repeatable)")
+    recording.add_argument("--setup-version", action="append", default=[], help="as for select (repeatable)")
+    recording.add_argument("--digests", required=True, help="the shared CI digests JSON that the recording ran with")
+    recording.add_argument("--recording", type=Path, required=True, help="a directory with the full-recording results of each job")
+    recording.add_argument("--run-id", type=int, required=True, help="github.run_id")
+    recording.add_argument("--record", type=Path, required=True, help="the restored default-branch record, to which the passes are added")
+    recording.add_argument("--github-output", type=Path, help="append stored=true or stored=false to this file")
     checking = commands.add_parser("check-dispatch", help="fail unless client_payload.sha of a dependabot-merged run is a commit on the default branch")
     checking.add_argument("--root", type=Path, required=True, help="the checkout, with the default branch fetched as origin/<branch>")
     checking.add_argument("--sha", required=True, help="client_payload.sha of the dependabot-merged run")
@@ -1322,21 +1337,9 @@ def run_select(options: argparse.Namespace) -> int:
     running = reused_units = None
     reused = ReusedPasses({}, {})
     if options.results is not None or options.default_record is not None:
-        labels, versions = _pairs(options.runner_label, "--runner-label"), _pairs(options.setup_version, "--setup-version")
-        if suite_list.setups is not None or suite_list.jobs:
-            # The suite list states its jobs and setups as data: the key holds each job and each setup as stated, with
-            # the version of its tool.
-            tools = tool_versions(suite_list, root)
-            labels = {name: json.dumps(suite_list.job(name), sort_keys=True) for name in OPERATING_SYSTEMS} | labels
-            versions = {setup.name: json.dumps(setup.entry() | {"installed": tools.get(setup.tool or "")}, sort_keys=True)
-                        for setup in suite_list.setups or ()} | versions
-        # A pinned tool counts with what its pin holds: a passed result with another version or asset is not reused.
-        versions = {tool.name: tool.pin for tool in suite_list.pinned} | versions
         with record_errors():
-            tree = reuse.Tree(reuse.tree_entries(root), matches)
-            ignore_content = tree.ignore_content(ignore_rules(root, "HEAD", tree.files))
-            parts = tested_parts(options, root, tree.files, suite_list)
             digests_map = shared_lookup.digests if shared_lookup is not None else None
+            keyed = unit_keying(options, root, suite_list, digests_map)
             default_rec = None
             if options.default_record is not None:
                 default_rec, default_fb, default_detail = reuse.read_default_record(options.default_record)
@@ -1347,10 +1350,6 @@ def run_select(options: argparse.Namespace) -> int:
                 pr_record, pr_fb, pr_detail = reuse.read_pr_record_safe(options.results, found)
                 if pr_fb is not None:
                     count_fallback(pr_fb, pr_detail)
-
-            def keyed(chosen: Selection) -> list[KeyedUnit]:
-                return reuse_units(chosen, suite_list, tree, versions, labels, digests_map, ignore_content=ignore_content, parts=parts)
-
             units = keyed(selection)
             every_unit = keyed(every_suite(suite_list, "")) if found is not None else []
             reused = reused_passes(root, found, units, every_unit, default_rec, pr_record, between, digests_map, re_run=options.run_attempt > 1)
@@ -1391,6 +1390,28 @@ def run_select(options: argparse.Namespace) -> int:
             if (options.results is not None or options.default_record is not None) and options.run_attempt > 1:
                 handle.write(f"\nAttempt {options.run_attempt} is a re-run: it reuses no earlier result.\n")
     return 0
+
+
+def unit_keying(options: argparse.Namespace, root: Path, suite_list: SuiteList,
+                digests: dict[str, str] | None) -> Callable[[Selection], list[KeyedUnit]]:
+    """The function that keys the running units of a selection (``reuse_units``) in the checkout's ``HEAD``, with the
+    runner labels, setup versions and calling workflow of the options and the shared CI ``digests``."""
+    import reuse
+
+    labels, versions = _pairs(options.runner_label, "--runner-label"), _pairs(options.setup_version, "--setup-version")
+    if suite_list.setups is not None or suite_list.jobs:
+        # The suite list states its jobs and setups as data: the key holds each job and each setup as stated, with
+        # the version of its tool.
+        tools = tool_versions(suite_list, root)
+        labels = {name: json.dumps(suite_list.job(name), sort_keys=True) for name in OPERATING_SYSTEMS} | labels
+        versions = {setup.name: json.dumps(setup.entry() | {"installed": tools.get(setup.tool or "")}, sort_keys=True)
+                    for setup in suite_list.setups or ()} | versions
+    # A pinned tool counts with what its pin holds: a passed result with another version or asset is not reused.
+    versions = {tool.name: tool.pin for tool in suite_list.pinned} | versions
+    tree = reuse.Tree(reuse.tree_entries(root), matches)
+    ignore_content = tree.ignore_content(ignore_rules(root, "HEAD", tree.files))
+    parts = tested_parts(options, root, tree.files, suite_list)
+    return lambda chosen: reuse_units(chosen, suite_list, tree, versions, labels, digests, ignore_content=ignore_content, parts=parts)
 
 
 def selection_between(options: argparse.Namespace, root: Path, tracked, suite_list: SuiteList, base: str, head: str,
@@ -1731,7 +1752,8 @@ def run_store(options: argparse.Namespace) -> int:
             raise SuiteListError("--digests must be a non-empty JSON object from digest name to 64-character hex SHA-256")
         tested = (options.run_id, options.commit, options.tree, digests, options.selection_job)
         if options.default_branch:
-            return write_record(options, reuse.store_default_branch(needs, passed, *tested), "the default-branch run did not pass or was cancelled")
+            return write_record(options, reuse.store_default_branch(needs, passed, *tested), "the default-branch run did not pass or was cancelled",
+                                options.output)
         applied, named = None, set()
         units, _ = reuse.selection_outputs(needs, options.selection_job)
         reused_units = reuse.reused_unit_outputs(needs, options.selection_job)
@@ -1744,16 +1766,36 @@ def run_store(options: argparse.Namespace) -> int:
         record = reuse.store(needs, passed, *tested, with_additions=with_additions, applied=applied)
     except reuse.RecordError as error:
         raise SuiteListError(str(error)) from error
-    return write_record(options, record, "the selection did not succeed")
+    return write_record(options, record, "the selection did not succeed", options.output)
 
 
-def write_record(options: argparse.Namespace, record, problem: str) -> int:
-    """Write the record to ``--output``, or say with ``problem`` why there is none, and output whether it is stored."""
+def run_store_recording(options: argparse.Namespace) -> int:
+    import reuse
+
+    root = options.root.resolve()
+    digests = reuse.parse_digests(options.digests)
+    if digests is None:
+        raise SuiteListError("--digests must be a non-empty JSON object from digest name to 64-character hex SHA-256")
+    suite_list = resolve_entries(load_suite_list(options.suites), tracked_files(root), str(options.suites))
+    suite_list = with_pinned_tools(suite_list, options.pinned_tool, options.pins, str(options.suites), root=root)
+    with record_errors():
+        record, _, problem = reuse.read_default_record(options.record)
+        if record is not None:
+            units = unit_keying(options, root, suite_list, digests)(every_suite(suite_list, FULL_REASON))
+            added = reuse.add_recording(record, units, reuse.read_recording(options.recording), options.run_id)
+            print(f"The full recording passed {added} of {len(units)} units.")
+            if not added:
+                record, problem = None, "no unit passed with a clean recording check"
+    return write_record(options, record, problem, options.record)
+
+
+def write_record(options: argparse.Namespace, record, problem: str, output: Path) -> int:
+    """Write the record to ``output``, or say with ``problem`` why there is none, and output whether it is stored."""
     if record is None:
         print(f"Nothing to store: {problem}.")
     else:
-        options.output.parent.mkdir(parents=True, exist_ok=True)
-        options.output.write_text(json.dumps(record.document(), indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text(json.dumps(record.document(), indent=2, sort_keys=True) + "\n", encoding="utf-8")
         count = len(record.passed) + len(record.passed_on_tree)
         print(f"Stored {count} passed result{'' if count == 1 else 's'} of {record.commit}.")
     if options.github_output is not None:
@@ -1802,6 +1844,8 @@ def main(argv: list[str] | None = None) -> int:
             return run_write_tested_state(options)
         if options.command == "shared-lookup":
             return run_shared_lookup(options)
+        if options.command == "store-recording":
+            return run_store_recording(options)
         if options.command == "check-dispatch":
             return run_check_dispatch(options)
         return run_store(options)

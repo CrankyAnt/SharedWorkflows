@@ -430,6 +430,7 @@ jobs:
       shards: ${{ steps.select.outputs.shards }}
       windows: ${{ steps.select.outputs.windows }}
       jobs: ${{ steps.select.outputs.jobs }}
+      shared-digests: ${{ steps.digest.outputs.shared-digests }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -451,6 +452,13 @@ jobs:
           set --
           for tool in $pinned; do set -- "$@" --pinned-tool "$tool" --pins "$SELECTION/../repository-hygiene/pins.json"; done
           python3 "$SELECTION/suite_selection.py" select --root . --suites "$SUITES" --full "$@" --json-output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY"
+      - id: digest
+        name: Take the shared CI digests
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          SELECTION: ${{ steps.selection.outputs.path }}
+        run: PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" python3 "$SELECTION/../recording/digests.py" --github-output "$GITHUB_OUTPUT"
 
   # The suite jobs are the one reusable workflow that this workflow calls: the pipeline runs the same jobs on a pull
   # request and a push, so their steps stand once. The suite list gives the setups, the runner labels and the fetch depth.
@@ -491,6 +499,84 @@ jobs:
         uses: $/actions/recording
       - id: selection
         uses: $/actions/suite-selection
+      # The passes of the recording enter the default-branch record. None of these steps can fail the job.
+      - id: same-digests
+        name: Check that the shared CI did not move during the recording
+        if: ${{ !cancelled() && github.ref_name == github.event.repository.default_branch }}
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          RECORDING: ${{ steps.recording.outputs.path }}
+          DIGESTS: ${{ needs.full-recording.outputs.shared-digests }}
+        run: PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" python3 "$RECORDING/digests.py" --expect "$DIGESTS"
+      - id: default-record
+        name: Restore the default-branch record
+        if: ${{ !cancelled() && steps.same-digests.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/default-branch-record/record.json
+          key: default-branch-record-lookup-${{ github.run_id }}
+          restore-keys: default-branch-record-
+      - id: earlier-passes
+        name: Restore that record with the passes of an earlier full recording
+        if: ${{ !cancelled() && steps.default-record.outcome == 'success' && steps.default-record.outputs.cache-matched-key != '' }}
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/default-branch-record/record.json
+          key: full-recording-passes-${{ steps.default-record.outputs.cache-matched-key }}-lookup-${{ github.run_id }}
+          restore-keys: full-recording-passes-${{ steps.default-record.outputs.cache-matched-key }}-
+      - id: store
+        name: Add the passes of the recording to the default-branch record
+        if: ${{ !cancelled() && steps.earlier-passes.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          SELECTION: ${{ steps.selection.outputs.path }}
+          RECORDED: ${{ github.sha }}
+          VALIDATION_WORKFLOW: ${{ needs.full-recording.outputs.validation-workflow }}
+          DIGESTS: ${{ needs.full-recording.outputs.shared-digests }}
+        run: |
+          set -euo pipefail
+          export PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache"
+          # The keys hold the tree that the recording ran on, which the default branch's tip may have left.
+          git worktree add --quiet --detach "$RUNNER_TEMP/recorded" "$RECORDED"
+          cd "$RUNNER_TEMP/recorded"
+          pinned="$(python3 "$SELECTION/../pipeline/plan.py" setting --part suite-selection --setting pinned-tools)"
+          set --
+          for tool in $pinned; do set -- "$@" --pinned-tool "$tool" --pins "$SELECTION/../repository-hygiene/pins.json"; done
+          python3 "$SELECTION/suite_selection.py" store-recording --root . --suites "$SUITES" --workflow "$VALIDATION_WORKFLOW" "$@" --digests "$DIGESTS" --recording "$RUNNER_TEMP/full-recording" --run-id "$GITHUB_RUN_ID" --record "$RUNNER_TEMP/default-branch-record/record.json" --github-output "$GITHUB_OUTPUT"
+      - id: cache-record
+        name: Store the record with the passes of the recording in the default branch's cache
+        if: ${{ !cancelled() && steps.store.outputs.stored == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/default-branch-record/record.json
+          key: full-recording-passes-${{ steps.default-record.outputs.cache-matched-key }}-${{ github.run_id }}-${{ github.run_attempt }}
+      # actions/cache/save ends successfully when it saved nothing, so a lookup of the key shows whether the record is there.
+      - id: cached-record
+        name: Check that the cache holds the record with the passes of the recording
+        if: ${{ !cancelled() && steps.cache-record.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/default-branch-record/record.json
+          key: full-recording-passes-${{ steps.default-record.outputs.cache-matched-key }}-${{ github.run_id }}-${{ github.run_attempt }}
+          lookup-only: true
+          fail-on-cache-miss: true
+      - name: Report that the passes of the recording could not be stored
+        if: ${{ !cancelled() && (steps.same-digests.outcome == 'failure' || steps.default-record.outcome == 'failure' || steps.earlier-passes.outcome == 'failure' || steps.store.outcome == 'failure' || steps.cache-record.outcome == 'failure' || steps.cached-record.outcome == 'failure') }}
+        continue-on-error: true
+        timeout-minutes: 1
+        run: |
+          echo '::notice title=ci-fallback::recording-not-stored: a step that stores the passes of the full recording failed or reached its time limit, so later runs may run more'
+          printf '\nFallbacks: recording-not-stored (1).\n' >> "$GITHUB_STEP_SUMMARY"
       - id: apply
         name: Join the results, apply the removals and write the duration estimates
         env:

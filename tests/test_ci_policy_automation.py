@@ -221,9 +221,10 @@ class AutomationWorkflowTests(unittest.TestCase):
         external = re.findall(r"(?m)^\s*(?:- )?uses: ([^$\s]\S*)", self.text)
         self.assertTrue(external)
         for uses in external:
-            self.assertRegex(uses, r"^actions/[\w-]+@[0-9a-f]{40}$", "every action is one of actions/* at a commit")
+            self.assertRegex(uses, r"^actions/[\w-]+(?:/[\w-]+)?@[0-9a-f]{40}$", "every action is one of actions/* at a commit")
         self.assertEqual([], re.findall(r"uses: \./", self.text))
-        self.assertNotIn("actions/cache", self.text)
+        self.assertEqual({"full-recording-close"}, {name for name, job in self.jobs.items() for step in job.get("steps", [])
+                                                    if str(step.get("uses", "")).startswith("actions/cache/")})
 
     def test_the_rights_of_each_part(self) -> None:
         self.assertEqual({"actions": "read", "contents": "write", "pull-requests": "write"}, self.jobs["dependabot-auto-merge"]["permissions"])

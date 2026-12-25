@@ -129,9 +129,9 @@ class SelectionStepTests(unittest.TestCase):
 
 
 class StoreStepTests(unittest.TestCase):
-    def test_only_the_pipeline_stores_results_on_pull_requests_and_the_gitleaks_marker_on_the_default_branch(self) -> None:
+    def test_the_pipeline_stores_results_and_the_gitleaks_marker_and_beside_it_only_the_full_recording_stores(self) -> None:
         for path in sorted(WORKFLOWS.glob("*.yml")):
-            if path.name != "pipeline.yml":
+            if path.name not in ("pipeline.yml", "automation.yml"):
                 with self.subTest(workflow=path.name):
                     self.assertNotIn("actions/cache/save", path.read_text(encoding="utf-8"))
         pipeline_text, pipeline = read_workflow(WORKFLOWS / "pipeline.yml")

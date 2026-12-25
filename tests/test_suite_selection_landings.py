@@ -407,5 +407,79 @@ class UnlistedLandingTests(LandingFixture):
         self.assertEqual(self.UNLISTED, self.land(newer.commit, change).ran)
 
 
+class FullRecordingTests(LandingFixture):
+    """What the runs after a full recording take over from it. The suite ``pair`` is selected as a whole."""
+
+    PAIR = ["tests/test_pair_one.py", "tests/test_pair_two.py"]
+    FAILED, ADDED = "tests/test_main.py", "tests/test_two.py"
+
+    def setUp(self) -> None:
+        super().setUp()
+        pair = {"name": "pair", "entries": self.PAIR, "paths": self.PAIR, "command": ["python3", "-m", "unittest"], "setups": ["python"]}
+        self.base = self.commit("a suite of two entry files", {"suites.json": json.dumps(SUITES | {"suites": [*SUITES["suites"], pair]}, indent=2) + "\n",
+                                                               **{entry: entry + "\n" for entry in self.PAIR}})
+
+    def full_recording(self, commit: str, digests: dict[str, str], failing: Collection[str] = (), with_additions: Collection[str] = ()) -> tuple[int, bool]:
+        """Store what a full recording of ``commit`` passed: its run and whether it wrote a record."""
+        run = next(self.run_ids)
+        git(self.root, "checkout", "-q", "--detach", commit)
+        results, output = self.root.parent / f"recording-{run}", self.root.parent / f"recording-{run}.txt"
+        suites = json.loads((self.root / "suites.json").read_text(encoding="utf-8"))["suites"]
+        for system in ("linux", "windows"):
+            entries = [{"suite": suite["name"], "entry": entry, "exit_code": 1 if entry in failing else 0, "additions": entry in with_additions}
+                       for suite in suites if suite.get("os", "linux") == system for entry in suite["entries"]]
+            (results / system).mkdir(parents=True)
+            (results / system / "full-recording.json").write_text(json.dumps({"kind": "full-recording", "suite_list": "suites.json", "entries": entries}),
+                                                                  encoding="utf-8")
+        self.command("store-recording", "--root", str(self.root), "--suites", str(self.root / "suites.json"), "--digests", json.dumps(digests),
+                     "--recording", str(results), "--run-id", str(run), "--record", str(self.default_record), "--github-output", str(output))
+        return run, output.read_text(encoding="utf-8") == "stored=true\n"
+
+    def test_a_later_run_repeats_only_what_failed_or_had_additions_in_the_recording(self) -> None:
+        first = self.passed_base()
+        before = self.default_passes()
+        run, stored = self.full_recording(first.commit, self.LINUX_MOVED, failing=[self.FAILED, self.PAIR[1]], with_additions=[self.ADDED])
+        after = self.default_passes()
+        self.assertTrue(stored)
+        self.assertEqual({**before, "passed": None}, {**after, "passed": None}, "the commit, tree and digests stay those of the landing")
+        self.assertLessEqual(before["passed"].items() - after["passed"].items(), {(key, first.run) for key in before["passed"]})
+        self.assertLessEqual(before["passed"].keys(), after["passed"].keys())
+        repeated = sorted([self.FAILED, self.ADDED, *self.PAIR])
+        change = self.pull_request(first.commit, {"README.md": "read by no suite\n"}, self.LINUX_MOVED)
+        self.assertEqual(repeated, change.ran, "the digest that moved before the recording still selects every Linux unit")
+        landing = self.land(first.commit, {"README.md": "read by no suite either\n"}, self.LINUX_MOVED)
+        self.assertEqual(repeated, landing.ran)
+        self.assertIn(run, landing.reused.values())
+
+    def test_a_recording_that_finishes_after_a_newer_landing_adds_to_the_record_of_that_landing(self) -> None:
+        first = self.passed_base()
+        newer = self.land(first.commit, {"src/moved.py": "moved v2\n"})
+        before = self.default_passes()
+        run, _ = self.full_recording(first.commit, self.LINUX_MOVED)
+        after = self.default_passes()
+        self.assertEqual((newer.commit, newer.run, before["tree"], before["digests"]), tuple(after[name] for name in ("commit", "run_id", "tree", "digests")))
+        self.assertLessEqual(before["passed"].keys(), after["passed"].keys())
+        landing = self.land(newer.commit, {"README.md": "read by no suite\n"}, self.LINUX_MOVED)
+        self.assertEqual(["tests/test_both.py", self.FAILED], landing.ran, "the recording did not run them on the newer landing's change")
+        self.assertIn(run, landing.reused.values())
+
+    def test_without_a_readable_default_branch_record_a_recording_stores_nothing(self) -> None:
+        first = self.passed_base()
+        for label, content in (("missing", None), ("an older version", json.dumps(self.default_passes() | {"version": 1}))):
+            with self.subTest(record=label):
+                self.default_record.unlink(missing_ok=True)
+                if content is not None:
+                    self.default_record.write_text(content, encoding="utf-8")
+                self.assertFalse(self.full_recording(first.commit, self.DIGESTS)[1])
+                self.assertEqual(content, self.default_record.read_text(encoding="utf-8") if self.default_record.exists() else None)
+
+    def test_a_recording_stores_no_pass_of_a_unit_without_a_stored_list(self) -> None:
+        self.base = self.commit("units without a stored list", {"suites.json": json.dumps(UNLISTED_SUITES, indent=2) + "\n",
+                                                                "tests/test_new.py": "new\n", "tests/test_no_list.py": "no list\n"})
+        first = self.passed_base()
+        self.full_recording(first.commit, self.DIGESTS)
+        self.assertEqual({first.run}, set(self.default_passes()["passed_on_tree"].values()))
+
+
 if __name__ == "__main__":
     unittest.main()

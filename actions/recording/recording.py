@@ -2583,7 +2583,7 @@ def run_check(options: argparse.Namespace) -> int:
     report_departures(departures)
     list_path = suite_list_path(root, options.suites)
     if settings["mode"] == "full":
-        return write_full_result(options, output, list_path, recorded, settings, departures)
+        return write_full_result(options, output, list_path, suite_list, recorded, project.tracked, settings, departures)
     document = additions_document(list_path, suite_list, recorded, project.tracked)
     target = options.additions or output / "additions.json"
     target.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
@@ -2703,15 +2703,19 @@ def etw_summary(settings: dict) -> str:
     return f"\n{settings['etw_note']}\n" if "etw_note" in settings else ""
 
 
-def write_full_result(options: argparse.Namespace, output: Path, list_path: str,
-                      recorded: list[tuple[suite_selection.Suite, Unit, Reads]], settings: dict,
+def write_full_result(options: argparse.Namespace, output: Path, list_path: str, suite_list: suite_selection.SuiteList,
+                      recorded: list[tuple[suite_selection.Suite, Unit, Reads]], tracked: frozenset[str], settings: dict,
                       departures: list[tuple[str, str]] = ()) -> int:
+    def has_additions(suite: suite_selection.Suite, entry: str, reads: Reads) -> bool:
+        return not outside(reads, stored_lists(suite, entry, suite_list.always, tracked, suite_list.unit_lookups_map(suite, entry))).empty()
+
     document = {"kind": "full-recording", "suite_list": list_path,
                 **({"job": settings["job"]} if "job" in settings else {}),
                 "entries": [{"suite": suite.name, "entry": unit.record["name"], **({"job": unit.record["job"]} if "job" in unit.record else {}),
                              "exit_code": unit.record["exit_code"], "skipped": unit.record["skipped"],
                              "deselected": unit.record.get("deselected", 0), "incomplete_report": unit.record.get("incomplete_report"),
-                             "seconds": unit.record["seconds"], "reads": reads.document()}
+                             "seconds": unit.record["seconds"], "additions": has_additions(suite, unit.record["name"], reads),
+                             "reads": reads.document()}
                             for suite, unit, reads in recorded]}
     target = options.additions or output / "full-recording.json"
     target.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
@@ -3035,7 +3039,7 @@ def full_recording_problem(document: dict) -> str | None:
         return "job is no string"
     if not isinstance(document.get("entries"), list):
         return "entries is no list"
-    allowed = {"suite", "entry", "job", "exit_code", "skipped", "deselected", "incomplete_report", "seconds", "reads"}
+    allowed = {"suite", "entry", "job", "exit_code", "skipped", "deselected", "incomplete_report", "seconds", "additions", "reads"}
     for index, entry in enumerate(document["entries"]):
         if not isinstance(entry, dict):
             return f"entries[{index}] is no object"
@@ -3063,6 +3067,8 @@ def full_recording_problem(document: dict) -> str | None:
         seconds = entry.get("seconds")
         if isinstance(seconds, bool) or not isinstance(seconds, (int, float)):
             return f"entries[{index}].seconds is no number"
+        if not isinstance(entry.get("additions", False), bool):
+            return f"entries[{index}].additions is no boolean"
         if problem := reads_problem(entry.get("reads"), f"entries[{index}].reads"):
             return problem
     return None

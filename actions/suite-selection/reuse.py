@@ -4,7 +4,8 @@ The reuse key of a unit holds the content of its reads in the tested tree, its c
 runner label of its job, the content of every unrecorded input that selects it (``unrecorded.py``) and the shared CI
 digests of its platform, tools and language steps.
 ``store`` writes the record of the passed results (``Record``) of a pull-request run or, with ``--default-branch``, of a
-passed default-branch run. A landing takes over passes from these two records alone (``landing_passes``).
+passed default-branch run, and ``store-recording`` adds the passes of a full recording to the latter. A landing takes
+over passes from these two records alone (``landing_passes``).
 ``landing_lookup.py`` asks GitHub which commit, run and digests count for a landing. ``suite_selection.py`` runs the
 commands; ``docs/maintaining.md`` documents them.
 """
@@ -22,7 +23,7 @@ from revisions import git
 from suite_selection import module_name
 
 if TYPE_CHECKING:
-    from suite_selection import IgnoreRules
+    from suite_selection import IgnoreRules, KeyedUnit
 
 DIGEST_STEP = "Take the shared CI digests"  # the step of plan / suite-selection.yml that prints them
 RECORD_VERSION = 2
@@ -359,3 +360,30 @@ def store_default_branch(needs: dict, passed: set[tuple[str, str]], run_id: int,
         return None
     return (store(needs, passed, run_id, commit, tree, digests, selection_job)
             or Record(RECORD_VERSION, run_id, commit, tree, digests, {}, {}))
+
+
+def read_recording(directory: Path) -> set[tuple[str, str]]:
+    """The (suite, entry file) pairs that passed in a full recording with a clean recording check, from every
+    ``full-recording.json`` under the directory: the entry file exited with 0 and read nothing outside its stored lists."""
+    passed, other = set(), set()
+    for path in sorted(directory.rglob("full-recording.json")):
+        try:
+            entries = json.loads(path.read_text(encoding="utf-8"))["entries"]
+            for item in entries:
+                clean = item["exit_code"] == 0 and item.get("additions") is False
+                (passed if clean else other).add((item["suite"], item["entry"]))
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            raise RecordError(f"the result of the full recording {path} cannot be read: {error!r}") from error
+    return passed - other
+
+
+def add_recording(record: Record, units: list[KeyedUnit], passed: set[tuple[str, str]], run_id: int) -> int:
+    """Add to the default-branch record every one of ``units`` whose entry files all ``passed`` in the full recording
+    ``run_id``, and return their number. The rest of the record stays that of the landing that wrote it. A unit without a
+    stored list gets no pass: a recording has no list to check its reads against."""
+    added = 0
+    for unit in units:
+        if not unit.unlisted and all((unit.decision.suite, entry) in passed for entry in unit.entries):
+            record.add_pass(unit.key, max(run_id, record.passed.get(unit.key, run_id)))
+            added += 1
+    return added
