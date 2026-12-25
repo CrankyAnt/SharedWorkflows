@@ -281,6 +281,14 @@ _Avoid_: Job, test case
 Taking the passed result of a unit or a pipeline part instead of running it again, when everything that result depends on equals the run that passed.
 _Avoid_: Cache hit, skip
 
+**Declared input**:
+A file on which the result of a pipeline part depends and that the part's configuration names, by a pattern or through the project, folder, script or dependency file it states.
+_Avoid_: Explicit input, stated input
+
+**Implied input**:
+A configuration file on which the result of a pipeline part depends because its tools look for that name by themselves, in a project's folder or a parent of it, without the configuration naming it. It counts whether or not the file exists, since adding it changes the result.
+_Avoid_: Automatic input, default input
+
 **Fallback**:
 Selecting more than a change needs because selection lacks what it needs to decide, such as running a check with unknown inputs on every change; each fallback is counted by its reason.
 _Avoid_: Run-all, safety net
