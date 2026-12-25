@@ -223,10 +223,11 @@ class PartJobTests(unittest.TestCase):
     def test_dotnet_test_installs_the_configured_sdk_and_builds_and_tests_the_configured_project_on_the_configured_runner(self) -> None:
         job = self.jobs[DOTNET_TEST]
         self.assertEqual(f"${{{{ {value('runner-label')} || 'ubuntu-26.04' }}}}", job["runs-on"])
-        checkout, setup, cache, step = self.steps(DOTNET_TEST)
+        checkout, setup, _, cache, step = self.steps(DOTNET_TEST)
         self.assertRegex(setup["uses"], r"^actions/setup-dotnet@[0-9a-f]{40}$")
         self.assertEqual({"dotnet-version": f"${{{{ {value('sdk-version')} }}}}"}, setup["with"])
         self.assertRegex(cache["uses"], r"^actions/cache@[0-9a-f]{40}$")
+        self.assertIn(f"${{{{ hashFiles({value('project')}) }}}}", cache["with"]["key"], "the empty cache of a project without packages is no other project's")
         self.assertEqual("$/actions/dotnet-test", step["uses"])
         self.assertEqual({"sdk-version": f"${{{{ {value('sdk-version')} }}}}", "project": f"${{{{ {value('project')} }}}}", "configuration": f"${{{{ {value('configuration')} }}}}",
                           "msbuild-properties": f"${{{{ {value('msbuild-properties')} && toJSON({value('msbuild-properties')}) || '' }}}}",
