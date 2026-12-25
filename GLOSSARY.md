@@ -162,8 +162,12 @@ The SHA-256 (`platform:linux` or `platform:windows`) over what runs or checks ev
 _Avoid_: Shared digest, recording hash
 
 **Tool digest**:
-The SHA-256 (`tool:<name>`) over one tool that a suite job installs: its install steps in the suite jobs and, for a pinned tool, the version and, with a verified download, the SHA-256 sums of what is installed, never the installer's code. A change to a tool digest reruns only the units with a setup that names that tool and changes only their reuse keys.
+The SHA-256 (`tool:<name>`) over one tool that a suite job installs: its install steps in the suite jobs and, for a pinned tool with a verified download, the version and the SHA-256 sums of what is installed, never the installer's code. A change to a tool digest reruns only the units with a setup that names that tool and changes only their reuse keys.
 _Avoid_: Shared digest, pin hash
+
+**Pin digest**:
+The SHA-256 (`pin:node`) over the version of the pinned Node.js in the pins file, which has no verified download. A change to it reruns only the units that state that **pinned tool**, not those whose setup installs a Node.js version of its own.
+_Avoid_: Tool digest, version hash
 
 **Language-step digest**:
 The SHA-256 (`language:<name>`) over what one shared language step runs: its folder without the consumer kit, the installer scripts it imports, and its pinned tool entries in the pins file (such as `ruff` and `mypy` for `language:python`). A change to a language-step digest reruns that language step and the pipeline parts that run it, and changes no test unit's digest.
