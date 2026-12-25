@@ -195,7 +195,7 @@
     {
       "name": "suite-selection",
       "runs": "Selects suites and entry files affected by the change, runs their configured setups and commands in Linux shards and one Windows job under the recording step, and records passed results for reuse. The verdict requires every selected unit to pass.",
-      "purpose": "Runs only the test suites and entry files that a change can affect, from path lists recorded by the recording step, as the part suite-selection of the pipeline: selection in the plan job, the shared suite jobs that run the setups of the suite list and the selected entry files in Linux shards and one Windows job, and a job that stores the passed results of a pull request, with its result in the pipeline's verdict.",
+      "purpose": "Runs only the test suites and entry files that a change can affect, from path lists recorded by the recording step, as the part suite-selection of the pipeline: selection in the plan job, the shared suite jobs that run the setups of the suite list and the selected entry files in Linux shards and one Windows job, with their result in the pipeline's verdict, whose job stores the passed results after its decision.",
       "configuration": "actions/pipeline/schema/v1/parts/suite-selection.json",
       "workflows": [],
       "steps": ["actions/suite-selection", "actions/recording", "actions/python-language-step"],

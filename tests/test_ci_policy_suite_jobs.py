@@ -475,47 +475,8 @@ class PipelinePartTests(unittest.TestCase):
         self.assertNotIn("concurrency", self.jobs["plan"])
         self.assertNotIn("concurrency", self.jobs[f"{PART}-jobs"])
 
-    def test_the_results_job_stores_the_passed_results_of_a_pull_request_run_that_was_not_cancelled(self) -> None:
-        job = self.jobs[f"{PART}-results"]
-        self.assertEqual(["plan", f"{PART}-jobs"], needed(job))
-        self.assertEqual({"contents": "read"}, job["permissions"])
-        self.assertEqual("ubuntu-slim", job["runs-on"])
-        for event, result, plan, units, reused, runs in (
-            ("pull_request", "success", "written", '{"k":1}', "", True),
-            ("pull_request", "success", "written", "", '{"k":1}', True),
-            ("pull_request", "failure", "written", '{"k":1}', "", True),
-            ("pull_request", "failure", "", '{"k":1}', "", False),
-            ("pull_request", "skipped", "", '{"k":1}', "", False),
-            ("pull_request", "success", "written", "", "", False),
-            ("push", "success", "written", '{"k":1}', "", False),
-            ("repository_dispatch", "success", "written", '{"k":1}', "", False),
-        ):
-            with self.subTest(event=event, result=result, plan=plan, units=units, reused=reused):
-                context = {"github": {"event_name": event}, "needs": {"plan": {"result": result, "outputs": {"plan": plan, "units": units, "reused": reused}}}}
-                self.assertEqual(runs, bool(expression_value(job["if"].replace("!cancelled() && ", ""), context)))
-        self.assertIn("!cancelled()", job["if"], "the passes of a run with a failed suite job are stored; those of a cancelled run are not")
-        names = [step_key(step) for step in job["steps"]]
-        self.assertEqual([
-            "Load the scripts of the suite selection from this workflow revision",
-            "Download the entry files that passed in the run",
-            "Download the additions of the run",
-            "Find the additions of the run",
-            "Download the entry times of the run",
-            "actions/checkout",
-            "Write the record of the passed results",
-            "Store the passed results in the pull request's cache",
-        ], names)
-        store = job["steps"][names.index("Write the record of the passed results")]
-        self.assertEqual("${{ toJSON(needs) }}", store["env"]["NEEDS"])
-        self.assertIn("--selection-job plan ", store["run"])
-        self.assertEqual({
-            "path": "${{ runner.temp }}/suite-results/record.json",
-            "key": "suite-results-${{ github.event.pull_request.number }}-run-${{ github.run_id }}-${{ github.run_attempt }}",
-        }, job["steps"][-1]["with"])
-        self.assertEqual("steps.store.outputs.stored == 'true'", job["steps"][-1]["if"])
-
-    def test_the_verdict_fails_on_a_failed_plan_suite_job_or_store(self) -> None:
-        self.assertLessEqual({"plan", f"{PART}-jobs", f"{PART}-results"}, set(needed(self.jobs["verdict"])))
+    def test_the_verdict_needs_the_plan_and_the_suite_jobs(self) -> None:
+        self.assertLessEqual({"plan", f"{PART}-jobs"}, set(needed(self.jobs["verdict"])))
 
 
 class FullRecordingCallTests(unittest.TestCase):

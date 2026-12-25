@@ -237,8 +237,7 @@ A shard runs only the setups that its entry files state, and the pinned tools am
 | `ci / suite-selection` | `select`: the changed files, each suite's decision and the shards |
 | `ci / suite-selection-jobs / shard <n>` | one Linux shard of the suite jobs |
 | `ci / suite-selection-jobs / windows` | the Windows job of the suite jobs, when a Windows entry file is selected |
-| `ci / suite-selection-results` | on a pull request, keeps the passed results for a later head |
-| `ci / verdict` | the one required check: it fails when a job it needs failed or was cancelled; a skipped job is a suite that the selection did not run |
+| `ci / verdict` | the one required check: it fails when a job it needs failed or was cancelled; a skipped job is a suite that the selection did not run; after its decision it keeps the passed results for later runs |
 
 The required check is `ci / verdict`; none of the other checks is required on its own.
 

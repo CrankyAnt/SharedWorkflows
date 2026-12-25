@@ -105,6 +105,9 @@ class MeasurementWorkflowContractTests(unittest.TestCase):
         linux_steps = {step.get("name") for step in suite_jobs["jobs"]["linux"]["steps"] if isinstance(step, dict)}
         self.assertIn(measurement_program.ENTRY_FILE_STEP, linux_steps)
         self.assertIn(measurement_program.PYTHON_LANGUAGE_STEP, linux_steps)
+        _, pipeline = read_workflow(WORKFLOW.with_name("pipeline.yml"))
+        report = next(step for step in pipeline["jobs"]["verdict"]["steps"] if step["name"] == measurement_program.STORING_FAILURE_STEP)
+        self.assertIn(f"::notice title=ci-fallback::{measurement_program.STORING_FAILURE_FALLBACK}: ", report["run"])
         self.assertEqual(suite_selection.FIXED_COST_SECONDS, measurement_program.assumed_fixed_cost_seconds())
         self.assertEqual(suite_selection.LANGUAGE_STEP_ALLOWANCE_SECONDS, measurement_program.language_step_allowance_seconds())
 

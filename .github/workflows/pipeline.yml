@@ -909,64 +909,6 @@ jobs:
       linux-timeout-minutes: ${{ fromJSON(needs.plan.outputs.plan).timeouts['suite-selection-linux'] }}
       windows-timeout-minutes: ${{ fromJSON(needs.plan.outputs.plan).timeouts['suite-selection-windows'] }}
 
-  suite-selection-results:
-    needs: [plan, suite-selection-jobs]
-    if: ${{ !cancelled() && needs.plan.outputs.plan != '' && github.event_name == 'pull_request' && (needs.plan.outputs.units != '' || needs.plan.outputs.reused != '') }}
-    runs-on: ubuntu-slim
-    timeout-minutes: ${{ fromJSON(needs.plan.outputs.plan || '{}').timeouts['suite-selection-results'] || 5 }}
-    permissions:
-      contents: read
-    steps:
-      - name: Load the scripts of the suite selection from this workflow revision
-        id: resources
-        uses: $/actions/suite-selection
-      - name: Download the entry files that passed in the run
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: suite-results-*
-          path: ${{ runner.temp }}/suite-results/passed
-      - name: Download the additions of the run
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: recording-additions-*
-          path: ${{ runner.temp }}/suite-results/additions
-      - name: Find the additions of the run
-        id: additions
-        run: |
-          if [ -n "$(find "$RUNNER_TEMP/suite-results/additions" -name additions.json -print -quit 2>/dev/null)" ]; then
-            echo "found=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Download the entry times of the run
-        if: steps.additions.outputs.found == 'true'
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: recording-entry-times-*
-          path: ${{ runner.temp }}/suite-results/additions/entry-times
-      # The tested tree, in which store keys the passed units under the applied additions. The job runs only on a pull
-      # request; the ref takes the form of every checkout of the pipeline.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.event_name == 'repository_dispatch' && github.event.client_payload.sha || '' }}
-          persist-credentials: false
-        if: steps.additions.outputs.found == 'true'
-      - name: Write the record of the passed results
-        id: store
-        env:
-          RESOURCE_PATH: ${{ steps.resources.outputs.path }}
-          NEEDS: ${{ toJSON(needs) }}
-          RUN_ID: ${{ github.run_id }}
-          ADDITIONS: ${{ steps.additions.outputs.found }}
-        run: |
-          printf '%s' "$NEEDS" > "$RUNNER_TEMP/needs.json"
-          if [ "$ADDITIONS" = true ]; then set -- --additions "$RUNNER_TEMP/suite-results/additions" --root .; else set --; fi
-          PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" python3 "$RESOURCE_PATH/suite_selection.py" store --needs "$RUNNER_TEMP/needs.json" --selection-job plan --passed "$RUNNER_TEMP/suite-results/passed" --run-id "$RUN_ID" "$@" --output "$RUNNER_TEMP/suite-results/record.json" --github-output "$GITHUB_OUTPUT"
-      - name: Store the passed results in the pull request's cache
-        if: steps.store.outputs.stored == 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/suite-results/record.json
-          key: suite-results-${{ github.event.pull_request.number }}-run-${{ github.run_id }}-${{ github.run_attempt }}
-
   wait-for-code:
     needs: plan
     if: ${{ !cancelled() && github.event_name == 'pull_request' && github.event.action == 'edited' && (needs.plan.outputs.plan == '' || fromJSON(needs.plan.outputs.plan)['wait-for-code']) }}
@@ -994,12 +936,15 @@ jobs:
           PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" python3 "$RESOURCE_PATH/plan.py" wait-for-code --head "$HEAD" --pull-request "$PULL_REQUEST" --workflow-ref "$WORKFLOW_REF" --run-id "$RUN_ID" --github-output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY"
 
   verdict:
-    needs: [plan, custom, dotnet-test, dotnet-verify, fs25-verify, node-test, powershell-test, python-test, python-verify, repository-hygiene, suite-selection-jobs, suite-selection-results, wait-for-code]
+    needs: [plan, custom, dotnet-test, dotnet-verify, fs25-verify, node-test, powershell-test, python-test, python-verify, repository-hygiene, suite-selection-jobs, wait-for-code]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-slim
     timeout-minutes: ${{ fromJSON(needs.plan.outputs.plan || '{}').timeouts['verdict'] || 5 }}
     permissions:
       contents: read
+    env:
+      # The record of passed results that this run writes after its decision: that of its pull request or of the default branch.
+      RECORD: ${{ (github.event_name == 'pull_request' && needs.plan.outputs.plan != '' && (needs.plan.outputs.units != '' || needs.plan.outputs.reused != '') && 'pull-request') || ((github.event_name == 'repository_dispatch' || (github.event_name == 'push' && github.ref_type == 'branch' && github.ref_name == github.event.repository.default_branch)) && 'default-branch') || '' }}
     steps:
       - name: Load the plan program from this workflow revision
         id: resources
@@ -1015,19 +960,109 @@ jobs:
       - name: Record that only the pull request text checks failed
         if: ${{ !cancelled() && github.event_name == 'pull_request' && github.event.action != 'edited' && steps.verdict.outputs.text-only-failure == 'true' }}
         run: printf '%s\n' 'The code checks passed.'
+      # The verdict is decided. Every step from here on only stores passed results: none can fail the job, and their time
+      # limits together leave the job time for its decision.
       - name: Load the scripts of the suite selection from this workflow revision
         id: selection
-        if: ${{ !cancelled() && steps.verdict.outcome == 'success' && (github.event_name == 'repository_dispatch' || (github.event_name == 'push' && github.ref_type == 'branch' && github.ref_name == github.event.repository.default_branch)) }}
+        if: ${{ !cancelled() && ((env.RECORD == 'pull-request' && steps.verdict.outcome != 'skipped') || (env.RECORD == 'default-branch' && steps.verdict.outcome == 'success')) }}
+        continue-on-error: true
+        timeout-minutes: 1
         uses: $/actions/suite-selection
       - name: Download the entry files that passed in the run
-        if: ${{ !cancelled() && steps.verdict.outcome == 'success' && needs.suite-selection-jobs.result == 'success' && (github.event_name == 'repository_dispatch' || (github.event_name == 'push' && github.ref_type == 'branch' && github.ref_name == github.event.repository.default_branch)) }}
+        id: passed
+        if: ${{ !cancelled() && steps.selection.outcome == 'success' && needs.suite-selection-jobs.result != 'skipped' }}
+        continue-on-error: true
+        timeout-minutes: 1
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: suite-results-*
           path: ${{ runner.temp }}/suite-results/passed
+      - name: Download the additions of the run
+        id: additions-artifacts
+        if: ${{ !cancelled() && env.RECORD == 'pull-request' && steps.passed.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: recording-additions-*
+          path: ${{ runner.temp }}/suite-results/additions
+      - name: Find the additions of the run
+        id: additions
+        if: ${{ !cancelled() && steps.additions-artifacts.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 1
+        run: |
+          if [ -n "$(find "$RUNNER_TEMP/suite-results/additions" -name additions.json -print -quit 2>/dev/null)" ]; then
+            echo "found=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Download the entry times of the run
+        id: entry-times
+        if: ${{ !cancelled() && steps.additions.outputs.found == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: recording-entry-times-*
+          path: ${{ runner.temp }}/suite-results/additions/entry-times
+      - name: Check out the tested tree for the applied additions
+        id: tested-tree
+        if: ${{ !cancelled() && steps.entry-times.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event_name == 'repository_dispatch' && github.event.client_payload.sha || '' }}
+          persist-credentials: false
+      - name: Write the record of the passed results
+        id: store
+        if: ${{ !cancelled() && env.RECORD == 'pull-request' && steps.selection.outcome == 'success' && steps.passed.outcome != 'failure' && steps.additions-artifacts.outcome != 'failure' && steps.additions.outcome != 'failure' && steps.entry-times.outcome != 'failure' && steps.tested-tree.outcome != 'failure' }}
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          RESOURCE_PATH: ${{ steps.selection.outputs.path }}
+          RUN_ID: ${{ github.run_id }}
+          ADDITIONS: ${{ steps.additions.outputs.found }}
+        run: |
+          if [ "$ADDITIONS" = true ]; then set -- --additions "$RUNNER_TEMP/suite-results/additions" --root .; else set --; fi
+          PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" python3 "$RESOURCE_PATH/suite_selection.py" store --needs "$RUNNER_TEMP/needs.json" --selection-job plan --passed "$RUNNER_TEMP/suite-results/passed" --run-id "$RUN_ID" "$@" --output "$RUNNER_TEMP/suite-results/record.json" --github-output "$GITHUB_OUTPUT"
+      - name: Store the passed results in the pull request's cache
+        id: cache-record
+        if: ${{ !cancelled() && steps.store.outputs.stored == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/suite-results/record.json
+          key: suite-results-${{ github.event.pull_request.number }}-run-${{ github.run_id }}-${{ github.run_attempt }}
+      # actions/cache/save ends successfully when it saved nothing, so a lookup of the key shows whether the record is there.
+      - name: Check that the cache holds the passed results
+        id: cached-record
+        if: ${{ !cancelled() && steps.cache-record.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/suite-results/record.json
+          key: suite-results-${{ github.event.pull_request.number }}-run-${{ github.run_id }}-${{ github.run_attempt }}
+          lookup-only: true
+          fail-on-cache-miss: true
+      - name: Upload the passed results of the pull request
+        id: upload-record
+        if: ${{ !cancelled() && steps.store.outputs.stored == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pull-request-record
+          path: ${{ runner.temp }}/suite-results/record.json
+          retention-days: 30
+          if-no-files-found: error
+          overwrite: true
       - name: Write the default-branch record
         id: store-default
-        if: ${{ !cancelled() && steps.verdict.outcome == 'success' && (github.event_name == 'repository_dispatch' || (github.event_name == 'push' && github.ref_type == 'branch' && github.ref_name == github.event.repository.default_branch)) }}
+        if: ${{ !cancelled() && env.RECORD == 'default-branch' && steps.selection.outcome == 'success' && steps.passed.outcome != 'failure' }}
+        continue-on-error: true
+        timeout-minutes: 1
         env:
           SELECTION_PATH: ${{ steps.selection.outputs.path }}
           RUN_ID: ${{ github.run_id }}
@@ -1036,8 +1071,28 @@ jobs:
           DIGESTS: ${{ needs.plan.outputs.shared-digests }}
         run: PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" python3 "$SELECTION_PATH/suite_selection.py" store --default-branch --needs "$RUNNER_TEMP/needs.json" --selection-job plan --passed "$RUNNER_TEMP/suite-results/passed" --run-id "$RUN_ID" --commit "$COMMIT" --tree "$TREE" --digests "$DIGESTS" --output "$RUNNER_TEMP/default-branch-record/record.json" --github-output "$GITHUB_OUTPUT"
       - name: Store the default-branch record in the default branch's cache
-        if: ${{ !cancelled() && steps.verdict.outcome == 'success' && steps.store-default.outputs.stored == 'true' && (github.event_name == 'repository_dispatch' || (github.event_name == 'push' && github.ref_type == 'branch' && github.ref_name == github.event.repository.default_branch)) }}
+        id: cache-default-record
+        if: ${{ !cancelled() && steps.store-default.outputs.stored == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 1
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/default-branch-record/record.json
           key: default-branch-record-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Check that the cache holds the default-branch record
+        id: cached-default-record
+        if: ${{ !cancelled() && steps.cache-default-record.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/default-branch-record/record.json
+          key: default-branch-record-${{ github.run_id }}-${{ github.run_attempt }}
+          lookup-only: true
+          fail-on-cache-miss: true
+      - name: Report that the passed results could not be stored
+        if: ${{ !cancelled() && (steps.selection.outcome == 'failure' || steps.passed.outcome == 'failure' || steps.additions-artifacts.outcome == 'failure' || steps.additions.outcome == 'failure' || steps.entry-times.outcome == 'failure' || steps.tested-tree.outcome == 'failure' || steps.store.outcome == 'failure' || steps.cache-record.outcome == 'failure' || steps.cached-record.outcome == 'failure' || steps.upload-record.outcome == 'failure' || steps.store-default.outcome == 'failure' || steps.cache-default-record.outcome == 'failure' || steps.cached-default-record.outcome == 'failure') }}
+        continue-on-error: true
+        timeout-minutes: 1
+        run: |
+          echo '::notice title=ci-fallback::results-not-stored: a step that stores the passed results failed or reached its time limit, so later runs may run more'

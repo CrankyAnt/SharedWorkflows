@@ -1811,7 +1811,7 @@ def run_store(options: argparse.Namespace) -> int:
     except reuse.RecordError as error:
         raise SuiteListError(str(error)) from error
     if record is None:
-        print("Nothing to store: the selection did not succeed or the run was cancelled.")
+        print("Nothing to store: the selection did not succeed.")
     else:
         options.output.parent.mkdir(parents=True, exist_ok=True)
         options.output.write_text(json.dumps({"passed": record}, indent=2, sort_keys=True) + "\n", encoding="utf-8")

@@ -73,7 +73,6 @@ SUITE_SELECTION_JOB = "suite-selection"
 SUITE_SELECTION_JOBS = "suite-selection-jobs"
 SUITE_SELECTION_LINUX = "suite-selection-linux"
 SUITE_SELECTION_WINDOWS = "suite-selection-windows"
-SUITE_SELECTION_RESULTS = "suite-selection-results"
 POWERSHELL_TEST = "powershell-test"
 FS25_VERIFY = "fs25-verify"
 DOTNET_VERIFY = "dotnet-verify"
@@ -1366,7 +1365,7 @@ def verify_legacy_code_run(api_url: str, repository: str, token: str | None,
 def code_wait_minutes() -> int:
     """Bound the longest dependency chain of a code run, with time for runner handoffs."""
     timeouts = JOB_TIMEOUT_MINUTES
-    suites = max(timeouts[SUITE_SELECTION_LINUX], timeouts[SUITE_SELECTION_WINDOWS]) + timeouts[SUITE_SELECTION_RESULTS]
+    suites = max(timeouts[SUITE_SELECTION_LINUX], timeouts[SUITE_SELECTION_WINDOWS])
     parts = max(DEFAULT_JOB_TIMEOUT_MINUTES, *(minutes for name, minutes in timeouts.items()
                                                if name not in (PLAN_JOB, VERDICT_JOB, WAIT_FOR_CODE_JOB)))
     return timeouts[PLAN_JOB] + max(suites, parts) + timeouts[VERDICT_JOB] + 5
@@ -1379,7 +1378,6 @@ def job_timeouts(version: SchemaVersion, workflow: str) -> dict[str, int]:
         if workflow == PIPELINE and name == SUITE_SELECTION_JOB:
             timeouts[SUITE_SELECTION_LINUX] = JOB_TIMEOUT_MINUTES[SUITE_SELECTION_LINUX]
             timeouts[SUITE_SELECTION_WINDOWS] = JOB_TIMEOUT_MINUTES[SUITE_SELECTION_WINDOWS]
-            timeouts[SUITE_SELECTION_RESULTS] = JOB_TIMEOUT_MINUTES[SUITE_SELECTION_RESULTS]
         else:
             timeouts[name] = JOB_TIMEOUT_MINUTES.get(name, DEFAULT_JOB_TIMEOUT_MINUTES)
     if workflow == PIPELINE:
@@ -1662,7 +1660,7 @@ def decode_json_output(outputs: dict, key: str, expected_type: type) -> tuple[ob
 
 
 def suite_selection_followups(needs: dict, selection_job: str = SUITE_SELECTION_JOB) -> tuple[list[CheckOutcome], list[str]]:
-    """Evaluate the follow-up jobs of a planned ``suite-selection`` (either its own job or inside ``plan``)."""
+    """Evaluate the suite jobs of a planned ``suite-selection`` (either its own job or inside ``plan``)."""
     job_entry = needs.get(selection_job, {})
     outputs = job_entry.get("outputs") if isinstance(job_entry, dict) else None
     if not isinstance(outputs, dict):
@@ -1701,10 +1699,6 @@ def suite_selection_followups(needs: dict, selection_job: str = SUITE_SELECTION_
         rows = [CheckOutcome(SUITE_SELECTION_JOBS, "taken over", "not run", f"{count} passed unit{'' if count == 1 else 's'} taken over")]
     else:
         rows = [CheckOutcome(SUITE_SELECTION_JOBS, "skipped", "not run", "no suites selected")]
-    if SUITE_SELECTION_RESULTS in needs and isinstance(needs[SUITE_SELECTION_RESULTS], dict):
-        store_result = needs[SUITE_SELECTION_RESULTS].get("result")
-        if isinstance(store_result, str) and store_result and store_result not in ("success", "skipped"):
-            reasons.append(f"`{SUITE_SELECTION_RESULTS}` ended {store_result}")
     return rows, reasons
 
 

@@ -22,7 +22,7 @@ PLAN, WAIT, VERDICT = "plan", "wait-for-code", "verdict"
 # The part that runs inside plan (no separate job of its own) and the jobs that follow it.
 SUITE_SELECTION = "suite-selection"
 IN_PLAN = frozenset({SUITE_SELECTION})
-FOLLOWING = {SUITE_SELECTION: ["suite-selection-jobs", "suite-selection-results"]}
+FOLLOWING = {SUITE_SELECTION: ["suite-selection-jobs"]}
 # The one reusable workflow that a job of the pipeline calls, with that job: the suite jobs, which the full recording of
 # the automation workflow runs as well.
 CALLED = {"suite-selection-jobs": "$/.github/workflows/suite-jobs.yml"}
@@ -282,17 +282,6 @@ class PipelineTests(unittest.TestCase):
             with self.subTest(step=name):
                 self.assertIn("steps.plan.outcome == 'success'", str(by_name[name].get("if", "")))
 
-    def test_suite_selection_results_downloads_entry_times_and_checks_out_only_when_additions_were_reported(self) -> None:
-        steps = self.jobs["suite-selection-results"]["steps"]
-        by_name = {step.get("id") or step.get("name") or step.get("uses"): step for step in steps}
-        self.assertEqual("recording-additions-*", by_name["Download the additions of the run"]["with"]["pattern"])
-        entry_times = by_name["Download the entry times of the run"]
-        self.assertEqual("steps.additions.outputs.found == 'true'", entry_times["if"])
-        self.assertEqual("recording-entry-times-*", entry_times["with"]["pattern"])
-        self.assertEqual("${{ runner.temp }}/suite-results/additions/entry-times", entry_times["with"]["path"])
-        checkout = next(step for step in steps if str(step.get("uses", "")).startswith("actions/checkout@"))
-        self.assertEqual("steps.additions.outputs.found == 'true'", checkout["if"])
-
     def test_the_plan_gives_the_outcome_of_each_light_check_to_the_verdict(self) -> None:
         outputs = self.jobs[PLAN]["outputs"]
         steps = {step.get("id"): step_key(step) for step in self.jobs[PLAN]["steps"] if step.get("id")}
@@ -308,11 +297,10 @@ class PipelineTests(unittest.TestCase):
 
     def test_repository_hygiene_has_read_rights_only_and_keeps_no_checkout_credentials(self) -> None:
         self.assertEqual({"contents": "read", "pull-requests": "read"}, self.jobs[HYGIENE]["permissions"])
-        checkouts = re.findall(r"- uses: actions/checkout@[0-9a-f]{40} # v[\d.]+\n        with:\n((?:          .*\n)+)", self.text)
-        self.assertEqual(self.text.count("actions/checkout@"), len(checkouts), "every checkout of the pipeline states its options")
+        checkouts = [step for job in self.jobs.values() for step in job.get("steps", ()) if str(step.get("uses", "")).startswith("actions/checkout@")]
         self.assertGreaterEqual(len(checkouts), 2)
-        for options in checkouts:
-            self.assertIn("persist-credentials: false", options)
+        for step in checkouts:
+            self.assertEqual("false", str(step["with"]["persist-credentials"]).lower())
 
     def test_repository_hygiene_takes_the_gitleaks_files_by_their_fixed_names_and_offers_no_other_choice(self) -> None:
         self.assertIn('if [ -f .gitleaks.toml ]; then config=".gitleaks.toml"; fi', self.text)

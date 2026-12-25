@@ -90,7 +90,7 @@ class DefaultBranchRecordTests(FixtureRepository):
         self.assertEqual(6, len(stored["passed"]))
         self.assertEqual({7001}, set(stored["passed"].values()))
 
-    def test_a_cancelled_or_failed_run_stores_nothing(self) -> None:
+    def test_a_job_that_did_not_succeed_stops_the_default_branch_record_but_not_the_other_passes_of_a_pull_request(self) -> None:
         lookup = self.root.parent / "lookup.json"
         lookup.write_text(json.dumps({"case": "own", "head": self.base, "landing_base": None, "reason": "first push"}), encoding="utf-8")
         shared = self.write_shared_lookup(self.DIGESTS, previous=None)
@@ -109,26 +109,37 @@ class DefaultBranchRecordTests(FixtureRepository):
             extra_jobs={"plan": {"result": "failure", "outputs": {**outputs, "plan": '{"parts":{}}', "selection": "success"}}},
         ))
         self.assertFalse(self.default_record.exists())
-        # A cancelled pull-request run also stores nothing.
-        needs = self.root.parent / "cancelled-pr-needs.json"
-        needs.write_text(json.dumps({
-            "plan": {"result": "success", "outputs": outputs},
-            "suite-selection-jobs": {"result": "cancelled", "outputs": {}},
-        }), encoding="utf-8")
-        directory = self.root.parent / "cancelled-pr-passed"
-        (directory / "suite-results-shard-1").mkdir(parents=True, exist_ok=True)
+        # A shard that reached its time limit ends the suite jobs cancelled: the default branch stores nothing, and a pull
+        # request the passes that its other shards uploaded, whatever became of the jobs without units.
+        self.assertFalse(self.store_default(outputs, self.ALL_PASSED[:1], 7003, self.base, self.DIGESTS,
+                                            extra_jobs={"suite-selection-jobs": {"result": "cancelled", "outputs": {}}}))
+        needs = self.root.parent / "cancelled-shard-needs.json"
+        directory = self.root.parent / "cancelled-shard-passed"
+        (directory / "suite-results-shard-1").mkdir(parents=True)
         (directory / "suite-results-shard-1" / "passed.json").write_text(
-            json.dumps([{"suite": "pr-only", "entry": "tests/test_pr.py"}]), encoding="utf-8")
-        self.pr_record.unlink(missing_ok=True)
-        github_output = self.root.parent / "cancelled-pr-store-output.txt"
-        with redirect_stdout(io.StringIO()):
-            code = suite_selection.main([
-                "store", "--needs", str(needs), "--selection-job", "plan", "--passed", str(directory),
-                "--run-id", "7003", "--output", str(self.pr_record), "--github-output", str(github_output),
-            ])
-        self.assertEqual(0, code)
-        self.assertEqual("stored=false\n", github_output.read_text(encoding="utf-8"))
-        self.assertFalse(self.pr_record.exists())
+            json.dumps([{"suite": suite, "entry": entry} for suite, entry in self.ALL_PASSED[:1]]), encoding="utf-8")
+        github_output = self.root.parent / "cancelled-shard-store-output.txt"
+        finished = {key: 7005 for key, unit in json.loads(outputs["units"]).items()
+                    if [(unit["suite"], entry) for entry in unit["entries"]] == self.ALL_PASSED[:1]}
+        self.assertEqual(1, len(finished))
+        for plan, expected in (("success", finished), ("cancelled", None)):
+            with self.subTest(pull_request_plan=plan):
+                needs.write_text(json.dumps({
+                    "plan": {"result": plan, "outputs": outputs},
+                    "custom": {"result": "cancelled", "outputs": {}},
+                    "suite-selection-jobs": {"result": "cancelled", "outputs": {}},
+                }), encoding="utf-8")
+                self.pr_record.unlink(missing_ok=True)
+                github_output.unlink(missing_ok=True)
+                with redirect_stdout(io.StringIO()):
+                    code = suite_selection.main([
+                        "store", "--needs", str(needs), "--selection-job", "plan", "--passed", str(directory),
+                        "--run-id", "7005", "--output", str(self.pr_record), "--github-output", str(github_output),
+                    ])
+                self.assertEqual(0, code)
+                self.assertEqual("stored=false\n" if expected is None else "stored=true\n", github_output.read_text(encoding="utf-8"))
+                stored = json.loads(self.pr_record.read_text(encoding="utf-8"))["passed"] if self.pr_record.exists() else None
+                self.assertEqual(expected, stored)
 
     def test_a_pull_request_takes_over_from_the_default_branch_record_only_when_inputs_are_identical(self) -> None:
         # Default branch passes at base under DIGESTS.

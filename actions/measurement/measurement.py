@@ -107,6 +107,8 @@ SHARD_JOB_PATTERN = re.compile(r"^shard (\d+)$")
 PR_PLAN_JOB_PATTERN = re.compile(r"plan \(PR #[0-9]+\)")
 EDIT_PLAN_JOB = "plan (edited pull request)"
 TESTED_REF_STEP = "Record the checked-out commit and tree"
+STORING_FAILURE_STEP = "Report that the passed results could not be stored"
+STORING_FAILURE_FALLBACK = "results-not-stored"
 FIXED_COST_QUANTILE = 0.95
 SUITE_SELECTION_SCRIPT = Path(__file__).resolve().parent.parent / "suite-selection" / "suite_selection.py"
 MARKER = "<!-- measurement-finding: {key} -->"
@@ -132,6 +134,8 @@ __all__ = [
     "RateLimitKind",
     "RecordState",
     "SCHEMA_VERSION",
+    "STORING_FAILURE_FALLBACK",
+    "STORING_FAILURE_STEP",
     "StoreInvalidError",
     "assumed_fixed_cost_seconds",
     "language_step_allowance_seconds",
@@ -359,6 +363,13 @@ def _step_by_name(job: dict, name: str) -> dict | None:
         if isinstance(step, dict) and step.get("name") == name:
             return step
     return None
+
+
+def storing_fallbacks(verdict: dict) -> dict[str, int]:
+    """The fallback of a run whose verdict job reported, after its decision and so after the plan was written, that it
+    could not store the passed results."""
+    step = _step_by_name(verdict, STORING_FAILURE_STEP)
+    return {STORING_FAILURE_FALLBACK: 1} if step is not None and step.get("conclusion") == "success" else {}
 
 
 def _is_edit_plan_job(job: dict) -> bool:
@@ -743,7 +754,7 @@ def judge_record(
     duration = max(0.0, (completed_at - created_at).total_seconds())
     plan_found = plan is not None
     selects_no_tests = plan_selects_no_tests(plan) if plan is not None else None
-    fallbacks = plan_fallbacks(plan) if plan is not None else {}
+    fallbacks = (plan_fallbacks(plan) if plan is not None else {}) | storing_fallbacks(verdict)
     unknown_parts = sorted(plan_unknown_input_parts(plan)) if plan is not None else []
     outcome, sample = fixed_cost_of_run(created_at, verdict, jobs or [], plan)
 
@@ -978,9 +989,9 @@ def metrics_from_store_repo(
             if record.get("plan_found"):
                 if record.get("selects_no_tests") is True:
                     metrics.no_tests_durations.append(duration)
-                for reason, count in (record.get("fallbacks") or {}).items():
-                    metrics.fallbacks[reason] = metrics.fallbacks.get(reason, 0) + count
                 metrics.unknown_input_parts.update(record.get("unknown_input_parts") or ())
+            for reason, count in (record.get("fallbacks") or {}).items():
+                metrics.fallbacks[reason] = metrics.fallbacks.get(reason, 0) + count
             fixed_cost_outcome_raw = record.get("fixed_cost_outcome")
             if fixed_cost_outcome_raw is not None:
                 fixed_cost_outcome = FixedCostOutcome(fixed_cost_outcome_raw)

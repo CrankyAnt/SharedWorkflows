@@ -288,6 +288,29 @@ class MeasurementMissIssueTests(MeasurementFixture):
         "departures": [],
     }
 
+    def test_a_run_that_could_not_store_its_passed_results_counts_one_fallback_whatever_its_verdict(self) -> None:
+        step = "Report that the passed results could not be stored"
+        for case, conclusion, steps, plan, expected in (
+            ("green verdict", "success", [(step, "success")], {}, {"results-not-stored": 1}),
+            ("red verdict", "failure", [(step, "success")], {}, {"results-not-stored": 1}),
+            ("beside the plan's fallbacks", "success", [(step, "success")], {"fallbacks": {"changed-files-unknown": 2}},
+             {"changed-files-unknown": 2, "results-not-stored": 1}),
+            ("without a readable plan", "success", [(step, "success")], None, {"results-not-stored": 1}),
+            ("everything stored", "success", [(step, "skipped")], {}, {}),
+            ("before the step existed", "success", [("Write the default-branch record", "success")], {}, {}),
+        ):
+            with self.subTest(case=case):
+                consumer = self.stand_in.repository(CONSUMER)
+                run = consumer.add_run("2026-03-31T10:00:00Z", verdict_completed_at="2026-03-31T10:01:00Z", conclusion=conclusion,
+                                       verdict_conclusion=conclusion,
+                                       plan=None if plan is None else {"version": 1, "parts": {}, "departures": [], **plan})
+                verdict = next(job for job in consumer.attempt_jobs[(run, 1)] if job["name"] == "ci / verdict")
+                verdict["steps"] = [{"name": name, "status": "completed", "conclusion": result} for name, result in steps]
+                outcome = self.run_measurement("measure", "--own-repository", MANAGEMENT)
+                self.assertEqual(0, outcome.status, outcome.stderr)
+                assert outcome.report is not None
+                self.assertEqual(expected, outcome.report["repositories"][CONSUMER]["fallbacks"])
+
     def test_a_missed_target_opens_an_issue_naming_the_repository_and_the_target_and_deduplicates_while_open(self) -> None:
         consumer = self.stand_in.repository(CONSUMER)
         # 1/2 within 3m (50% < 99%) AND no-tests median = 135s (> 60s) -> misses both targets
@@ -817,6 +840,8 @@ class MeasurementFixedCostTests(MeasurementFixture):
         )
         other_fixed_cost = outcome.report["repositories"][OTHER]["fixed_cost"]
         self.assertEqual(1, other_fixed_cost["runs"])
+        # A run without the former job suite-selection-results ends with its verdict job: 10:01:20..10:01:30.
+        self.assertEqual((0.0, 10.0), (other_fixed_cost["phases"]["results"], other_fixed_cost["phases"]["verdict"]))
         self.assertAlmostEqual(55.0, other_fixed_cost["p95_seconds"], places=1)
         self.assertAlmostEqual(50.0, other_fixed_cost["outside_entry_step_seconds"], places=1)
         self.assertAlmostEqual(5.0, other_fixed_cost["step_excess_seconds"], places=1)

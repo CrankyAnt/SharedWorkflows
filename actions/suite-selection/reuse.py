@@ -779,11 +779,6 @@ def read_pr_record_safe(path: Path | None) -> tuple[dict[str, int], str | None, 
         return {}, "unreadable-pr-results", str(error)
 
 
-def has_cancelled_job(needs: dict) -> bool:
-    """Whether any job in ``needs`` was cancelled."""
-    return any(isinstance(job, dict) and job.get("result") == "cancelled" for job in needs.values())
-
-
 def has_failing_job(needs: dict) -> bool:
     """Whether any job in ``needs`` failed, was cancelled, or timed out."""
     return any(isinstance(job, dict) and job.get("result") in FAILING_JOB_RESULTS for job in needs.values())
@@ -862,7 +857,8 @@ def store(needs: dict, passed: set[tuple[str, str]], run_id: int, selection_job:
     """The record of a run: the results ``select`` reused, and every unit that ran and passed with all its entry
     files. ``selection_job`` names the job of the needs context that ran ``select``. Accepts a failed ``plan`` job
     whose ``plan`` output is non-empty and whose ``selection`` output is ``success``; returns None when the selection
-    is not accepted or any job was cancelled, so that nothing is stored.
+    is not accepted, so that nothing is stored. A job that failed or was cancelled, such as a shard that reached its
+    time limit, costs the record only the units whose passes no job reports.
 
     In a run whose checks reported additions, ``with_additions`` holds the passed entry files that the additions name,
     and ``applied`` maps the key of each running or reused unit to its key under the suite list with every addition of
@@ -870,8 +866,6 @@ def store(needs: dict, passed: set[tuple[str, str]], run_id: int, selection_job:
     under that key, and a unit with additions or without a stored list only under it: the applied lists cover all that
     it read, and its own key does not. Every reused unit whose key is in ``applied`` is stored under its applied key as
     well, keeping the run id it originally passed in."""
-    if has_cancelled_job(needs):
-        return None
     units, reused = selection_outputs(needs, selection_job)
     if units is None or reused is None:
         return None

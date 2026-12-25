@@ -203,7 +203,7 @@ class VerdictTests(PipelineFixture):
             "suite-selection": {"run": True, "reason": "switched on", "config": {"suites": "tests/suites.json"}},
         })
         selected_outputs = {"shards": json.dumps([{"shard": 1, "entries": ["tests/a.py"]}]), "windows": ""}
-        passed = needs(outputs=suite_plan, repository_hygiene="success", suite_selection_jobs="success", suite_selection_results="skipped")
+        passed = needs(outputs=suite_plan, repository_hygiene="success", suite_selection_jobs="success")
         passed["suite-selection"] = {"result": "success", "outputs": selected_outputs}
         self.assertEqual(0, self.verdict(passed).status)
 
@@ -224,7 +224,7 @@ class VerdictTests(PipelineFixture):
         self.assertEqual(1, outcome.status)
         self.assertIn("`suite-selection-jobs` never started", outcome.summary)
 
-        none_selected = needs(outputs=suite_plan, repository_hygiene="success", suite_selection_jobs="skipped", suite_selection_results="skipped")
+        none_selected = needs(outputs=suite_plan, repository_hygiene="success", suite_selection_jobs="skipped")
         none_selected["suite-selection"] = {"result": "success", "outputs": {"shards": "[]", "windows": ""}}
         self.assertEqual(0, self.verdict(none_selected).status)
 
@@ -244,18 +244,12 @@ class VerdictTests(PipelineFixture):
         self.assertEqual(1, missing_out.status)
         self.assertIn("`suite-selection`", missing_out.summary)
 
-        failed_store = needs(outputs=suite_plan, repository_hygiene="success", suite_selection_jobs="success", suite_selection_results="failure")
-        failed_store["suite-selection"] = {"result": "success", "outputs": selected_outputs}
-        store_out = self.verdict(failed_store)
-        self.assertEqual(1, store_out.status)
-        self.assertIn("`suite-selection-results` ended failure", store_out.summary)
-
         unplanned_selection = plan_output(parts={
             "repository-hygiene": {"run": True, "reason": "always runs", "config": {}},
             "suite-selection": {"run": False, "reason": "switched off", "config": {}},
         })
         ignored = needs(outputs=unplanned_selection, repository_hygiene="success", suite_selection="failure",
-                        suite_selection_jobs="failure", suite_selection_results="failure")
+                        suite_selection_jobs="failure")
         self.assertEqual(0, self.verdict(ignored).status)
 
     def test_suite_selection_inside_plan_evaluates_suite_selection_jobs_from_plan_outputs(self) -> None:
@@ -264,7 +258,7 @@ class VerdictTests(PipelineFixture):
             "suite-selection": {"run": True, "reason": "1 Linux shard", "config": {"suites": "tests/suites.json"}},
         })
         plan_with_shards = {**suite_plan, "shards": json.dumps([{"shard": 1, "entries": ["tests/a.py"]}]), "windows": ""}
-        passed = needs(outputs=plan_with_shards, repository_hygiene="success", suite_selection_jobs="success", suite_selection_results="skipped")
+        passed = needs(outputs=plan_with_shards, repository_hygiene="success", suite_selection_jobs="success")
         outcome = self.verdict(passed)
         self.assertEqual(0, outcome.status, outcome.stdout + outcome.summary)
         self.assertIn("| `suite-selection-jobs` | ran | success | 1 Linux shard |", outcome.summary)
@@ -279,7 +273,7 @@ class VerdictTests(PipelineFixture):
             "suite-selection": {"run": False, "reused": True, "reason": "the tree equals a passed tested tree", "config": {"suites": "tests/suites.json"}},
         })
         identical_ctx = needs(outputs={**identical_plan, "shards": "[]", "windows": "", "identical": "true"},
-                              repository_hygiene="success", suite_selection_jobs="skipped", suite_selection_results="skipped")
+                              repository_hygiene="success", suite_selection_jobs="skipped")
         identical_out = self.verdict(identical_ctx)
         self.assertEqual(0, identical_out.status, identical_out.stdout + identical_out.summary)
         self.assertIn("| `suite-selection` | taken over | not run | the tree equals a passed tested tree |", identical_out.summary)

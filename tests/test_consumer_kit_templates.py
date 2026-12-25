@@ -47,7 +47,7 @@ class SelectionConsumerKitTest(unittest.TestCase):
 
     def test_the_readme_names_the_checks_and_the_one_required_check(self) -> None:
         for check in ("`ci / suite-selection`", "`ci / suite-selection-jobs / shard <n>`", "`ci / suite-selection-jobs / windows`",
-                      "`ci / suite-selection-results`", "`ci / verdict`"):
+                      "`ci / verdict`"):
             with self.subTest(check=check):
                 self.assertIn(check, self.readme)
         self.assertIn("the one required check: it fails", self.readme)

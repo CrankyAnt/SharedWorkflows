@@ -1005,11 +1005,11 @@ class EditedPullRequestTests(PipelineFixture):
         self.assertIs(False, outcome.plan["parts"]["suite-selection"]["run"])
         self.assertNotIn("head-results", outcome.plan)
         timeouts = outcome.plan["timeouts"]
-        self.assertEqual(5, timeouts["verdict"])
+        self.assertEqual(12, timeouts["verdict"])
         self.assertGreater(
             timeouts["wait-for-code"],
             timeouts["plan"] + max(timeouts["suite-selection-linux"], timeouts["suite-selection-windows"])
-            + timeouts["suite-selection-results"] + timeouts["verdict"] + 5,
+            + timeouts["verdict"] + 5,
         )
         self.routes[f"/repos/example/repo/actions/workflows/ci.yml/runs?head_sha={head}&event=pull_request&per_page=100"][1]["workflow_runs"][1]["pull_requests"] = [{"number": 12}]
 
@@ -1019,7 +1019,6 @@ class EditedPullRequestTests(PipelineFixture):
             "repository-hygiene": {"result": "success", "outputs": {}},
             "custom": {"result": "skipped", "outputs": {}},
             "suite-selection-jobs": {"result": "skipped", "outputs": {}},
-            "suite-selection-results": {"result": "skipped", "outputs": {}},
         }
         verdict = self.verdict(needs)
         self.assertEqual(0, verdict.status, verdict.stdout + verdict.summary)
@@ -1177,7 +1176,7 @@ class EditedPullRequestTests(PipelineFixture):
         verdict = self.verdict(needs)
         self.assertEqual(1, verdict.status)
         self.assertIn("the wait for code results", verdict.summary)
-        self.assertIn("expired after 35 minutes: code run 101 is still in_progress", verdict.summary)
+        self.assertIn("expired after 37 minutes: code run 101 is still in_progress", verdict.summary)
 
         self.routes[runs_path] = (200, {"workflow_runs": []})
         needs["wait-for-code"] = self.wait_need(head)
@@ -1224,11 +1223,11 @@ class TimeLimitTests(PipelineFixture):
         expected_jobs = {
             "plan", "custom", "dotnet-test", "dotnet-verify", "fs25-verify", "node-test", "powershell-test", "python-test", "python-verify",
             "repository-hygiene", "suite-selection-linux", "suite-selection-windows",
-            "suite-selection-results", "verdict",
+            "verdict",
         }
         self.assertEqual(expected_jobs, set(timeouts))
         self.assertNotIn("wait-for-code", outcome.plan)
-        self.assertEqual(5, timeouts["verdict"])
+        self.assertEqual(12, timeouts["verdict"])
         for job, minutes in timeouts.items():
             with self.subTest(job=job):
                 self.assertIsInstance(minutes, int)
