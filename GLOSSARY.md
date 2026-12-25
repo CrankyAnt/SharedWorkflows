@@ -54,11 +54,11 @@ _Avoid_: Adoption check, migration check
 A consumer's project or script that an existing shared part runs to compensate for a setting it lacks. Its registration names the open request and the setting it waits for.
 
 **Validation caller**:
-The caller of a consumer that has not adopted the pipeline: it runs the suite selection, calls the consumer's validation workflow with its shards and its Windows entry files, and gives the verdict. In the pipeline, the part `suite-selection` and the suite jobs take its place.
+The caller of a consumer that has not adopted the pipeline: it runs the suite selection, calls the consumer's validation workflow with its shards, and gives the verdict. In the pipeline, the part `suite-selection` and the suite jobs take its place.
 _Avoid_: Validate caller, validation.yml
 
 **Validation workflow**:
-A consumer's own workflow, of a consumer that has not adopted the pipeline, that runs its selected entry files, started only by the validation caller: the Linux entry files in shard jobs on one runner label, and the Windows entry files in one Windows job.
+A consumer's own workflow, of a consumer that has not adopted the pipeline, that runs its selected entry files, started only by the validation caller: in shard jobs, those of each platform on one runner label.
 _Avoid_: Test workflow, called workflow
 
 **Suite jobs**:
@@ -258,7 +258,7 @@ A run on the default branch that a `repository_dispatch` event starts and that s
 _Avoid_: Repository dispatch, triggered run
 
 **Push lookup**:
-The step of a push run or a dispatch run that reads the structured tested-state record of the pull-request run that tested the commit it runs on (without reading job logs or walking a fixed commit limit), finds the **last passed commit**, counts any fallback by reason, and names its case, `identical`, `behind`, `pull-request` or `own`, from which the suite selection and the pipeline plan select.
+The step of a push run or a dispatch run that reads the structured tested-state record of the pull-request run that tested the commit it runs on, finds the **last passed commit**, counts any fallback by reason, and names its case, `identical`, `behind`, `pull-request` or `own`. No case alone makes a run skip a check.
 _Avoid_: PR lookup, merge lookup
 
 **Landing**:
