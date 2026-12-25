@@ -625,7 +625,7 @@ class SelectionBlindSpotsTests(unittest.TestCase):
         lookup = self.root.parent / "lookup.json"
         lookup.write_text(json.dumps({
             "case": "behind", "head": head, "landing_base": landing, "tested_base": tested_base, "reason": "behind",
-            "landing_base_passed": True,
+            "last_passed": {"commit": landing, "run": 5200},
             "tested_digests": {"platform:linux": "a" * 64, "language:python": "c" * 64},
         }), encoding="utf-8")
         shared = self.root.parent / "shared-lookup.json"

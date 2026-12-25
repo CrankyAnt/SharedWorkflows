@@ -1484,6 +1484,9 @@ def make_plan(root: Path, versions: dict[int, SchemaVersion], base: str | None, 
         if isinstance(selected_units.get("fallbacks"), dict):
             fallbacks.update({name: count for name, count in selected_units["fallbacks"].items()
                               if isinstance(name, str) and isinstance(count, int) and count > 0})
+    elif (found := read_push_lookup(lookup)) is not None:
+        # Without a suite selection, which counts the lookup's fallbacks with its own, the plan counts them.
+        fallbacks.update(dict.fromkeys(found.get("fallbacks") or {}, 1))
     for reason, _ in own_fallbacks(decisions):
         fallbacks[reason] = fallbacks.get(reason, 0) + 1
     for reason, count in read_hygiene_fallbacks(hygiene_fallbacks).items():

@@ -59,7 +59,7 @@ class PushLookupTests(HygieneFixture):
         landing = self.commit({".github/workflows/ci.yml": "x: 1\n", "web/package.json": "{}\n"})
         head = self.commit({".github/workflows/other.yml": "y: 1\n", "docs/notes.md": "n\n"})
         decisions, stdout, _ = self.decide("--lookup", self.lookup(case="behind", head=head, landing_base=landing, tested_base=tested_base,
-                                                                   pull_request=7, landing_base_passed=True))
+                                                                   pull_request=7, last_passed={"commit": landing, "run": 5200}))
         self.assertEqual({"actionlint": "true", "zizmor": "true", "packages": "false", "markdown": "false", "reuse": "false"},
                          {name: decisions[name] for name in CHECKS})
         self.assertEqual("true", decisions["workflows"])
@@ -70,7 +70,7 @@ class PushLookupTests(HygieneFixture):
         tested_base = self.base
         landing = self.commit({".github/workflows/ci.yml": "x: 1\n", "web/package.json": "{}\n"})
         head = self.commit({".github/workflows/other.yml": "y: 1\n", "docs/notes.md": "n\n"})
-        for extra in ({"landing_base_passed": False}, {}):
+        for extra in ({"last_passed": {"commit": tested_base, "run": 5100}}, {"last_passed": None}):
             with self.subTest(extra=extra):
                 decisions, stdout, _ = self.decide("--lookup", self.lookup(case="behind", head=head, landing_base=landing, tested_base=tested_base,
                                                                            pull_request=7, **extra))
@@ -245,13 +245,13 @@ class HygieneSharedDigestTests(HygieneFixture):
         merged = self.commit({"src/b.py": "2\n"})
         decisions, _, _ = self.decide(
             "--lookup", self.lookup(case="behind", head=merged, landing_base=landing, tested_base=tested_base,
-                                    pull_request=7, landing_base_passed=True, tested_digests=moved_actionlint),
+                                    pull_request=7, last_passed={"commit": landing, "run": 5200}, tested_digests=moved_actionlint),
             "--shared-lookup", self.write_shared(moved_actionlint, self.DIGESTS),
         )
         self.assertEqual({name: "false" for name in CHECKS}, {name: decisions[name] for name in CHECKS})
         decisions, _, _ = self.decide(
             "--lookup", self.lookup(case="behind", head=merged, landing_base=landing, tested_base=tested_base,
-                                    pull_request=7, landing_base_passed=True, tested_digests=moved_actionlint),
+                                    pull_request=7, last_passed={"commit": landing, "run": 5200}, tested_digests=moved_actionlint),
             "--shared-lookup", self.write_shared(self.DIGESTS, self.DIGESTS),
         )
         self.assertEqual({"actionlint": "true", "zizmor": "false", "packages": "false", "markdown": "false", "reuse": "false"},
@@ -269,7 +269,7 @@ class HygieneSharedDigestTests(HygieneFixture):
         moved_reuse_and_packages = {**self.DIGESTS, "hygiene:reuse": "1" * 64, "hygiene:packages": "2" * 64}
         decisions, stdout, _ = self.decide(
             "--lookup", self.lookup(case="behind", head=merged, landing_base=landing, tested_base=tested_base,
-                                    pull_request=9, landing_base_passed=True, tested_digests=moved_reuse_and_packages),
+                                    pull_request=9, last_passed={"commit": landing, "run": 5200}, tested_digests=moved_reuse_and_packages),
             "--shared-lookup", self.write_shared(moved_reuse_and_packages, self.DIGESTS),
         )
         # reuse: selected by main's side and its digest differs from the previous default-branch record -> must run.
@@ -285,7 +285,7 @@ class HygieneSharedDigestTests(HygieneFixture):
         fallbacks_file = self.root / "behind-fallbacks.json"
         decisions, stdout, _ = self.decide(
             "--lookup", self.lookup(case="behind", head=merged, landing_base=landing, tested_base=tested_base,
-                                    pull_request=9, landing_base_passed=True, tested_digests=moved_reuse_and_packages),
+                                    pull_request=9, last_passed={"commit": landing, "run": 5200}, tested_digests=moved_reuse_and_packages),
             "--shared-lookup", self.write_shared(moved_reuse_and_packages, None),
             "--fallbacks", str(fallbacks_file),
         )
@@ -301,7 +301,7 @@ class HygieneSharedDigestTests(HygieneFixture):
         no_fb_file = self.root / "behind-no-fallbacks.json"
         decisions, stdout, _ = self.decide(
             "--lookup", self.lookup(case="behind", head=clean_merged, landing_base=clean_landing, tested_base=clean_base,
-                                    pull_request=10, landing_base_passed=True, tested_digests=moved_reuse_and_packages),
+                                    pull_request=10, last_passed={"commit": clean_landing, "run": 5200}, tested_digests=moved_reuse_and_packages),
             "--shared-lookup", self.write_shared(moved_reuse_and_packages, None),
             "--fallbacks", str(no_fb_file),
         )

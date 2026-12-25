@@ -865,7 +865,7 @@ def changes(root: Path, base: str, head: str, compare: str, definition: list[str
                     decisions = decide_changes(None, definition, set(), set(), dependabot_coverage.load_ecosystems(ecosystems), root)
                 else:
                     main_decisions = theirs
-                    decisions = both_sides(ours, theirs, landing_base_passed=found.get("landing_base_passed") is True)
+                    decisions = both_sides(ours, theirs, landing_base_passed=(found.get("last_passed") or {}).get("commit") == landing)
             else:
                 changed, decisions = decisions_between(root, landing, found["head"], "direct", *inputs)
     fallbacks: dict[str, int] = {}

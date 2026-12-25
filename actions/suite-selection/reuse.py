@@ -3,9 +3,9 @@
 The push lookup finds the pull request of a pushed commit through ``commits/<sha>/pulls``, reads the structured
 ``tested-state`` artifact of that pull request's last successful code run of the calling workflow, and verifies the
 tested merge commit from its parents through ``git/commits/<merge>``. It decides the case of the push: its tree equals
-the passed tested tree, its pull request was behind (checking the restored default-branch record to tell whether the
-landing base passed), the selection runs over the pull request's files, or over the push's own changed files. The
-shared lookup reads the shared CI digests directly from the restored default-branch record without log scraping or a
+the passed tested tree, its pull request was behind, the selection runs over the pull request's files, or over the
+push's own changed files. In every case it names the last passed commit from the default branch's own runs of the
+calling workflow and their verdict jobs, never from the default-branch record. The shared lookup reads the shared CI digests directly from the restored default-branch record without log scraping or a
 fixed walk limit. A missing, evicted or unreadable record or digest counts as changed and emits a counted fallback
 notice by reason. On an identical or behind merge, the digests that the pull request was tested under decide in place
 of the base branch's digests, and unreadable tested digests count as changed. The reuse key of a unit holds the
@@ -24,11 +24,13 @@ import io
 import json
 import os
 import re
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
-from dataclasses import dataclass, field
+from collections.abc import Callable
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -45,7 +47,15 @@ DEFAULT_RECORD_VERSION = 1
 TESTED_STATE_VERSION = 1
 TESTED_STATE_ARTIFACT = "tested-state"
 TESTED_STATE_FILE = "tested-state.json"
-BRANCH_EVENTS = ("push", "repository_dispatch")
+DISPATCH_TITLE = re.compile(r"dependabot-merged ([0-9a-f]{40})")  # the title that the fixed caller gives a dispatch run
+VERDICT_JOB = "verdict"
+VERDICT_RUN_CONCLUSIONS = ("success", "failure", "timed_out")  # a run with another conclusion reached no verdict
+RUNS_PER_PAGE = 30  # a page of 100 runs takes GitHub almost a second longer
+JOBS_PER_PAGE = 100
+PULL_REQUEST_RUNS_PER_PAGE = 20
+LAST_PASSED_REQUESTS = 40  # the most requests that the search for the last passed commit starts
+ANSWER_ATTEMPTS = 3
+ANSWER_DELAY_SECONDS = 2.0
 CASES = ("identical", "behind", "pull-request", "own")
 FAILING_JOB_RESULTS = ("failure", "cancelled", "timed_out")
 API_TIMEOUT = 20  # seconds per request
@@ -84,6 +94,14 @@ def moved_digest_names(current: dict[str, str], other: dict[str, str]) -> set[st
 
 
 @dataclass(frozen=True)
+class LastPassed:
+    """The last passed commit and the default-branch run that passed it."""
+
+    commit: str
+    run: int
+
+
+@dataclass(frozen=True)
 class Lookup:
     case: str  # one of CASES
     head: str  # the pushed commit
@@ -94,14 +112,19 @@ class Lookup:
     tested_base: str | None = None
     tested_run: int | None = None  # the passed pull-request run of an identical or behind merge
     tested_digests: dict[str, str] | None = None  # the shared CI digests that run took
-    landing_base_passed: bool | None = None  # for behind: whether the landing base has a passed default-branch record
-    fallback: str | None = None  # machine-readable fallback reason when selecting more
+    last_passed: LastPassed | None = None  # None when no commit at or before the landing base passed, or none was found
+    fallbacks: dict[str, str] = field(default_factory=dict)  # each machine-readable reason to select more, with its detail
+
+    @property
+    def landing_base_passed(self) -> bool:
+        return self.last_passed is not None and self.last_passed.commit == self.landing_base
 
     def document(self) -> dict:
         return {"case": self.case, "head": self.head, "landing_base": self.landing_base, "reason": self.reason,
                 "pull_request": self.pull_request, "tested_merge": self.tested_merge, "tested_base": self.tested_base,
                 "tested_run": self.tested_run, "tested_digests": self.tested_digests,
-                "landing_base_passed": self.landing_base_passed, "fallback": self.fallback}
+                "last_passed": None if self.last_passed is None else {"commit": self.last_passed.commit, "run": self.last_passed.run},
+                "fallbacks": self.fallbacks}
 
 
 def read_lookup(path: Path) -> Lookup:
@@ -113,14 +136,13 @@ def read_lookup(path: Path) -> Lookup:
         raise RecordError(f"the push lookup {path} must name a case and the pushed commit")
     if raw["case"] == "behind" and not (isinstance(raw.get("tested_base"), str) and isinstance(raw.get("landing_base"), str)):
         raise RecordError(f"the push lookup {path} of a behind pull request must name the tested base and the landing base")
-    passed_base = raw.get("landing_base_passed")
-    fallback = raw.get("fallback")
+    passed = raw.get("last_passed")
     return Lookup(raw["case"], raw["head"], raw.get("landing_base") or None, str(raw.get("reason", "")), raw.get("pull_request"),
                   raw.get("tested_merge"), raw.get("tested_base"),
                   raw.get("tested_run") if isinstance(raw.get("tested_run"), int) and not isinstance(raw.get("tested_run"), bool) else None,
                   parse_digests(raw.get("tested_digests")),
-                  passed_base if isinstance(passed_base, bool) else None,
-                  fallback if isinstance(fallback, str) and fallback else None)
+                  LastPassed(passed["commit"], passed["run"]) if isinstance(passed, dict) else None,
+                  dict(raw.get("fallbacks") or {}))
 
 
 # --- the GitHub API -------------------------------------------------------------------------------------------
@@ -186,6 +208,119 @@ class Api:
     def text(self, path: str) -> str:
         """A text body; a redirect is followed once without the token."""
         return self.bytes(path).decode("utf-8", errors="replace")
+
+
+def ask(api: Api, path: str, complete: Callable[[object], bool]) -> tuple[object, bool]:
+    """The answer to a GET request, asked again while it fails or ``complete`` rejects it, and whether it is complete.
+    Raises ``ApiError`` when the last attempt fails."""
+    for _ in range(ANSWER_ATTEMPTS - 1):
+        try:
+            answer = api.json(path)
+            if complete(answer):
+                return answer, True
+        except ApiError:
+            pass
+        time.sleep(ANSWER_DELAY_SECONDS)
+    answer = api.json(path)
+    return answer, complete(answer)
+
+
+def listed(answer: object, name: str) -> list[dict]:
+    """The items with an id under ``name`` in an answer of GitHub that lists runs, jobs or artifacts."""
+    items = answer.get(name) if isinstance(answer, dict) else None
+    return [item for item in items if isinstance(item, dict) and isinstance(item.get("id"), int)] if isinstance(items, list) else []
+
+
+def total_count(answer: object) -> int:
+    total = answer.get("total_count") if isinstance(answer, dict) else None
+    return total if isinstance(total, int) else 0
+
+
+def full_page(answer: object, name: str, per_page: int, page: int = 1) -> bool:
+    """Whether a page lists something, and as many items as its total count promises."""
+    return len(listed(answer, name)) >= max(1, min(per_page, total_count(answer) - (page - 1) * per_page))
+
+
+# --- the last passed commit -----------------------------------------------------------------------------------
+
+
+def default_branch_commit(run: dict) -> str | None:
+    """The commit that a workflow run on the default branch counts for, or None when it counts for none: a push run
+    counts for its head commit and a dispatch run for the commit in its title. A cancelled run counts for no commit,
+    and neither does a run of any other event, such as a full recording."""
+    if run.get("conclusion") == "cancelled":
+        return None
+    if run.get("event") == "push":
+        return run.get("head_sha")
+    if run.get("event") == "repository_dispatch":
+        named = DISPATCH_TITLE.fullmatch(str(run.get("display_title")))
+        return named.group(1) if named else None
+    return None
+
+
+def run_verdict(api: Api, run_id: int) -> str | None:
+    """The conclusion of the verdict job in the latest attempt of a completed run, or None when it gave no verdict."""
+    page = 1
+    while True:
+        path = f"actions/runs/{run_id}/jobs?per_page={JOBS_PER_PAGE}&page={page}"
+        answer, complete = ask(api, path, lambda answer: full_page(answer, "jobs", JOBS_PER_PAGE, page))
+        for job in listed(answer, "jobs"):
+            if str(job.get("name")).rsplit(" / ", 1)[-1] == VERDICT_JOB:
+                return job.get("conclusion") if job.get("conclusion") in ("success", "failure") else None
+        if not complete:
+            raise ApiError(f"GET {path} stayed incomplete")
+        if page * JOBS_PER_PAGE >= total_count(answer):
+            return None
+        page += 1
+
+
+def last_passed_commit(root: Path, api: Api, workflow: str, branch: str, landing: str, own_run: int) -> tuple[LastPassed | None, dict[str, str]]:
+    """The newest commit at or before ``landing`` whose newest verdict on ``branch`` is green, with the fallbacks of
+    the search. ``own_run`` is the run that asks: a list that should hold it and does not is incomplete, unless it
+    already shows a finished run of the landing base."""
+    history = git(root, "rev-list", "--topo-order", landing)
+    if history.returncode != 0:
+        return None, {"unreadable-default-branch-runs": f"the commits before {landing} could not be listed: {history.stderr.strip()}"}
+    age = {commit: index for index, commit in enumerate(history.stdout.split())}
+    fallbacks: dict[str, str] = {}
+    red: set[str] = set()
+    first_call, page = api.calls, 1
+
+    def complete(answer: object) -> bool:
+        runs = listed(answer, "workflow_runs")
+        if not full_page(answer, "workflow_runs", RUNS_PER_PAGE, page):
+            return False
+        return (page > 1 or own_run <= min(run["id"] for run in runs) or any(run["id"] == own_run for run in runs)
+                or any(run.get("status") == "completed" and default_branch_commit(run) == landing for run in runs))
+
+    def exhausted() -> bool:
+        return api.calls - first_call >= LAST_PASSED_REQUESTS
+
+    limit = {"last-passed-commit-limit": f"no passed commit at or before {landing} was found within {LAST_PASSED_REQUESTS} requests"}
+    try:
+        while not exhausted():
+            answer, whole = ask(api, f"actions/workflows/{urllib.parse.quote(workflow)}/runs?branch={urllib.parse.quote(branch, safe='')}"
+                                     f"&per_page={RUNS_PER_PAGE}&page={page}", complete)
+            if not whole:
+                fallbacks["incomplete-default-branch-runs"] = f"GitHub's list of the runs of `{workflow}` on `{branch}` stayed empty or incomplete"
+            candidates = sorted((age[commit], -run["id"], commit) for run in listed(answer, "workflow_runs")
+                                if run.get("conclusion") in VERDICT_RUN_CONCLUSIONS and (commit := default_branch_commit(run)) in age)
+            for _, negative_id, commit in candidates:
+                if commit in red:
+                    continue
+                if exhausted():
+                    return None, fallbacks | limit
+                verdict = run_verdict(api, -negative_id)
+                if verdict == "success":
+                    return LastPassed(commit, -negative_id), fallbacks
+                if verdict == "failure":
+                    red.add(commit)
+            if page * RUNS_PER_PAGE >= total_count(answer):
+                return None, fallbacks
+            page += 1
+    except ApiError as error:
+        return None, fallbacks | {"unreadable-default-branch-runs": f"the last passed commit could not be looked up: {error}"}
+    return None, fallbacks | limit
 
 
 # --- the push lookup and structured tested state --------------------------------------------------------------
@@ -257,34 +392,67 @@ def landing_base(root: Path, sha: str, before: str | None) -> str | None:
     return commit_id(root, f"{sha}^1")
 
 
-def lookup(root: Path, api: Api, workflow: str, sha: str, before: str | None = None, run_attempt: int = 1,
-           default_record: Path | None = None) -> Lookup:
-    """The case of a pushed commit. ``workflow`` is the file name of the calling workflow, whose last successful
-    non-edited pull-request run uploaded a structured ``tested-state`` artifact. For a behind merge, ``default_record``
-    decides whether the landing base has passed. Never reads job logs and never skips on a failed request."""
+def lookup(root: Path, api: Api, workflow: str, branch: str, sha: str, own_run: int, before: str | None = None,
+           run_attempt: int = 1) -> Lookup:
+    """The case of a pushed commit and the last passed commit on ``branch``, the default branch. ``workflow`` is the
+    file name of the calling workflow and ``own_run`` its current run. Never reads job logs and never skips on a failed
+    request."""
     landing = landing_base(root, sha, before)
+    found = pull_request_case(root, api, workflow, sha, landing, run_attempt)
+    if landing is None:
+        return found
+    passed, fallbacks = last_passed_commit(root, api, workflow, branch, landing, own_run)
+    found = replace(found, last_passed=passed, fallbacks=found.fallbacks | fallbacks)
+    if found.case == "behind" and not found.landing_base_passed and not fallbacks:
+        found = replace(found, fallbacks={"unpassed-landing-base": f"the landing base {landing} has not passed; {last_passed_text(found)}"})
+    return found
+
+
+def last_passed_text(found: Lookup) -> str:
+    if found.last_passed is None:
+        return "no last passed commit was found"
+    return f"the last passed commit is {found.last_passed.commit}, which passed in run {found.last_passed.run}"
+
+
+def pushed_pull_request(pulls: object, sha: str) -> dict | None:
+    """The pull request that ``sha`` merged, from the answer of ``commits/<sha>/pulls``."""
+    items = [item for item in pulls if isinstance(item, dict)] if isinstance(pulls, list) else []
+    return next((item for item in items if item.get("merge_commit_sha") == sha), items[0] if items else None)
+
+
+def names_head(pull: dict | None) -> bool:
+    return (pull is not None and isinstance(pull.get("number"), int) and not isinstance(pull.get("number"), bool)
+            and isinstance((pull.get("head") or {}).get("sha"), str))
+
+
+def pull_request_case(root: Path, api: Api, workflow: str, sha: str, landing: str | None, run_attempt: int) -> Lookup:
+    """The case of a pushed commit from its pull request, whose last successful non-edited run of ``workflow`` uploaded
+    a structured ``tested-state`` artifact."""
     if run_attempt > 1:
         return Lookup("own", sha, landing, f"attempt {run_attempt} is a re-run, which selects over the push's own changed files")
+
+    def own(reason: str, fallback: str) -> Lookup:
+        return Lookup("own", sha, landing, reason, fallbacks={fallback: reason})
+
     try:
-        pulls = api.json(f"commits/{sha}/pulls")
+        pulls, _ = ask(api, f"commits/{sha}/pulls", lambda answer: names_head(pushed_pull_request(answer, sha)))
     except ApiError as error:
-        return Lookup("own", sha, landing, f"the pull request of {sha} could not be looked up: {error}", fallback="push-lookup-api-error")
-    if not isinstance(pulls, list) or not pulls:
-        return Lookup("own", sha, landing, f"{sha} belongs to no pull request")
-    pull = next((item for item in pulls if isinstance(item, dict) and item.get("merge_commit_sha") == sha), pulls[0])
-    number, head = pull.get("number"), (pull.get("head") or {}).get("sha")
-    if not isinstance(number, int) or isinstance(number, bool) or not isinstance(head, str):
-        return Lookup("own", sha, landing, f"the pull request of {sha} names no head commit", fallback="unreadable-pr-record")
+        return own(f"the pull request of {sha} could not be looked up: {error}", "push-lookup-api-error")
+    pull = pushed_pull_request(pulls, sha)
+    if pull is None:
+        return own(f"GitHub names no pull request of {sha}", "no-pull-request")
+    if not names_head(pull):
+        return own(f"the pull request of {sha} names no head commit", "unreadable-pr-record")
+    number, head = pull["number"], pull["head"]["sha"]
 
-    def fallback_result(reason: str, fb: str, **found) -> Lookup:
-        return Lookup("pull-request", sha, landing, reason, number, **found, fallback=fb)
+    def fallback_result(reason: str, fallback: str, **found) -> Lookup:
+        return Lookup("pull-request", sha, landing, reason, number, **found, fallbacks={fallback: reason})
 
     try:
-        runs_doc = api.json(f"actions/workflows/{urllib.parse.quote(workflow)}/runs?head_sha={head}&event=pull_request&status=success&per_page=20")
-        raw_runs = runs_doc.get("workflow_runs") if isinstance(runs_doc, dict) else None
-        runs = [item for item in (raw_runs or []) if isinstance(item, dict)
-                and isinstance(item.get("id"), int) and not isinstance(item.get("id"), bool)
-                and item.get("conclusion") != "cancelled"]
+        runs_doc, _ = ask(api, f"actions/workflows/{urllib.parse.quote(workflow)}/runs?head_sha={head}&event=pull_request&status=success"
+                               f"&per_page={PULL_REQUEST_RUNS_PER_PAGE}",
+                          lambda answer: full_page(answer, "workflow_runs", PULL_REQUEST_RUNS_PER_PAGE))
+        runs = [item for item in listed(runs_doc, "workflow_runs") if item.get("conclusion") != "cancelled"]
         if not runs:
             return fallback_result(f"pull request #{number} has no successful run of `{workflow}` on its head {head}", "no-passed-pr-run")
         chosen_run: int | None = None
@@ -318,18 +486,7 @@ def lookup(root: Path, api: Api, workflow: str, sha: str, before: str | None = N
                       f"the tree of {sha} equals the tested tree of {full}, which passed in run {chosen_run} of pull request #{number}",
                       number, **found)
     if landing is not None and base != landing and git(root, "merge-base", "--is-ancestor", base, landing).returncode == 0:
-        default_rec, default_fb, default_detail = read_default_record(default_record)
-        if default_rec is not None and default_rec.commit == landing:
-            return Lookup("behind", sha, landing,
-                          f"pull request #{number} was tested on {base} and landed on {landing}, which passed in run {default_rec.run_id}",
-                          number, **found, landing_base_passed=True)
-        if default_rec is not None:
-            return Lookup("behind", sha, landing,
-                          f"pull request #{number} was tested on {base} and landed on {landing}, which has not passed (last passed default-branch commit is {default_rec.commit} in run {default_rec.run_id})",
-                          number, **found, landing_base_passed=False, fallback="unpassed-landing-base")
-        return Lookup("behind", sha, landing,
-                      f"pull request #{number} was tested on {base} and landed on {landing}, and {default_detail}",
-                      number, **found, landing_base_passed=False, fallback=default_fb)
+        return Lookup("behind", sha, landing, f"pull request #{number} was tested on {base} and landed on {landing}", number, **found)
     return fallback_result(f"the tree of {sha} differs from the tested tree of {full}, and its tested base {base} is no earlier commit of the landing base",
                            "tested-tree-differs", tested_merge=full, tested_base=base)
 
@@ -446,13 +603,14 @@ def shared_markdown(found: SharedLookup, push: Lookup | None = None) -> str:
 
 
 def lookup_markdown(found: Lookup) -> str:
-    if found.case == "behind" and found.landing_base_passed is not True:
+    if found.case == "behind" and not found.landing_base_passed:
         prefix = "Everything the newer base can affect runs: "
     else:
         text = {"identical": "No suite runs: ", "behind": "Only units that both sides affect run: ",
                 "pull-request": "The selection runs over the pull request's files: ", "own": "The selection runs over the push's own changed files: "}
         prefix = text[found.case]
-    return f"## Push lookup\n\n{prefix}{found.reason}.\n"
+    text = last_passed_text(found)
+    return f"## Push lookup\n\n{prefix}{found.reason}.\n\n{text[0].upper()}{text[1:]}.\n"
 
 
 # --- the reuse key --------------------------------------------------------------------------------------------

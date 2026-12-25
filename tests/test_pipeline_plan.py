@@ -706,6 +706,10 @@ class PushLookupPlanTests(PipelineFixture):
                 outcome = self.plan("--lookup", lookup)
                 self.assertEqual(0, outcome.status, outcome.summary)
                 self.assertIs(False, outcome.plan["parts"]["fixture-test"]["run"])
+        lookup = self.write_lookup({"case": "own", "head": head, "landing_base": base, "reason": "fallback",
+                                    "fallbacks": {"no-pull-request": "no pull request"}})
+        self.assertEqual({"no-pull-request": 1}, self.plan("--lookup", lookup).plan["fallbacks"],
+                         "without a suite selection the plan counts the lookup's fallbacks")
         lookup = self.write_lookup({"case": "own", "head": head, "landing_base": None, "reason": "no landing base"})
         outcome = self.plan("--lookup", lookup)
         self.assertEqual(0, outcome.status, outcome.summary)

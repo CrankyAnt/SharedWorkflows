@@ -1187,13 +1187,14 @@ def parse_arguments(argv: list[str]) -> argparse.Namespace:
                            help="a pinned tool that the configuration file names under pinned-tools (repeatable)")
     selecting.add_argument("--pins", type=Path, help="the pins file that holds the version of each pinned tool; needed with --pinned-tool")
     selecting.add_argument("--unit-decisions", type=Path, help="write the per-unit run/skip/reused decisions as JSON for plan.py")
-    looking = commands.add_parser("lookup", help="find the tested tree of a pushed commit's pull request")
+    looking = commands.add_parser("lookup", help="find the tested tree of a pushed commit's pull request and the last passed commit")
     looking.add_argument("--root", type=Path, required=True)
     looking.add_argument("--sha", required=True, help="the pushed commit, or client_payload.sha of a dependabot-merged run")
     looking.add_argument("--before", default="", help="the previous head of the push; empty for a dispatch run")
     looking.add_argument("--workflow", required=True, help="the calling workflow: its repository path, or github.workflow_ref")
     looking.add_argument("--run-attempt", type=int, default=1, help="github.run_attempt")
-    looking.add_argument("--default-record", type=Path, help="the restored default-branch record; used to check whether the landing base passed")
+    looking.add_argument("--run-id", type=int, required=True, help="github.run_id")
+    looking.add_argument("--branch", required=True, help="the default branch")
     looking.add_argument("--output", type=Path, required=True, help="write the lookup as JSON to this file")
     looking.add_argument("--summary", type=Path, help="append the Markdown summary to this file")
     writing_state = commands.add_parser("tested-state", help="write the structured tested-state JSON of a pull-request merge checkout")
@@ -1292,19 +1293,17 @@ def run_select(options: argparse.Namespace) -> int:
     if options.lookup is not None:
         with record_errors() as reuse:
             found = reuse.read_lookup(options.lookup)
-        if found.fallback:
-            count_fallback(found.fallback, emit=False)
+        for reason in found.fallbacks:
+            count_fallback(reason, emit=False)
         if found.case == "identical":
             identical = True
             changed, selection = [], identical_selection(suite_list, f"the tree equals the tested tree that passed on pull request #{found.pull_request}")
         elif found.case == "behind":
             sides = [selection_between(options, root, tracked, suite_list, found.landing_base, found.head),
                      selection_between(options, root, tracked, suite_list, found.tested_base, found.landing_base)]
-            if found.landing_base_passed is True:
+            if found.landing_base_passed:
                 changed, selection = sides[0][0], both_sides(sides[0][1], sides[1][1])
             else:
-                if not found.fallback:
-                    count_fallback("unpassed-landing-base", f"landing base {found.landing_base} has no passed default-branch record")
                 changed, selection = sides[1][0], unpassed_base_selection(sides[0][1], sides[1][1])
         else:
             changed, selection = selection_between(options, root, tracked, suite_list, found.landing_base or "", found.head)
@@ -1405,7 +1404,7 @@ def run_select(options: argparse.Namespace) -> int:
     if sides is not None:
         if sides[0][1].undetermined is not None or sides[1][1].undetermined is not None:
             steps = {name: "run" for name in options.language_step}
-        elif found is not None and found.landing_base_passed is True:
+        elif found is not None and found.landing_base_passed:
             steps = {name: "run" if (name in selection.started or all(language_steps([name], side, files)[name] == "run" for files, side in sides)) else "skip"
                      for name in options.language_step}
         else:
@@ -1680,13 +1679,13 @@ def write_selection(options: argparse.Namespace, suite_list: SuiteList, selectio
 def run_lookup(options: argparse.Namespace) -> int:
     import reuse
 
-    found = reuse.lookup(options.root.resolve(), reuse.environment_api(), Path(workflow_path(options.workflow)).name, options.sha,
-                         options.before, options.run_attempt, options.default_record)
+    found = reuse.lookup(options.root.resolve(), reuse.environment_api(), Path(workflow_path(options.workflow)).name, options.branch,
+                         options.sha, options.run_id, options.before, options.run_attempt)
     options.output.parent.mkdir(parents=True, exist_ok=True)
     options.output.write_text(json.dumps(found.document(), indent=2) + "\n", encoding="utf-8")
-    if found.fallback:
-        print(reuse.fallback_notice(found.fallback, found.reason))
-    print(f"{found.case}: {found.reason}")
+    for reason, detail in found.fallbacks.items():
+        print(reuse.fallback_notice(reason, detail))
+    print(f"{found.case}: {found.reason}; {reuse.last_passed_text(found)}")
     if options.summary is not None:
         with options.summary.open("a", encoding="utf-8") as handle:
             handle.write(reuse.lookup_markdown(found))

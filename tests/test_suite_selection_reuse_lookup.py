@@ -31,6 +31,7 @@ class RecordedApi:
 
     def __init__(self) -> None:
         self.responses: dict[str, tuple[int, bytes, dict[str, str]]] = {}
+        self.later: dict[str, list[tuple[int, bytes, dict[str, str]]]] = {}  # the answers after the first, by path
         self.requests: list[tuple[str, str | None]] = []
         api = self
 
@@ -38,6 +39,8 @@ class RecordedApi:
             def do_GET(self) -> None:
                 api.requests.append((self.path, self.headers.get("Authorization")))
                 status, body, headers = api.responses.get(self.path, NOT_FOUND)
+                if api.later.get(self.path):
+                    api.responses[self.path] = api.later[self.path].pop(0)
                 commit = self.path.removeprefix("/repos/owner/repository/git/commits/")
                 if commit != self.path and not FULL_ID.fullmatch(commit):
                     status, body, headers = NOT_FOUND
@@ -64,6 +67,12 @@ class RecordedApi:
         if request_id:
             headers["X-GitHub-Request-Id"] = request_id
         self.responses["/repos/owner/repository/" + path] = (200, json.dumps(document).encode(), headers)
+
+    def first_answer(self, path: str, document) -> None:
+        """Answer ``path`` once with ``document``, or with a server error for None, before its recorded answer."""
+        full = "/repos/owner/repository/" + path
+        self.later.setdefault(full, []).insert(0, self.responses[full])
+        self.responses[full] = (502, b"", {}) if document is None else (200, json.dumps(document).encode(), {})
 
     def log(self, job: int, text: str) -> None:
         # The job-log endpoint redirects to a storage URL, which must be read without the token.
@@ -144,6 +153,7 @@ class PushLookupTests(FixtureRepository):
 
     NUMBER = 7
     RUN = 4100
+    OWN_RUN = 5900
     ARTIFACT = 4300
     DIGESTS = {"language:python": "e" * 64, "platform:linux": "c" * 64, "platform:windows": "d" * 64}
 
@@ -204,16 +214,36 @@ class PushLookupTests(FixtureRepository):
             self.api.json(f"actions/runs/{self.RUN}/artifacts?name=tested-state", {"total_count": 0, "artifacts": []})
         self.api.json(f"git/commits/{self.merge}", {"sha": self.merge, "tree": {"sha": tree},
                                                     "parents": [{"sha": sha} for sha in (parents or [self.base, self.pr_head])]})
+        self.branch_runs(self.own_run(), self.branch_run(5100, self.base))
 
-    def lookup(self, sha: str, before: str, attempt: int = 1, default_record: Path | None = None) -> tuple[dict, str]:
+    def branch_runs(self, *runs: dict, page: int = 1, total: int | None = None) -> None:
+        """Serve one page of the workflow's runs on the default branch, and the jobs of each."""
+        for run in runs:
+            if "jobs" in run:
+                self.api.json(f"actions/runs/{run['id']}/jobs?per_page=100&page=1", {"total_count": len(run["jobs"]), "jobs": run["jobs"]})
+        self.api.json(f"actions/workflows/validate.yml/runs?branch=main&per_page=30&page={page}",
+                      {"total_count": len(runs) if total is None else total, "workflow_runs": list(runs)})
+
+    def branch_run(self, run: int, commit: str, verdict: str | None = "success", **fields) -> dict:
+        """A run on the default branch with its jobs; ``verdict`` is the conclusion of its verdict job, None without one."""
+        jobs = [{"id": 1, "name": "ci / plan", "status": "completed", "conclusion": "success"}]
+        if verdict is not None:
+            jobs.append({"id": 2, "name": "ci / verdict", "status": "completed", "conclusion": verdict})
+        return {"id": run, "jobs": jobs, "event": "push", "head_sha": commit, "status": "completed", "display_title": "a landing",
+                "conclusion": "success" if verdict == "success" else "failure"} | fields
+
+    def own_run(self) -> dict:
+        return {"id": self.OWN_RUN, "event": "push", "head_sha": self.pushed, "status": "in_progress", "conclusion": None,
+                "display_title": "the landing"}
+
+    def lookup(self, sha: str, before: str, attempt: int = 1) -> tuple[dict, str]:
         output = self.root.parent / "lookup.json"
         printed = io.StringIO()
         environment = {"GITHUB_API_URL": self.api.url, "GITHUB_REPOSITORY": "owner/repository", "GITHUB_TOKEN": "token-for-the-test"}
-        extra = ["--default-record", str(default_record)] if default_record is not None else []
-        with mock.patch.dict(os.environ, environment), redirect_stdout(printed):
+        with mock.patch.dict(os.environ, environment), mock.patch.object(reuse.time, "sleep"), redirect_stdout(printed):
             code = suite_selection.main(["lookup", "--root", str(self.root), "--sha", sha, "--before", before,
                                          "--workflow", "owner/repository/.github/workflows/validate.yml@refs/heads/main",
-                                         "--run-attempt", str(attempt), *extra, "--output", str(output)])
+                                         "--branch", "main", "--run-id", str(self.OWN_RUN), "--run-attempt", str(attempt), "--output", str(output)])
         self.assertEqual(code, 0)
         return json.loads(output.read_text(encoding="utf-8")), printed.getvalue()
 
@@ -251,7 +281,7 @@ class PushLookupTests(FixtureRepository):
         self.assertEqual(found["case"], "identical", found)
         self.assertEqual((found["pull_request"], found["tested_merge"], found["tested_base"], found["tested_run"], found["tested_digests"]),
                          (self.NUMBER, self.merge, self.base, self.RUN, self.DIGESTS))
-        self.assertIsNone(found["fallback"])
+        self.assertEqual({}, found["fallbacks"])
         paths = [path for path, _ in self.api.requests]
         self.assertEqual(paths, [
             f"/repos/owner/repository/commits/{self.pushed}/pulls",
@@ -260,8 +290,10 @@ class PushLookupTests(FixtureRepository):
             f"/repos/owner/repository/actions/artifacts/{self.ARTIFACT}/zip",
             f"/artifact-storage/{self.ARTIFACT}",
             f"/repos/owner/repository/git/commits/{self.merge}",
+            "/repos/owner/repository/actions/workflows/validate.yml/runs?branch=main&per_page=30&page=1",
+            "/repos/owner/repository/actions/runs/5100/jobs?per_page=100&page=1",
         ])
-        self.assertFalse(any("/logs" in path or "/jobs" in path for path in paths), "push lookup reads no job logs")
+        self.assertFalse(any("/logs" in path for path in paths), "push lookup reads no job logs")
         tokens = dict(self.api.requests)
         self.assertEqual(tokens[f"/repos/owner/repository/commits/{self.pushed}/pulls"], "Bearer token-for-the-test")
         self.assertIsNone(tokens[f"/artifact-storage/{self.ARTIFACT}"], "the redirected artifact archive is read without the token")
@@ -298,7 +330,7 @@ class PushLookupTests(FixtureRepository):
                 self.record(**kwargs)
                 found, printed = self.lookup(self.pushed, self.base)
                 self.assertEqual("pull-request", found["case"], found)
-                self.assertEqual(expected_fallback, found["fallback"], found)
+                self.assertEqual([expected_fallback], list(found["fallbacks"]), found)
                 self.assertIn(f"::notice title=ci-fallback::{expected_fallback}:", printed)
                 lookup = self.root.parent / "lookup.json"
                 lookup.write_text(json.dumps(found), encoding="utf-8")
@@ -329,10 +361,11 @@ class PushLookupTests(FixtureRepository):
         # Main passed under old DIGESTS, while the PR was tested under pr_digests (e.g. a PR changing the recorder).
         default_rec = self.write_default_record(moved, run_id=5200, digests=self.DIGESTS)
         self.record(digests=pr_digests)
-        found, printed = self.lookup(self.pushed, moved, default_record=default_rec)
-        self.assertEqual(("behind", self.base, moved, True, self.RUN, pr_digests, None),
-                         (found["case"], found["tested_base"], found["landing_base"], found["landing_base_passed"],
-                          found["tested_run"], found["tested_digests"], found["fallback"]), found)
+        self.branch_runs(self.own_run(), self.branch_run(5200, moved), self.branch_run(5100, self.base))
+        found, printed = self.lookup(self.pushed, moved)
+        self.assertEqual(("behind", self.base, moved, {"commit": moved, "run": 5200}, self.RUN, pr_digests, {}),
+                         (found["case"], found["tested_base"], found["landing_base"], found["last_passed"],
+                          found["tested_run"], found["tested_digests"], found["fallbacks"]), found)
         self.assertNotIn("::notice title=ci-fallback::", printed)
         lookup = self.root.parent / "lookup.json"
         lookup.write_text(json.dumps(found), encoding="utf-8")
@@ -352,15 +385,16 @@ class PushLookupTests(FixtureRepository):
         moved = self.commit("main moves", {"src/moved.py": "moved v2\n"})
         self.pushed = self.squash_onto(moved)
         self.record(digests=self.DIGESTS)
-        # Default-branch record is still at self.base (moved has NOT passed yet!), or missing/evicted.
-        for label, default_rec, expected_fb in (
-                ("stale default record", self.write_default_record(self.base, run_id=5100), "unpassed-landing-base"),
-                ("missing default record", self.root.parent / "absent-default.json", "missing-default-branch-record")):
+        self.branch_runs(self.own_run(), self.branch_run(5200, moved, "failure"), self.branch_run(5100, self.base))
+        for label, default_rec, expected in (
+                ("stale default record", self.write_default_record(self.base, run_id=5100), {"unpassed-landing-base": 1}),
+                ("missing default record", self.root.parent / "absent-default.json",
+                 {"missing-default-branch-record": 1, "unpassed-landing-base": 1})):
             with self.subTest(case=label):
-                found, lookup_printed = self.lookup(self.pushed, moved, default_record=default_rec)
-                self.assertEqual(("behind", False, expected_fb),
-                                 (found["case"], found["landing_base_passed"], found["fallback"]), found)
-                self.assertIn(f"::notice title=ci-fallback::{expected_fb}:", lookup_printed)
+                found, lookup_printed = self.lookup(self.pushed, moved)
+                self.assertEqual(("behind", {"commit": self.base, "run": 5100}, ["unpassed-landing-base"]),
+                                 (found["case"], found["last_passed"], list(found["fallbacks"])), found)
+                self.assertIn("::notice title=ci-fallback::unpassed-landing-base:", lookup_printed)
                 lookup = self.root.parent / "lookup.json"
                 lookup.write_text(json.dumps(found), encoding="utf-8")
                 shared = self.root.parent / "shared.json"
@@ -370,18 +404,18 @@ class PushLookupTests(FixtureRepository):
                                           "--default-record", str(default_rec), "--output", str(shared)])
                 unit_decisions = self.root.parent / "unit-decisions.json"
                 outputs, _, _ = self.select("--lookup", str(lookup), "--shared-lookup", str(shared),
-                                            "--unit-decisions", str(unit_decisions))
+                                            "--default-record", str(default_rec), "--unit-decisions", str(unit_decisions))
                 self.assertEqual({"pr-only": "skip", "both": "run", "main-only": "run", "per-entry": "skip", "windows": "skip"},
                                  json.loads(outputs["suites"]),
                                  "nothing the unpassed newer base can affect (both, main-only) is taken over")
-                self.assertEqual({expected_fb: 1}, json.loads(unit_decisions.read_text(encoding="utf-8"))["fallbacks"])
+                self.assertEqual(expected, json.loads(unit_decisions.read_text(encoding="utf-8"))["fallbacks"])
 
     def test_a_push_without_a_pull_request_selects_over_its_own_changed_files(self) -> None:
         self.pushed = self.commit("direct push", {"src/moved.py": "moved v3\n"})
         self.record(pulls=[])
         found, _ = self.lookup(self.pushed, self.base)
-        self.assertEqual((found["case"], found["pull_request"], found["fallback"]), ("own", None, None), found)
-        self.assertEqual(len(self.api.requests), 1)
+        self.assertEqual((found["case"], found["pull_request"], list(found["fallbacks"]), found["last_passed"]),
+                         ("own", None, ["no-pull-request"], {"commit": self.base, "run": 5100}), found)
         lookup = self.root.parent / "lookup.json"
         lookup.write_text(json.dumps(found), encoding="utf-8")
         outputs, _, _ = self.select("--lookup", str(lookup))
@@ -396,12 +430,13 @@ class PushLookupTests(FixtureRepository):
         self.assertEqual(self.api.requests[0][0], f"/repos/owner/repository/commits/{self.pushed}/pulls")
         self.assertNotIn(later, " ".join(path for path, _ in self.api.requests))
 
-    def test_a_re_run_of_a_push_makes_no_lookup_and_selects_over_its_own_changed_files(self) -> None:
+    def test_a_re_run_of_a_push_reads_no_pull_request_and_selects_over_its_own_changed_files(self) -> None:
         self.pushed = self.squash_onto(self.base)
         self.record()
         found, _ = self.lookup(self.pushed, self.base, attempt=2)
-        self.assertEqual((found["case"], found["landing_base"]), ("own", self.base), found)
-        self.assertEqual(self.api.requests, [])
+        self.assertEqual((found["case"], found["landing_base"], found["last_passed"], found["fallbacks"]),
+                         ("own", self.base, {"commit": self.base, "run": 5100}, {}), found)
+        self.assertFalse(any("/pulls" in path for path, _ in self.api.requests))
         lookup = self.root.parent / "lookup.json"
         lookup.write_text(json.dumps(found), encoding="utf-8")
         outputs, _, _ = self.select("--lookup", str(lookup))
@@ -411,9 +446,109 @@ class PushLookupTests(FixtureRepository):
         self.pushed = self.squash_onto(self.base)
         self.api.close()
         found, printed = self.lookup(self.pushed, self.base)
-        self.assertEqual(("own", "push-lookup-api-error"), (found["case"], found["fallback"]))
+        self.assertEqual(("own", None, ["push-lookup-api-error", "unreadable-default-branch-runs"]),
+                         (found["case"], found["last_passed"], list(found["fallbacks"])))
         self.assertIn("could not be looked up", found["reason"])
         self.assertIn("::notice title=ci-fallback::push-lookup-api-error:", printed)
+        self.assertIn("::notice title=ci-fallback::unreadable-default-branch-runs:", printed)
+
+    PULLS = "commits/{pushed}/pulls"
+    BRANCH_RUNS = "actions/workflows/validate.yml/runs?branch=main&per_page=30&page=1"
+
+    def landings(self) -> tuple[str, str, str]:
+        """Three commits on main after the base, and a direct push on top of them."""
+        first, second, third = (self.commit(name, {"src/moved.py": name + "\n"}) for name in ("first", "second", "third"))
+        self.pushed = self.commit("direct push", {"README.md": "pushed\n"})
+        self.record(pulls=[])
+        return first, second, third
+
+    def last_passed(self, landing: str) -> tuple[str | None, list[str]]:
+        found, _ = self.lookup(self.pushed, landing)
+        return (found["last_passed"] or {}).get("commit"), [reason for reason in found["fallbacks"] if reason != "no-pull-request"]
+
+    def test_the_last_passed_commit_is_the_newest_one_whose_own_run_gave_a_green_verdict(self) -> None:
+        first, second, third = self.landings()
+        dispatched = {"event": "repository_dispatch", "head_sha": self.pushed}
+        green = self.branch_run
+        base = green(5001, self.base)
+        for label, runs, expected in (
+                ("the landing base passed", [green(5030, third), green(5020, second)], third),
+                ("a red landing base", [self.branch_run(5030, third, "failure"), green(5020, second)], second),
+                ("two landings after a red one", [self.branch_run(5030, third, "failure"), self.branch_run(5020, second, "failure"),
+                                                  green(5010, first)], first),
+                ("a landing base without a run", [green(5020, second)], second),
+                ("an unfinished landing base", [green(5030, third, status="in_progress", conclusion=None), green(5020, second)], second),
+                ("a cancelled run", [green(5030, third, conclusion="cancelled"), green(5020, second)], second),
+                ("a red run whose verdict was green", [green(5030, third, conclusion="failure")], third),
+                ("a green run without a verdict", [self.branch_run(5030, third, None, conclusion="success"), green(5020, second)], second),
+                ("a skipped verdict", [self.branch_run(5030, third, "skipped", conclusion="success"), green(5020, second)], second),
+                ("a dispatch run for the commit in its title", [green(5030, third, **dispatched, display_title=f"dependabot-merged {second}")], second),
+                ("a dispatch run whose title names no commit",
+                 [green(5030, third, **dispatched | {"head_sha": third}, display_title="dependabot-merged")], self.base),
+                ("a full recording", [green(5030, third, event="workflow_dispatch"), green(5029, third, event="schedule")], self.base),
+                ("a pull request from a branch of the same name", [green(5030, third, event="pull_request")], self.base),
+                ("a run listed after that of an older commit", [green(5040, first), green(5030, third)], third),
+                ("a second run that turned red", [self.branch_run(5031, third, "failure"), green(5030, third), green(5020, second)], second),
+                ("a commit after the landing base", [green(5050, self.pushed), green(5020, second)], second)):
+            with self.subTest(case=label):
+                self.branch_runs(self.own_run(), *runs, base)
+                self.assertEqual((expected, []), self.last_passed(third))
+
+    def test_no_green_run_names_no_last_passed_commit(self) -> None:
+        _, _, third = self.landings()
+        self.branch_runs(self.own_run(), self.branch_run(5030, third, "failure"), self.branch_run(5001, self.base, "failure"))
+        self.assertEqual((None, []), self.last_passed(third))
+
+    def test_the_search_for_the_last_passed_commit_continues_on_the_next_page_and_ends_at_its_request_limit(self) -> None:
+        _, second, third = self.landings()
+        red = [self.branch_run(5100 - number, third, "failure", conclusion="cancelled") for number in range(29)]
+        self.branch_runs(self.own_run(), *red, total=31)
+        self.branch_runs(self.branch_run(5001, second), page=2, total=31)
+        self.assertEqual((second, []), self.last_passed(third))
+        with mock.patch.object(reuse, "LAST_PASSED_REQUESTS", 2):
+            self.assertEqual((None, ["last-passed-commit-limit"]), self.last_passed(third))
+
+    def test_an_empty_or_incomplete_answer_is_asked_again(self) -> None:
+        self.pushed = self.squash_onto(self.base)
+        head_runs = f"actions/workflows/validate.yml/runs?head_sha={self.pr_head}&event=pull_request&status=success&per_page=20"
+        nothing = {"total_count": 0, "workflow_runs": []}
+        green = self.branch_run(5100, self.base)
+        for label, path, answer in (
+                ("no pull request", self.PULLS.format(pushed=self.pushed), []),
+                ("a failed pull request lookup", self.PULLS.format(pushed=self.pushed), None),
+                ("no run of the pull request", head_runs, nothing),
+                ("no run on the default branch", self.BRANCH_RUNS, nothing),
+                ("fewer runs than counted", self.BRANCH_RUNS, {"total_count": 2, "workflow_runs": [self.own_run()]}),
+                ("a list without the run that asks", self.BRANCH_RUNS,
+                 {"total_count": 1, "workflow_runs": [green | {"status": "in_progress", "conclusion": None}]}),
+                ("a failed list", self.BRANCH_RUNS, None),
+                ("no job", "actions/runs/5100/jobs?per_page=100&page=1", {"total_count": 0, "jobs": []})):
+            with self.subTest(case=label):
+                self.record()
+                self.api.first_answer(path, answer)
+                found, printed = self.lookup(self.pushed, self.base)
+                self.assertEqual(("identical", {"commit": self.base, "run": 5100}, {}),
+                                 (found["case"], found["last_passed"], found["fallbacks"]), found)
+                self.assertNotIn("ci-fallback", printed)
+
+    def test_an_answer_that_stays_empty_or_incomplete_counts_its_own_fallback(self) -> None:
+        self.pushed = self.squash_onto(self.base)
+        green = self.branch_run(5100, self.base)
+        jobs = "actions/runs/5100/jobs?per_page=100&page=1"
+        passed = {"commit": self.base, "run": 5100}
+        for label, path, answer, last_passed, fallback in (
+                ("no run", self.BRANCH_RUNS, {"total_count": 0, "workflow_runs": []}, None, "incomplete-default-branch-runs"),
+                ("fewer runs than counted", self.BRANCH_RUNS, {"total_count": 3, "workflow_runs": [self.own_run(), green]}, passed,
+                 "incomplete-default-branch-runs"),
+                ("no job", jobs, {"total_count": 0, "jobs": []}, None, "unreadable-default-branch-runs"),
+                ("no JSON object", self.BRANCH_RUNS, "", None, "incomplete-default-branch-runs")):
+            with self.subTest(case=label):
+                self.record()
+                self.api.json(path, answer)
+                found, printed = self.lookup(self.pushed, self.base)
+                self.assertEqual(("identical", last_passed, [fallback]),
+                                 (found["case"], found["last_passed"], list(found["fallbacks"])), found)
+                self.assertIn(f"::notice title=ci-fallback::{fallback}:", printed)
 
 
 class SharedLookupTests(SharedLookupFixture):
@@ -565,7 +700,7 @@ class SharedLookupTests(SharedLookupFixture):
         self.write_default_record(digests=self.DIGESTS)
         shared_path = self.shared_lookup(self.DIGESTS)
         for case, extra in (("identical", {}),
-                            ("behind", {"tested_base": self.base, "landing_base_passed": True})):
+                            ("behind", {"tested_base": self.base, "last_passed": {"commit": self.base, "run": 5100}})):
             with self.subTest(case=case):
                 lookup = self.root.parent / "lookup.json"
                 lookup.write_text(json.dumps({"case": case, "head": self.base, "landing_base": self.base,
@@ -593,7 +728,7 @@ class SharedLookupTests(SharedLookupFixture):
         lookup = self.root.parent / "lookup.json"
         lookup.write_text(json.dumps({"case": "behind", "head": landed, "landing_base": on_main, "tested_base": self.base,
                                       "reason": "behind", "pull_request": 7, "tested_run": 4100,
-                                      "tested_digests": self.DIGESTS, "landing_base_passed": True}), encoding="utf-8")
+                                      "tested_digests": self.DIGESTS, "last_passed": {"commit": on_main, "run": 5200}}), encoding="utf-8")
         outputs, printed, _ = self.select("--lookup", str(lookup), "--shared-lookup", str(shared_path))
         self.assertEqual(self.runs(outputs), self.ALL)
         self.assertIn("`platform:linux` digest moved:", printed)
