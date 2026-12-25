@@ -17,7 +17,7 @@ The shared parts, with one row per shared step:
 | Python tests | `pipeline.yml` (`python-verify` and `python-test`) | Python tests, `python-tests/` | `python-tests/python_tests.py` | `python-tests` |
 | Pipeline | `pipeline.yml` | Pipeline, `pipeline/`; its job `plan` and job `repository-hygiene` load `repository-hygiene/`, `suite-selection/` and `publication-checks/`, and its job `plan` loads `suite-selection/` and `recording/` | `pipeline/plan.py`, `pipeline/consumer_checks.py` | `pipeline` |
 | Pipeline | `automation.yml`, the [automation workflow](#the-automation-workflow) | Issue-title normalisation, `issue-title/`; the workflow also loads `pipeline/`, `dependabot-auto-merge/`, `recording/`, `suite-selection/` and `repository-hygiene/` | `issue-title/issue_title.py` | `pipeline` |
-| GitHub release | `release.yml`, `release-stage.yml`, `release-verifier.yml` | Pipeline, `pipeline/` | `pipeline/release.py`, `pipeline/nexus_release.py` | `pipeline` |
+| GitHub release | `release.yml`, `release-stage.yml`, `release-verifier.yml` | Pipeline, `pipeline/` | `pipeline/release.py`, `pipeline/nexus_release.py`, `pipeline/changelog.py` | `pipeline` |
 | Sync | `sync.yml` | Sync, `sync/`; it reads the templates, the schema and the consumer checks of `pipeline/`, the ruleset template of `repository-ruleset/` and the shared surface of `repository-hygiene/` | `sync/sync.py` | `sync` |
 | Measurement | `measurement.yml` | Measurement, `measurement/` | `measurement/measurement.py` | `measurement` |
 
@@ -813,7 +813,7 @@ In the single-release form, `tags`, `allowed-signers` and `files` are required. 
 | `stage-local-release` | `checks: read`, `contents: write` | the plan selects a local-build kind | Calls `release-stage.yml` at the same revision. Its `stage` job uses `release.py stage` to read the draft and verify its tag and signed submission against the signer policy. It needs `contents: write` to download draft assets. The called workflow returns a receipt with the approved names, asset IDs and digests. |
 | `stage-local-release / verify` | `contents: read` | the signed submission passed and the kind names a verifier | Calls `release-verifier.yml` at the same revision. It checks the encrypted archive's digest, extracts the files and runs `release.py verify-staged` against the receipt. It then checks out the tagged commit and runs the verifier on those files. |
 | `publish-local-release` | `checks: read`, `contents: write` | the local-build checks passed | Mints an installation token scoped to the consumer and `Administration: read` for the immutability check. Runs `release.py publish` to recheck the draft, publish it and read back the immutable release before retention can remove earlier releases. |
-| `nexus-release` | `contents: read` | `parts['nexus-release'].run` is true and the planned GitHub publication succeeded (or was skipped on a manual retry of an already-published hosted release) | Runs `nexus_release.py upload` without a checkout or consumer scripts. Reads the published non-draft GitHub release asset and notes, strips internal workflow markers, checks existing Nexus Mods versions and changelogs, uploads via single-part MD5 (up to 100 MiB) or multipart (larger files), and posts a missing non-empty changelog. Only this step receives `NEXUSMODS_API_KEY`. |
+| `nexus-release` | `contents: read` | `parts['nexus-release'].run` is true and the planned GitHub publication succeeded (or was skipped on a manual retry of an already-published hosted release) | Runs `nexus_release.py upload` without a checkout or consumer scripts. Reads the published non-draft GitHub release asset and notes, converts the notes to the changelog as [The Nexus Mods changelog](#the-nexus-mods-changelog) says, checks existing Nexus Mods versions and changelogs, uploads via single-part MD5 (up to 100 MiB) or multipart (larger files), and posts a missing non-empty changelog. Only this step receives `NEXUSMODS_API_KEY`. |
 
 `plan` decides from the configuration file of the checked-out commit:
 
@@ -861,6 +861,16 @@ Named publication jobs share one concurrency group in the consumer repository. W
 Artifact attestations are not available to a private repository of a personal account, so the attestation step runs only when the repository is not private.
 
 This repository's own caller is `release-caller.yml`, which equals the template apart from the local path. Its configuration file does not state the part, so a pushed tag here, a move of `v1` included, runs `plan` alone and passes.
+
+##### The Nexus Mods changelog
+
+Nexus Mods stores each line of a changelog that is not empty as an entry, shows Markdown characters as text, and has no API operation that changes or removes an entry. `nexus_release.py` therefore posts plain text and leaves the body of the GitHub release as it is:
+
+- `repository_notes` in `release.py` leaves out the section "Release verification" and the publication marker that `release.py` appends. It compares with the text that `release.py` appends, so a section with that heading in the repository's own notes stays.
+- `changelog.py` writes one line per list item, paragraph and line of code. It follows CommonMark to remove list, heading, emphasis, code, quote and link syntax, and it leaves out images and HTML comments. Tables and other raw HTML get no conversion.
+- Each line under a heading starts with the text of the nearest heading and a colon. A level 1 heading, a heading that equals the version with or without `v`, and `What's Changed` give no prefix and end the previous one. The line "Full Changelog" of GitHub's generated notes gets no prefix.
+
+A changelog of more than 65535 characters fails the job before any write, and an empty one is not posted. The conversion has no setting.
 
 #### The pipeline's verdict
 

@@ -9,7 +9,8 @@ the configured file slot on the Nexus Mods v3 REST API using ``NEXUSMODS_API_KEY
 
 Before uploading, checks existing file versions and mod changelogs on Nexus Mods:
 - When the derived version already exists, skips file upload and version creation.
-- Posts the stripped GitHub release notes as the changelog only when non-empty and absent for that version.
+- Posts the GitHub release notes as a plain-text changelog, one line per list item or paragraph and without the release
+  verification section that ``release.py`` appends, only when non-empty and absent for that version.
 - When both already exist, exits 0 without writing.
 
 Assets up to 100 MiB use single-part upload (``POST /uploads`` with 32-char hex ``md5``, base64 ``Content-MD5`` and
@@ -40,6 +41,8 @@ from xml.sax.saxutils import escape as xml_escape
 PART_FOLDER = Path(__file__).resolve().parent
 sys.path.insert(0, str(PART_FOLDER))
 import plan  # noqa: E402
+from changelog import plain_text  # noqa: E402
+from release import repository_notes  # noqa: E402
 
 PART = "nexus-release"
 DEFAULT_GITHUB_API_URL = "https://api.github.com"
@@ -65,7 +68,6 @@ CATEGORIES = frozenset({"main", "optional", "miscellaneous"})
 VERSION_RE = re.compile(r"^[a-zA-Z0-9.-]{1,50}\Z")
 MOD_ID_RE = re.compile(r"^[0-9]+\Z")
 UNSAFE_FILENAME_RE = re.compile(r'["\r\n\x00/\\]')
-WORKFLOW_MARKER_RE = re.compile(r"(?:\r?\n)*<!--\s*shared-workflows\.[A-Za-z0-9._-]+:[0-9a-f]{64}\s*-->(?:\r?\n)*")
 
 
 class _NoAutoContentTypeHTTPHandler(urllib.request.HTTPHandler):
@@ -107,13 +109,6 @@ def derive_version(tag: str) -> str:
             f"the derived Nexus Mods version `{version}` (from tag `{tag}`) must be 1 to 50 characters matching `^[a-zA-Z0-9.-]+$`."
         )
     return version
-
-
-def strip_workflow_markers(body: str) -> str:
-    """Remove internal workflow HTML comment markers from GitHub release notes."""
-    normalized = body.replace("\r\n", "\n").replace("\r", "\n")
-    cleaned = WORKFLOW_MARKER_RE.sub("\n\n", normalized)
-    return re.sub(r"\n{3,}", "\n\n", cleaned).strip()
 
 
 def _is_loopback_http(url: str) -> bool:
@@ -567,9 +562,9 @@ def upload_release(
 
     repository_url = f"{github_api_url.rstrip('/')}/repos/{repository}"
     _, asset_info, raw_body = fetch_github_release(repository_url, tag, asset_name, github_token)
-    changelog = strip_workflow_markers(raw_body)
+    changelog = plain_text(repository_notes(raw_body), version)
     if len(changelog) > CHANGELOG_MAX_LENGTH:
-        raise NexusReleaseError(f"the stripped release notes hold {len(changelog)} characters; Nexus Mods accepts at most {CHANGELOG_MAX_LENGTH}.")
+        raise NexusReleaseError(f"the plain-text changelog holds {len(changelog)} characters; Nexus Mods accepts at most {CHANGELOG_MAX_LENGTH}.")
 
     client = NexusClient(nexus_api_url, nexus_api_key.strip())
     has_version = client.version_exists(file_id, version)
@@ -608,7 +603,7 @@ def upload_release(
         notes.append(f"Uploaded `{asset_name}` as version `{version}` (version ID `{version_id}`) on Nexus Mods mod `{mod_id}` file `{file_id}`.")
 
     if not changelog:
-        notes.append("Skipped changelog submission: stripped GitHub release notes are empty.")
+        notes.append("Skipped changelog submission: the GitHub release notes hold no text.")
     elif has_changelog:
         notes.append(f"Skipped changelog submission: changelog for version `{version}` already exists on Nexus Mods mod `{mod_id}`.")
     else:

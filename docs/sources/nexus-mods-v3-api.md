@@ -55,3 +55,4 @@
   - Request JSON: `{"version": "<1..50 chars>", "changelog": "<1..65535 chars>"}`.
   - Response `201`: `{"data": {"version": "...", "changelog": "..."}}`.
   - Additive-only; repeating adds duplicate entries and no delete endpoint exists.
+  - The specification states no format for `changelog`. A public changelog read through `GET /mods/{id}/changelogs` on 2026-12-25 held Markdown characters as text, and none of its 126 entries held a line break: Nexus Mods stores each line that is not empty as an entry.
