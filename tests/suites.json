@@ -62,37 +62,37 @@
         "python"
       ],
       "entry_durations": {
-        "tests/test_ci_policy_action_pins.py": 0.71,
-        "tests/test_ci_policy_additions.py": 0.86,
+        "tests/test_ci_policy_action_pins.py": 0.42,
+        "tests/test_ci_policy_additions.py": 0.61,
         "tests/test_ci_policy_auto_merge_caller.py": 0.66,
-        "tests/test_ci_policy_automation.py": 1.33,
+        "tests/test_ci_policy_automation.py": 0.72,
         "tests/test_ci_policy_catalogue.py": 1.8,
-        "tests/test_ci_policy_entry_files.py": 0.86,
+        "tests/test_ci_policy_entry_files.py": 0.48,
         "tests/test_ci_policy_etw_consumer.py": 0.58,
         "tests/test_ci_policy_fixed_callers.py": 0.75,
-        "tests/test_ci_policy_full_recording.py": 0.71,
+        "tests/test_ci_policy_full_recording.py": 0.48,
         "tests/test_ci_policy_hygiene_caller.py": 0.68,
         "tests/test_ci_policy_hygiene_promotion.py": 0.74,
         "tests/test_ci_policy_hygiene_promotion_surface.py": 0.7,
-        "tests/test_ci_policy_hygiene_updater.py": 0.69,
+        "tests/test_ci_policy_hygiene_updater.py": 0.37,
         "tests/test_ci_policy_hygiene_validate.py": 0.79,
-        "tests/test_ci_policy_measurement.py": 1.07,
-        "tests/test_ci_policy_off_path_runners.py": 0.47,
+        "tests/test_ci_policy_measurement.py": 0.74,
+        "tests/test_ci_policy_off_path_runners.py": 0.67,
         "tests/test_ci_policy_pipeline.py": 3.21,
-        "tests/test_ci_policy_pipeline_parts.py": 0.85,
+        "tests/test_ci_policy_pipeline_parts.py": 0.54,
         "tests/test_ci_policy_publication.py": 0.69,
-        "tests/test_ci_policy_publication_document.py": 0.76,
+        "tests/test_ci_policy_publication_document.py": 0.42,
         "tests/test_ci_policy_python_language_step.py": 0.77,
-        "tests/test_ci_policy_python_tests_caller.py": 0.53,
-        "tests/test_ci_policy_recording_action.py": 0.41,
+        "tests/test_ci_policy_python_tests_caller.py": 0.7,
+        "tests/test_ci_policy_recording_action.py": 0.68,
         "tests/test_ci_policy_release.py": 0.97,
-        "tests/test_ci_policy_reuse.py": 0.87,
-        "tests/test_ci_policy_shared_surface.py": 3.25,
+        "tests/test_ci_policy_reuse.py": 1.36,
+        "tests/test_ci_policy_shared_surface.py": 1.14,
         "tests/test_ci_policy_suite_jobs.py": 1.52,
-        "tests/test_ci_policy_sync.py": 1.39,
+        "tests/test_ci_policy_sync.py": 1.03,
         "tests/test_ci_policy_temporary_files.py": 3.52,
         "tests/test_ci_policy_tool_pins.py": 0.84,
-        "tests/test_ci_policy_zizmor.py": 0.61
+        "tests/test_ci_policy_zizmor.py": 0.41
       },
       "entry_selection": true,
       "paths": [
@@ -357,11 +357,18 @@
         "tests/test_pipeline_part_reuse.py",
         "tests/test_pipeline_parts.py",
         "tests/test_pipeline_plan.py",
+        "tests/test_pipeline_plan_dotnet_verify.py",
+        "tests/test_pipeline_plan_part_inputs.py",
+        "tests/test_pipeline_plan_parts.py",
         "tests/test_pipeline_powershell_test_job.py",
         "tests/test_pipeline_red_base.py",
         "tests/test_pipeline_register.py",
         "tests/test_pipeline_release.py",
+        "tests/test_pipeline_release_kinds.py",
+        "tests/test_pipeline_release_local_publication.py",
         "tests/test_pipeline_release_local_submission.py",
+        "tests/test_pipeline_release_plan.py",
+        "tests/test_pipeline_release_retention.py",
         "tests/test_pipeline_schema.py",
         "tests/test_pipeline_steps_shell.py",
         "tests/test_pipeline_verdict.py",
@@ -878,8 +885,18 @@
           ".github/workflows/update-publication-spec.yml",
           "actions/hygiene-checks/action.yml",
           "actions/pipeline/timeouts.json",
+          "actions/suite-selection/causes.py",
           "actions/suite-selection/ci_definition.py",
+          "actions/suite-selection/ignore_change.py",
+          "actions/suite-selection/landing_lookup.py",
+          "actions/suite-selection/reuse.py",
+          "actions/suite-selection/revisions.py",
+          "actions/suite-selection/suite_list.py",
+          "actions/suite-selection/suite_selection.py",
           "tests/ci_policy_support.py",
+          "tests/suite_selection_fixtures.py",
+          "tests/suite_selection_reuse_support.py",
+          "tests/temporary_support.py",
           "tests/test_ci_policy_reuse.py"
         ],
         "tests/test_ci_policy_shared_surface.py": [
@@ -1091,11 +1108,18 @@
           "tests/test_pipeline_part_reuse.py",
           "tests/test_pipeline_parts.py",
           "tests/test_pipeline_plan.py",
+          "tests/test_pipeline_plan_dotnet_verify.py",
+          "tests/test_pipeline_plan_part_inputs.py",
+          "tests/test_pipeline_plan_parts.py",
           "tests/test_pipeline_powershell_test_job.py",
           "tests/test_pipeline_red_base.py",
           "tests/test_pipeline_register.py",
           "tests/test_pipeline_release.py",
+          "tests/test_pipeline_release_kinds.py",
+          "tests/test_pipeline_release_local_publication.py",
           "tests/test_pipeline_release_local_submission.py",
+          "tests/test_pipeline_release_plan.py",
+          "tests/test_pipeline_release_retention.py",
           "tests/test_pipeline_schema.py",
           "tests/test_pipeline_steps_shell.py",
           "tests/test_pipeline_verdict.py",
@@ -2325,6 +2349,38 @@
         },
         {
           "path": "tests/setups",
+          "kind": "any"
+        },
+        {
+          "path": "tests/suite_selection_fixtures",
+          "kind": "directory"
+        },
+        {
+          "path": "tests/suite_selection_fixtures.abi3.so",
+          "kind": "any"
+        },
+        {
+          "path": "tests/suite_selection_fixtures.cpython-313-x86_64-linux-gnu.so",
+          "kind": "any"
+        },
+        {
+          "path": "tests/suite_selection_fixtures.so",
+          "kind": "any"
+        },
+        {
+          "path": "tests/suite_selection_reuse_support",
+          "kind": "directory"
+        },
+        {
+          "path": "tests/suite_selection_reuse_support.abi3.so",
+          "kind": "any"
+        },
+        {
+          "path": "tests/suite_selection_reuse_support.cpython-313-x86_64-linux-gnu.so",
+          "kind": "any"
+        },
+        {
+          "path": "tests/suite_selection_reuse_support.so",
           "kind": "any"
         },
         {
@@ -4927,6 +4983,142 @@
         ],
         "tests/test_ci_policy_reuse.py": [
           {
+            "path": "actions",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/suite-selection",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/suite-selection/causes",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/suite-selection/causes.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/causes.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/causes.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/ci_definition",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/suite-selection/ci_definition.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/ci_definition.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/ci_definition.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/ignore_change",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/suite-selection/ignore_change.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/ignore_change.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/ignore_change.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/landing_lookup",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/suite-selection/landing_lookup.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/landing_lookup.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/landing_lookup.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/reuse",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/suite-selection/reuse.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/reuse.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/reuse.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/revisions",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/suite-selection/revisions.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/revisions.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/revisions.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/suite_list",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/suite-selection/suite_list.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/suite_list.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/suite_list.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/suite_selection",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/suite-selection/suite_selection.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/suite_selection.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/suite_selection.so",
+            "kind": "any"
+          },
+          {
             "path": "tests",
             "kind": "directory"
           },
@@ -4960,6 +5152,54 @@
           },
           {
             "path": "tests/ci_policy_support.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/suite_selection_fixtures",
+            "kind": "directory"
+          },
+          {
+            "path": "tests/suite_selection_fixtures.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/suite_selection_fixtures.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/suite_selection_fixtures.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/suite_selection_reuse_support",
+            "kind": "directory"
+          },
+          {
+            "path": "tests/suite_selection_reuse_support.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/suite_selection_reuse_support.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/suite_selection_reuse_support.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/temporary_support",
+            "kind": "directory"
+          },
+          {
+            "path": "tests/temporary_support.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/temporary_support.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/temporary_support.so",
             "kind": "any"
           },
           {
@@ -6060,6 +6300,7 @@
         ],
         "tests/test_ci_policy_reuse.py": [
           ".",
+          "actions/suite-selection",
           "tests"
         ],
         "tests/test_ci_policy_shared_surface.py": [
@@ -6562,9 +6803,9 @@
         "python"
       ],
       "entry_durations": {
-        "tests/test_consumer_kit_automation_additions.py": 43.62,
-        "tests/test_consumer_kit_automation_full_recording.py": 6.7,
-        "tests/test_consumer_kit_fixed_callers.py": 0.66,
+        "tests/test_consumer_kit_automation_additions.py": 25.56,
+        "tests/test_consumer_kit_automation_full_recording.py": 3.15,
+        "tests/test_consumer_kit_fixed_callers.py": 0.42,
         "tests/test_consumer_kit_install_by_need.py": 0.79,
         "tests/test_consumer_kit_own_dependabot.py": 0.55,
         "tests/test_consumer_kit_publication.py": 0.57,
@@ -8412,38 +8653,38 @@
         "python"
       ],
       "entry_durations": {
-        "tests/test_suite_selection.py": 7.58,
+        "tests/test_suite_selection.py": 5.22,
         "tests/test_suite_selection_additions_heads.py": 17.58,
         "tests/test_suite_selection_additions_store.py": 22.83,
-        "tests/test_suite_selection_caller_entries.py": 19.6,
+        "tests/test_suite_selection_caller_entries.py": 9.5,
         "tests/test_suite_selection_causes.py": 7.81,
         "tests/test_suite_selection_ci_step_precision.py": 5.06,
         "tests/test_suite_selection_code_boundary.py": 0.41,
         "tests/test_suite_selection_digest_scope.py": 25.23,
-        "tests/test_suite_selection_landing_named_passes.py": 51.69,
-        "tests/test_suite_selection_landing_records.py": 19.26,
-        "tests/test_suite_selection_landings.py": 35.64,
-        "tests/test_suite_selection_part_boundary.py": 0.37,
-        "tests/test_suite_selection_recording_apply.py": 59.49,
-        "tests/test_suite_selection_recording_check.py": 40.75,
+        "tests/test_suite_selection_landing_named_passes.py": 89.81,
+        "tests/test_suite_selection_landing_records.py": 40.95,
+        "tests/test_suite_selection_landings.py": 70.12,
+        "tests/test_suite_selection_part_boundary.py": 0.49,
+        "tests/test_suite_selection_recording_apply.py": 32.09,
+        "tests/test_suite_selection_recording_check.py": 55.34,
         "tests/test_suite_selection_recording_classification.py": 12.31,
-        "tests/test_suite_selection_recording_etw.py": 28.23,
+        "tests/test_suite_selection_recording_etw.py": 46.99,
         "tests/test_suite_selection_recording_full.py": 38.34,
-        "tests/test_suite_selection_recording_full_close.py": 14.23,
+        "tests/test_suite_selection_recording_full_close.py": 7.41,
         "tests/test_suite_selection_recording_lookups.py": 1.14,
         "tests/test_suite_selection_recording_modules.py": 5.26,
         "tests/test_suite_selection_recording_pathspecs.py": 17.77,
-        "tests/test_suite_selection_recording_setups.py": 21.91,
+        "tests/test_suite_selection_recording_setups.py": 34.91,
         "tests/test_suite_selection_reuse.py": 18.1,
-        "tests/test_suite_selection_reuse_decisions.py": 45.35,
+        "tests/test_suite_selection_reuse_decisions.py": 65.74,
         "tests/test_suite_selection_reuse_lookup.py": 37.84,
         "tests/test_suite_selection_rules.py": 37.75,
         "tests/test_suite_selection_setups.py": 4.33,
         "tests/test_suite_selection_shards.py": 15.59,
-        "tests/test_suite_selection_unrecorded.py": 51.52,
+        "tests/test_suite_selection_unrecorded.py": 29.67,
         "tests/test_suite_selection_unrecorded_workflow.py": 32.98,
-        "tests/test_suite_selection_workflow.py": 5.19,
-        "tests/test_suite_selection_workflow_reader.py": 0.42
+        "tests/test_suite_selection_workflow.py": 3.88,
+        "tests/test_suite_selection_workflow_reader.py": 0.68
       },
       "entry_selection": true,
       "paths": [
@@ -19597,20 +19838,20 @@
         ]
       },
       "entry_durations": {
-        "tests/test_hygiene_actionlint.py": 2.35,
-        "tests/test_hygiene_changes.py": 55.72,
-        "tests/test_hygiene_dependabot_coverage.py": 3.28,
-        "tests/test_hygiene_gitleaks.py": 20.46,
+        "tests/test_hygiene_actionlint.py": 3.59,
+        "tests/test_hygiene_changes.py": 76.38,
+        "tests/test_hygiene_dependabot_coverage.py": 4.48,
+        "tests/test_hygiene_gitleaks.py": 26.63,
         "tests/test_hygiene_installer.py": 57.97,
         "tests/test_hygiene_link_check.py": 7.82,
         "tests/test_hygiene_pin_updater.py": 3.97,
         "tests/test_hygiene_pins_schema.py": 0.75,
-        "tests/test_hygiene_push_and_reuse.py": 12.33,
-        "tests/test_hygiene_repository_hygiene.py": 0.36,
+        "tests/test_hygiene_push_and_reuse.py": 20.25,
+        "tests/test_hygiene_repository_hygiene.py": 0.49,
         "tests/test_hygiene_reuse.py": 4.72,
         "tests/test_hygiene_v1_promotion.py": 25.15,
         "tests/test_hygiene_v1_promotion_document.py": 1.03,
-        "tests/test_hygiene_v1_promotion_manual.py": 67.59,
+        "tests/test_hygiene_v1_promotion_manual.py": 28.57,
         "tests/test_hygiene_zizmor.py": 2.37,
         "tests/test_hygiene_zizmor_configuration.py": 1.89,
         "tests/test_hygiene_zizmor_surface.py": 4.83
@@ -23156,7 +23397,7 @@
         "python"
       ],
       "entry_durations": {
-        "tests/test_python_tests.py": 2.36
+        "tests/test_python_tests.py": 3.35
       },
       "entry_selection": true,
       "paths": [
@@ -23358,22 +23599,29 @@
         "tests/test_pipeline_automation_invocations.py": 2.17,
         "tests/test_pipeline_callers.py": 6.48,
         "tests/test_pipeline_custom.py": 4.79,
-        "tests/test_pipeline_dependabot.py": 6.07,
-        "tests/test_pipeline_fs25_testrunner.py": 4.08,
+        "tests/test_pipeline_dependabot.py": 2.95,
+        "tests/test_pipeline_fs25_testrunner.py": 2.56,
         "tests/test_pipeline_issue_title.py": 11.14,
-        "tests/test_pipeline_nexus_release.py": 11.19,
+        "tests/test_pipeline_nexus_release.py": 7.34,
         "tests/test_pipeline_part_reuse.py": 73.53,
-        "tests/test_pipeline_parts.py": 33.32,
-        "tests/test_pipeline_plan.py": 56.2,
+        "tests/test_pipeline_parts.py": 23.31,
+        "tests/test_pipeline_plan.py": 12.79,
+        "tests/test_pipeline_plan_dotnet_verify.py": 11.44,
+        "tests/test_pipeline_plan_part_inputs.py": 26.41,
+        "tests/test_pipeline_plan_parts.py": 9.74,
         "tests/test_pipeline_powershell_test_job.py": 19.58,
-        "tests/test_pipeline_red_base.py": 6.4,
+        "tests/test_pipeline_red_base.py": 2.75,
         "tests/test_pipeline_register.py": 12.38,
-        "tests/test_pipeline_release.py": 70.69,
+        "tests/test_pipeline_release.py": 20.07,
+        "tests/test_pipeline_release_kinds.py": 14.8,
+        "tests/test_pipeline_release_local_publication.py": 20.27,
         "tests/test_pipeline_release_local_submission.py": 7.11,
+        "tests/test_pipeline_release_plan.py": 16.59,
+        "tests/test_pipeline_release_retention.py": 19.5,
         "tests/test_pipeline_schema.py": 9.75,
         "tests/test_pipeline_steps_shell.py": 13.06,
         "tests/test_pipeline_verdict.py": 4.88,
-        "tests/test_pipeline_workflow.py": 18.9
+        "tests/test_pipeline_workflow.py": 13.96
       },
       "entry_selection": true,
       "paths": [
@@ -23501,11 +23749,18 @@
         "tests/test_pipeline_part_reuse.py",
         "tests/test_pipeline_parts.py",
         "tests/test_pipeline_plan.py",
+        "tests/test_pipeline_plan_dotnet_verify.py",
+        "tests/test_pipeline_plan_part_inputs.py",
+        "tests/test_pipeline_plan_parts.py",
         "tests/test_pipeline_powershell_test_job.py",
         "tests/test_pipeline_red_base.py",
         "tests/test_pipeline_register.py",
         "tests/test_pipeline_release.py",
+        "tests/test_pipeline_release_kinds.py",
+        "tests/test_pipeline_release_local_publication.py",
         "tests/test_pipeline_release_local_submission.py",
+        "tests/test_pipeline_release_plan.py",
+        "tests/test_pipeline_release_retention.py",
         "tests/test_pipeline_schema.py",
         "tests/test_pipeline_steps_shell.py",
         "tests/test_pipeline_verdict.py",
@@ -23689,6 +23944,7 @@
           "actions/pipeline/timeouts.json",
           "actions/repository-hygiene/dependabot_coverage.py",
           "actions/suite-selection/causes.py",
+          "tests/ci_policy_support.py",
           "tests/pipeline_fixtures.py",
           "tests/release_fixtures.py",
           "tests/stand_in_server.py",
@@ -23807,6 +24063,99 @@
           "tests/temporary_support.py",
           "tests/test_pipeline_plan.py"
         ],
+        "tests/test_pipeline_plan_dotnet_verify.py": [
+          "actions/pipeline/plan.py",
+          "actions/pipeline/schema/v1/base.json",
+          "actions/pipeline/schema/v1/parts/additions.json",
+          "actions/pipeline/schema/v1/parts/custom.json",
+          "actions/pipeline/schema/v1/parts/dependabot-auto-merge.json",
+          "actions/pipeline/schema/v1/parts/dotnet-build.json",
+          "actions/pipeline/schema/v1/parts/dotnet-test.json",
+          "actions/pipeline/schema/v1/parts/dotnet-verify.json",
+          "actions/pipeline/schema/v1/parts/fs25-verify.json",
+          "actions/pipeline/schema/v1/parts/full-recording.json",
+          "actions/pipeline/schema/v1/parts/github-release.json",
+          "actions/pipeline/schema/v1/parts/issue-title.json",
+          "actions/pipeline/schema/v1/parts/nexus-release.json",
+          "actions/pipeline/schema/v1/parts/node-test.json",
+          "actions/pipeline/schema/v1/parts/powershell-test.json",
+          "actions/pipeline/schema/v1/parts/python-test.json",
+          "actions/pipeline/schema/v1/parts/python-verify.json",
+          "actions/pipeline/schema/v1/parts/repository-hygiene.json",
+          "actions/pipeline/schema/v1/parts/suite-selection.json",
+          "actions/pipeline/schema/v1/setups.json",
+          "actions/pipeline/timeouts.json",
+          "actions/repository-hygiene/dependabot_coverage.py",
+          "actions/suite-selection/causes.py",
+          "tests/pipeline_fixtures.py",
+          "tests/temporary_support.py",
+          "tests/test_pipeline_plan_dotnet_verify.py"
+        ],
+        "tests/test_pipeline_plan_part_inputs.py": [
+          "actions/pipeline/plan.py",
+          "actions/pipeline/schema/v1/base.json",
+          "actions/pipeline/schema/v1/parts/additions.json",
+          "actions/pipeline/schema/v1/parts/custom.json",
+          "actions/pipeline/schema/v1/parts/dependabot-auto-merge.json",
+          "actions/pipeline/schema/v1/parts/dotnet-build.json",
+          "actions/pipeline/schema/v1/parts/dotnet-test.json",
+          "actions/pipeline/schema/v1/parts/dotnet-verify.json",
+          "actions/pipeline/schema/v1/parts/fs25-verify.json",
+          "actions/pipeline/schema/v1/parts/full-recording.json",
+          "actions/pipeline/schema/v1/parts/github-release.json",
+          "actions/pipeline/schema/v1/parts/issue-title.json",
+          "actions/pipeline/schema/v1/parts/nexus-release.json",
+          "actions/pipeline/schema/v1/parts/node-test.json",
+          "actions/pipeline/schema/v1/parts/powershell-test.json",
+          "actions/pipeline/schema/v1/parts/python-test.json",
+          "actions/pipeline/schema/v1/parts/python-verify.json",
+          "actions/pipeline/schema/v1/parts/repository-hygiene.json",
+          "actions/pipeline/schema/v1/parts/suite-selection.json",
+          "actions/pipeline/schema/v1/setups.json",
+          "actions/pipeline/timeouts.json",
+          "actions/repository-hygiene/dependabot_coverage.py",
+          "actions/suite-selection/causes.py",
+          "actions/suite-selection/ci_definition.py",
+          "actions/suite-selection/ignore_change.py",
+          "actions/suite-selection/landing_lookup.py",
+          "actions/suite-selection/reuse.py",
+          "actions/suite-selection/revisions.py",
+          "actions/suite-selection/suite_list.py",
+          "actions/suite-selection/suite_selection.py",
+          "tests/pipeline_fixtures.py",
+          "tests/temporary_support.py",
+          "tests/test_pipeline_plan_part_inputs.py"
+        ],
+        "tests/test_pipeline_plan_parts.py": [
+          "actions/pipeline/plan.py",
+          "actions/pipeline/schema/v1/base.json",
+          "actions/pipeline/schema/v1/parts/additions.json",
+          "actions/pipeline/schema/v1/parts/custom.json",
+          "actions/pipeline/schema/v1/parts/dependabot-auto-merge.json",
+          "actions/pipeline/schema/v1/parts/dotnet-build.json",
+          "actions/pipeline/schema/v1/parts/dotnet-test.json",
+          "actions/pipeline/schema/v1/parts/dotnet-verify.json",
+          "actions/pipeline/schema/v1/parts/fs25-verify.json",
+          "actions/pipeline/schema/v1/parts/full-recording.json",
+          "actions/pipeline/schema/v1/parts/github-release.json",
+          "actions/pipeline/schema/v1/parts/issue-title.json",
+          "actions/pipeline/schema/v1/parts/nexus-release.json",
+          "actions/pipeline/schema/v1/parts/node-test.json",
+          "actions/pipeline/schema/v1/parts/powershell-test.json",
+          "actions/pipeline/schema/v1/parts/python-test.json",
+          "actions/pipeline/schema/v1/parts/python-verify.json",
+          "actions/pipeline/schema/v1/parts/repository-hygiene.json",
+          "actions/pipeline/schema/v1/parts/suite-selection.json",
+          "actions/pipeline/schema/v1/setups.json",
+          "actions/pipeline/timeouts.json",
+          "actions/repository-hygiene/dependabot_coverage.py",
+          "actions/suite-selection/causes.py",
+          "actions/suite-selection/landing_lookup.py",
+          "actions/suite-selection/revisions.py",
+          "tests/pipeline_fixtures.py",
+          "tests/temporary_support.py",
+          "tests/test_pipeline_plan_parts.py"
+        ],
         "tests/test_pipeline_powershell_test_job.py": [
           ".github/workflows/pipeline.yml",
           "actions/powershell-test/run.py",
@@ -23902,6 +24251,74 @@
           "tests/test_pipeline_release.py",
           "tests/workflow_commands.py"
         ],
+        "tests/test_pipeline_release_kinds.py": [
+          ".github/workflows/release.yml",
+          "actions/pipeline/local_submission.py",
+          "actions/pipeline/plan.py",
+          "actions/pipeline/release.py",
+          "actions/pipeline/schema/v1/base.json",
+          "actions/pipeline/schema/v1/parts/additions.json",
+          "actions/pipeline/schema/v1/parts/custom.json",
+          "actions/pipeline/schema/v1/parts/dependabot-auto-merge.json",
+          "actions/pipeline/schema/v1/parts/dotnet-build.json",
+          "actions/pipeline/schema/v1/parts/dotnet-test.json",
+          "actions/pipeline/schema/v1/parts/dotnet-verify.json",
+          "actions/pipeline/schema/v1/parts/fs25-verify.json",
+          "actions/pipeline/schema/v1/parts/full-recording.json",
+          "actions/pipeline/schema/v1/parts/github-release.json",
+          "actions/pipeline/schema/v1/parts/issue-title.json",
+          "actions/pipeline/schema/v1/parts/nexus-release.json",
+          "actions/pipeline/schema/v1/parts/node-test.json",
+          "actions/pipeline/schema/v1/parts/powershell-test.json",
+          "actions/pipeline/schema/v1/parts/python-test.json",
+          "actions/pipeline/schema/v1/parts/python-verify.json",
+          "actions/pipeline/schema/v1/parts/repository-hygiene.json",
+          "actions/pipeline/schema/v1/parts/suite-selection.json",
+          "actions/pipeline/schema/v1/setups.json",
+          "actions/pipeline/timeouts.json",
+          "actions/repository-hygiene/dependabot_coverage.py",
+          "actions/suite-selection/causes.py",
+          "actions/suite-selection/ci_definition.py",
+          "tests/ci_policy_support.py",
+          "tests/pipeline_fixtures.py",
+          "tests/release_fixtures.py",
+          "tests/stand_in_server.py",
+          "tests/temporary_support.py",
+          "tests/test_pipeline_release_kinds.py"
+        ],
+        "tests/test_pipeline_release_local_publication.py": [
+          "actions/pipeline/local_submission.py",
+          "actions/pipeline/plan.py",
+          "actions/pipeline/release.py",
+          "actions/pipeline/schema/v1/base.json",
+          "actions/pipeline/schema/v1/parts/additions.json",
+          "actions/pipeline/schema/v1/parts/custom.json",
+          "actions/pipeline/schema/v1/parts/dependabot-auto-merge.json",
+          "actions/pipeline/schema/v1/parts/dotnet-build.json",
+          "actions/pipeline/schema/v1/parts/dotnet-test.json",
+          "actions/pipeline/schema/v1/parts/dotnet-verify.json",
+          "actions/pipeline/schema/v1/parts/fs25-verify.json",
+          "actions/pipeline/schema/v1/parts/full-recording.json",
+          "actions/pipeline/schema/v1/parts/github-release.json",
+          "actions/pipeline/schema/v1/parts/issue-title.json",
+          "actions/pipeline/schema/v1/parts/nexus-release.json",
+          "actions/pipeline/schema/v1/parts/node-test.json",
+          "actions/pipeline/schema/v1/parts/powershell-test.json",
+          "actions/pipeline/schema/v1/parts/python-test.json",
+          "actions/pipeline/schema/v1/parts/python-verify.json",
+          "actions/pipeline/schema/v1/parts/repository-hygiene.json",
+          "actions/pipeline/schema/v1/parts/suite-selection.json",
+          "actions/pipeline/schema/v1/setups.json",
+          "actions/pipeline/timeouts.json",
+          "actions/repository-hygiene/dependabot_coverage.py",
+          "actions/suite-selection/causes.py",
+          "tests/ci_policy_support.py",
+          "tests/pipeline_fixtures.py",
+          "tests/release_fixtures.py",
+          "tests/stand_in_server.py",
+          "tests/temporary_support.py",
+          "tests/test_pipeline_release_local_publication.py"
+        ],
         "tests/test_pipeline_release_local_submission.py": [
           "actions/pipeline/fs25_testrunner.py",
           "actions/pipeline/local_submission.py",
@@ -23909,6 +24326,74 @@
           "tests/temporary_support.py",
           "tests/test_pipeline_fs25_testrunner.py",
           "tests/test_pipeline_release_local_submission.py"
+        ],
+        "tests/test_pipeline_release_plan.py": [
+          "actions/pipeline/local_submission.py",
+          "actions/pipeline/plan.py",
+          "actions/pipeline/release.py",
+          "actions/pipeline/schema/v1/base.json",
+          "actions/pipeline/schema/v1/parts/additions.json",
+          "actions/pipeline/schema/v1/parts/custom.json",
+          "actions/pipeline/schema/v1/parts/dependabot-auto-merge.json",
+          "actions/pipeline/schema/v1/parts/dotnet-build.json",
+          "actions/pipeline/schema/v1/parts/dotnet-test.json",
+          "actions/pipeline/schema/v1/parts/dotnet-verify.json",
+          "actions/pipeline/schema/v1/parts/fs25-verify.json",
+          "actions/pipeline/schema/v1/parts/full-recording.json",
+          "actions/pipeline/schema/v1/parts/github-release.json",
+          "actions/pipeline/schema/v1/parts/issue-title.json",
+          "actions/pipeline/schema/v1/parts/nexus-release.json",
+          "actions/pipeline/schema/v1/parts/node-test.json",
+          "actions/pipeline/schema/v1/parts/powershell-test.json",
+          "actions/pipeline/schema/v1/parts/python-test.json",
+          "actions/pipeline/schema/v1/parts/python-verify.json",
+          "actions/pipeline/schema/v1/parts/repository-hygiene.json",
+          "actions/pipeline/schema/v1/parts/suite-selection.json",
+          "actions/pipeline/schema/v1/setups.json",
+          "actions/pipeline/timeouts.json",
+          "actions/repository-hygiene/dependabot_coverage.py",
+          "actions/suite-selection/causes.py",
+          "tests/ci_policy_support.py",
+          "tests/pipeline_fixtures.py",
+          "tests/release_fixtures.py",
+          "tests/stand_in_server.py",
+          "tests/temporary_support.py",
+          "tests/test_pipeline_release_plan.py"
+        ],
+        "tests/test_pipeline_release_retention.py": [
+          ".github/workflows/release.yml",
+          "actions/pipeline/local_submission.py",
+          "actions/pipeline/plan.py",
+          "actions/pipeline/release.py",
+          "actions/pipeline/schema/v1/base.json",
+          "actions/pipeline/schema/v1/parts/additions.json",
+          "actions/pipeline/schema/v1/parts/custom.json",
+          "actions/pipeline/schema/v1/parts/dependabot-auto-merge.json",
+          "actions/pipeline/schema/v1/parts/dotnet-build.json",
+          "actions/pipeline/schema/v1/parts/dotnet-test.json",
+          "actions/pipeline/schema/v1/parts/dotnet-verify.json",
+          "actions/pipeline/schema/v1/parts/fs25-verify.json",
+          "actions/pipeline/schema/v1/parts/full-recording.json",
+          "actions/pipeline/schema/v1/parts/github-release.json",
+          "actions/pipeline/schema/v1/parts/issue-title.json",
+          "actions/pipeline/schema/v1/parts/nexus-release.json",
+          "actions/pipeline/schema/v1/parts/node-test.json",
+          "actions/pipeline/schema/v1/parts/powershell-test.json",
+          "actions/pipeline/schema/v1/parts/python-test.json",
+          "actions/pipeline/schema/v1/parts/python-verify.json",
+          "actions/pipeline/schema/v1/parts/repository-hygiene.json",
+          "actions/pipeline/schema/v1/parts/suite-selection.json",
+          "actions/pipeline/schema/v1/setups.json",
+          "actions/pipeline/timeouts.json",
+          "actions/repository-hygiene/dependabot_coverage.py",
+          "actions/suite-selection/causes.py",
+          "actions/suite-selection/ci_definition.py",
+          "tests/ci_policy_support.py",
+          "tests/pipeline_fixtures.py",
+          "tests/release_fixtures.py",
+          "tests/stand_in_server.py",
+          "tests/temporary_support.py",
+          "tests/test_pipeline_release_retention.py"
         ],
         "tests/test_pipeline_schema.py": [
           ".github/ci-config.yml",
@@ -24128,6 +24613,18 @@
           "actions/pipeline/schema",
           "actions/pipeline/schema/v1/parts"
         ],
+        "tests/test_pipeline_plan_dotnet_verify.py": [
+          "actions/pipeline/schema",
+          "actions/pipeline/schema/v1/parts"
+        ],
+        "tests/test_pipeline_plan_part_inputs.py": [
+          "actions/pipeline/schema",
+          "actions/pipeline/schema/v1/parts"
+        ],
+        "tests/test_pipeline_plan_parts.py": [
+          "actions/pipeline/schema",
+          "actions/pipeline/schema/v1/parts"
+        ],
         "tests/test_pipeline_powershell_test_job.py": [
           "tests/fixtures/powershell_test"
         ],
@@ -24136,6 +24633,22 @@
           "actions/pipeline/schema/v1/parts"
         ],
         "tests/test_pipeline_release.py": [
+          "actions/pipeline/schema",
+          "actions/pipeline/schema/v1/parts"
+        ],
+        "tests/test_pipeline_release_kinds.py": [
+          "actions/pipeline/schema",
+          "actions/pipeline/schema/v1/parts"
+        ],
+        "tests/test_pipeline_release_local_publication.py": [
+          "actions/pipeline/schema",
+          "actions/pipeline/schema/v1/parts"
+        ],
+        "tests/test_pipeline_release_plan.py": [
+          "actions/pipeline/schema",
+          "actions/pipeline/schema/v1/parts"
+        ],
+        "tests/test_pipeline_release_retention.py": [
           "actions/pipeline/schema",
           "actions/pipeline/schema/v1/parts"
         ],
@@ -25018,6 +25531,54 @@
           "kind": "any"
         },
         {
+          "path": "tests/test_pipeline_plan_dotnet_verify",
+          "kind": "directory"
+        },
+        {
+          "path": "tests/test_pipeline_plan_dotnet_verify.abi3.so",
+          "kind": "any"
+        },
+        {
+          "path": "tests/test_pipeline_plan_dotnet_verify.cpython-313-x86_64-linux-gnu.so",
+          "kind": "any"
+        },
+        {
+          "path": "tests/test_pipeline_plan_dotnet_verify.so",
+          "kind": "any"
+        },
+        {
+          "path": "tests/test_pipeline_plan_part_inputs",
+          "kind": "directory"
+        },
+        {
+          "path": "tests/test_pipeline_plan_part_inputs.abi3.so",
+          "kind": "any"
+        },
+        {
+          "path": "tests/test_pipeline_plan_part_inputs.cpython-313-x86_64-linux-gnu.so",
+          "kind": "any"
+        },
+        {
+          "path": "tests/test_pipeline_plan_part_inputs.so",
+          "kind": "any"
+        },
+        {
+          "path": "tests/test_pipeline_plan_parts",
+          "kind": "directory"
+        },
+        {
+          "path": "tests/test_pipeline_plan_parts.abi3.so",
+          "kind": "any"
+        },
+        {
+          "path": "tests/test_pipeline_plan_parts.cpython-313-x86_64-linux-gnu.so",
+          "kind": "any"
+        },
+        {
+          "path": "tests/test_pipeline_plan_parts.so",
+          "kind": "any"
+        },
+        {
           "path": "tests/test_pipeline_powershell_test_job",
           "kind": "directory"
         },
@@ -25082,6 +25643,38 @@
           "kind": "any"
         },
         {
+          "path": "tests/test_pipeline_release_kinds",
+          "kind": "directory"
+        },
+        {
+          "path": "tests/test_pipeline_release_kinds.abi3.so",
+          "kind": "any"
+        },
+        {
+          "path": "tests/test_pipeline_release_kinds.cpython-313-x86_64-linux-gnu.so",
+          "kind": "any"
+        },
+        {
+          "path": "tests/test_pipeline_release_kinds.so",
+          "kind": "any"
+        },
+        {
+          "path": "tests/test_pipeline_release_local_publication",
+          "kind": "directory"
+        },
+        {
+          "path": "tests/test_pipeline_release_local_publication.abi3.so",
+          "kind": "any"
+        },
+        {
+          "path": "tests/test_pipeline_release_local_publication.cpython-313-x86_64-linux-gnu.so",
+          "kind": "any"
+        },
+        {
+          "path": "tests/test_pipeline_release_local_publication.so",
+          "kind": "any"
+        },
+        {
           "path": "tests/test_pipeline_release_local_submission",
           "kind": "directory"
         },
@@ -25095,6 +25688,38 @@
         },
         {
           "path": "tests/test_pipeline_release_local_submission.so",
+          "kind": "any"
+        },
+        {
+          "path": "tests/test_pipeline_release_plan",
+          "kind": "directory"
+        },
+        {
+          "path": "tests/test_pipeline_release_plan.abi3.so",
+          "kind": "any"
+        },
+        {
+          "path": "tests/test_pipeline_release_plan.cpython-313-x86_64-linux-gnu.so",
+          "kind": "any"
+        },
+        {
+          "path": "tests/test_pipeline_release_plan.so",
+          "kind": "any"
+        },
+        {
+          "path": "tests/test_pipeline_release_retention",
+          "kind": "directory"
+        },
+        {
+          "path": "tests/test_pipeline_release_retention.abi3.so",
+          "kind": "any"
+        },
+        {
+          "path": "tests/test_pipeline_release_retention.cpython-313-x86_64-linux-gnu.so",
+          "kind": "any"
+        },
+        {
+          "path": "tests/test_pipeline_release_retention.so",
           "kind": "any"
         },
         {
@@ -26409,6 +27034,22 @@
             "kind": "any"
           },
           {
+            "path": "tests/ci_policy_support",
+            "kind": "directory"
+          },
+          {
+            "path": "tests/ci_policy_support.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/ci_policy_support.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/ci_policy_support.so",
+            "kind": "any"
+          },
+          {
             "path": "tests/pipeline_fixtures",
             "kind": "directory"
           },
@@ -27207,6 +27848,564 @@
             "kind": "any"
           }
         ],
+        "tests/test_pipeline_plan_dotnet_verify.py": [
+          {
+            "path": "actions",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/pipeline",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/pipeline/plan",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/pipeline/plan.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/pipeline/plan.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/pipeline/plan.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/pipeline/schema/v1",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/repository-hygiene",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/repository-hygiene/dependabot_coverage",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/repository-hygiene/dependabot_coverage.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/repository-hygiene/dependabot_coverage.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/repository-hygiene/dependabot_coverage.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/suite-selection/causes",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/suite-selection/causes.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/causes.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/causes.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests",
+            "kind": "directory"
+          },
+          {
+            "path": "tests/__init__.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/__init__.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/__init__.py",
+            "kind": "any"
+          },
+          {
+            "path": "tests/__init__.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/pipeline_fixtures",
+            "kind": "directory"
+          },
+          {
+            "path": "tests/pipeline_fixtures.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/pipeline_fixtures.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/pipeline_fixtures.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/temporary_support",
+            "kind": "directory"
+          },
+          {
+            "path": "tests/temporary_support.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/temporary_support.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/temporary_support.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/test_pipeline_plan_dotnet_verify",
+            "kind": "directory"
+          },
+          {
+            "path": "tests/test_pipeline_plan_dotnet_verify.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/test_pipeline_plan_dotnet_verify.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/test_pipeline_plan_dotnet_verify.so",
+            "kind": "any"
+          }
+        ],
+        "tests/test_pipeline_plan_part_inputs.py": [
+          {
+            "path": "actions",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/pipeline",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/pipeline/plan",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/pipeline/plan.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/pipeline/plan.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/pipeline/plan.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/pipeline/schema/v1",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/repository-hygiene",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/repository-hygiene/dependabot_coverage",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/repository-hygiene/dependabot_coverage.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/repository-hygiene/dependabot_coverage.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/repository-hygiene/dependabot_coverage.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/suite-selection/causes",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/suite-selection/causes.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/causes.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/causes.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/ci_definition",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/suite-selection/ci_definition.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/ci_definition.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/ci_definition.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/ignore_change",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/suite-selection/ignore_change.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/ignore_change.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/ignore_change.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/landing_lookup",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/suite-selection/landing_lookup.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/landing_lookup.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/landing_lookup.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/reuse",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/suite-selection/reuse.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/reuse.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/reuse.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/revisions",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/suite-selection/revisions.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/revisions.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/revisions.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/suite_list",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/suite-selection/suite_list.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/suite_list.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/suite_list.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/suite_selection",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/suite-selection/suite_selection.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/suite_selection.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/suite_selection.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests",
+            "kind": "directory"
+          },
+          {
+            "path": "tests/__init__.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/__init__.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/__init__.py",
+            "kind": "any"
+          },
+          {
+            "path": "tests/__init__.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/pipeline_fixtures",
+            "kind": "directory"
+          },
+          {
+            "path": "tests/pipeline_fixtures.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/pipeline_fixtures.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/pipeline_fixtures.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/temporary_support",
+            "kind": "directory"
+          },
+          {
+            "path": "tests/temporary_support.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/temporary_support.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/temporary_support.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/test_pipeline_plan_part_inputs",
+            "kind": "directory"
+          },
+          {
+            "path": "tests/test_pipeline_plan_part_inputs.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/test_pipeline_plan_part_inputs.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/test_pipeline_plan_part_inputs.so",
+            "kind": "any"
+          }
+        ],
+        "tests/test_pipeline_plan_parts.py": [
+          {
+            "path": "actions",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/pipeline",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/pipeline/plan",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/pipeline/plan.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/pipeline/plan.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/pipeline/plan.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/pipeline/schema/v1",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/repository-hygiene",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/repository-hygiene/dependabot_coverage",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/repository-hygiene/dependabot_coverage.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/repository-hygiene/dependabot_coverage.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/repository-hygiene/dependabot_coverage.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/suite-selection/causes",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/suite-selection/causes.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/causes.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/causes.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/landing_lookup",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/suite-selection/landing_lookup.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/landing_lookup.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/landing_lookup.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/revisions",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/suite-selection/revisions.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/revisions.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/revisions.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests",
+            "kind": "directory"
+          },
+          {
+            "path": "tests/__init__.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/__init__.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/__init__.py",
+            "kind": "any"
+          },
+          {
+            "path": "tests/__init__.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/pipeline_fixtures",
+            "kind": "directory"
+          },
+          {
+            "path": "tests/pipeline_fixtures.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/pipeline_fixtures.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/pipeline_fixtures.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/temporary_support",
+            "kind": "directory"
+          },
+          {
+            "path": "tests/temporary_support.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/temporary_support.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/temporary_support.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/test_pipeline_plan_parts",
+            "kind": "directory"
+          },
+          {
+            "path": "tests/test_pipeline_plan_parts.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/test_pipeline_plan_parts.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/test_pipeline_plan_parts.so",
+            "kind": "any"
+          }
+        ],
         "tests/test_pipeline_powershell_test_job.py": [
           {
             "path": "actions",
@@ -27903,6 +29102,442 @@
             "kind": "any"
           }
         ],
+        "tests/test_pipeline_release_kinds.py": [
+          {
+            "path": "actions",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/pipeline",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/pipeline/local_submission",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/pipeline/local_submission.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/pipeline/local_submission.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/pipeline/local_submission.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/pipeline/plan",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/pipeline/plan.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/pipeline/plan.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/pipeline/plan.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/pipeline/release",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/pipeline/release.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/pipeline/release.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/pipeline/release.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/pipeline/schema/v1",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/repository-hygiene",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/repository-hygiene/dependabot_coverage",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/repository-hygiene/dependabot_coverage.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/repository-hygiene/dependabot_coverage.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/repository-hygiene/dependabot_coverage.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/suite-selection/causes",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/suite-selection/causes.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/causes.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/causes.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests",
+            "kind": "directory"
+          },
+          {
+            "path": "tests/__init__.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/__init__.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/__init__.py",
+            "kind": "any"
+          },
+          {
+            "path": "tests/__init__.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/ci_policy_support",
+            "kind": "directory"
+          },
+          {
+            "path": "tests/ci_policy_support.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/ci_policy_support.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/ci_policy_support.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/pipeline_fixtures",
+            "kind": "directory"
+          },
+          {
+            "path": "tests/pipeline_fixtures.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/pipeline_fixtures.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/pipeline_fixtures.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/release_fixtures",
+            "kind": "directory"
+          },
+          {
+            "path": "tests/release_fixtures.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/release_fixtures.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/release_fixtures.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/stand_in_server",
+            "kind": "directory"
+          },
+          {
+            "path": "tests/stand_in_server.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/stand_in_server.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/stand_in_server.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/temporary_support",
+            "kind": "directory"
+          },
+          {
+            "path": "tests/temporary_support.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/temporary_support.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/temporary_support.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/test_pipeline_release_kinds",
+            "kind": "directory"
+          },
+          {
+            "path": "tests/test_pipeline_release_kinds.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/test_pipeline_release_kinds.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/test_pipeline_release_kinds.so",
+            "kind": "any"
+          }
+        ],
+        "tests/test_pipeline_release_local_publication.py": [
+          {
+            "path": "actions",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/pipeline",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/pipeline/local_submission",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/pipeline/local_submission.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/pipeline/local_submission.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/pipeline/local_submission.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/pipeline/plan",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/pipeline/plan.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/pipeline/plan.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/pipeline/plan.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/pipeline/release",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/pipeline/release.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/pipeline/release.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/pipeline/release.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/pipeline/schema/v1",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/repository-hygiene",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/repository-hygiene/dependabot_coverage",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/repository-hygiene/dependabot_coverage.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/repository-hygiene/dependabot_coverage.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/repository-hygiene/dependabot_coverage.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/suite-selection/causes",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/suite-selection/causes.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/causes.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/causes.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests",
+            "kind": "directory"
+          },
+          {
+            "path": "tests/__init__.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/__init__.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/__init__.py",
+            "kind": "any"
+          },
+          {
+            "path": "tests/__init__.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/ci_policy_support",
+            "kind": "directory"
+          },
+          {
+            "path": "tests/ci_policy_support.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/ci_policy_support.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/ci_policy_support.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/pipeline_fixtures",
+            "kind": "directory"
+          },
+          {
+            "path": "tests/pipeline_fixtures.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/pipeline_fixtures.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/pipeline_fixtures.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/release_fixtures",
+            "kind": "directory"
+          },
+          {
+            "path": "tests/release_fixtures.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/release_fixtures.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/release_fixtures.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/stand_in_server",
+            "kind": "directory"
+          },
+          {
+            "path": "tests/stand_in_server.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/stand_in_server.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/stand_in_server.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/temporary_support",
+            "kind": "directory"
+          },
+          {
+            "path": "tests/temporary_support.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/temporary_support.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/temporary_support.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/test_pipeline_release_local_publication",
+            "kind": "directory"
+          },
+          {
+            "path": "tests/test_pipeline_release_local_publication.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/test_pipeline_release_local_publication.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/test_pipeline_release_local_publication.so",
+            "kind": "any"
+          }
+        ],
         "tests/test_pipeline_release_local_submission.py": [
           {
             "path": "actions",
@@ -28014,6 +29649,442 @@
           },
           {
             "path": "tests/test_pipeline_release_local_submission.so",
+            "kind": "any"
+          }
+        ],
+        "tests/test_pipeline_release_plan.py": [
+          {
+            "path": "actions",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/pipeline",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/pipeline/local_submission",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/pipeline/local_submission.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/pipeline/local_submission.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/pipeline/local_submission.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/pipeline/plan",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/pipeline/plan.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/pipeline/plan.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/pipeline/plan.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/pipeline/release",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/pipeline/release.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/pipeline/release.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/pipeline/release.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/pipeline/schema/v1",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/repository-hygiene",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/repository-hygiene/dependabot_coverage",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/repository-hygiene/dependabot_coverage.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/repository-hygiene/dependabot_coverage.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/repository-hygiene/dependabot_coverage.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/suite-selection/causes",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/suite-selection/causes.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/causes.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/causes.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests",
+            "kind": "directory"
+          },
+          {
+            "path": "tests/__init__.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/__init__.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/__init__.py",
+            "kind": "any"
+          },
+          {
+            "path": "tests/__init__.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/ci_policy_support",
+            "kind": "directory"
+          },
+          {
+            "path": "tests/ci_policy_support.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/ci_policy_support.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/ci_policy_support.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/pipeline_fixtures",
+            "kind": "directory"
+          },
+          {
+            "path": "tests/pipeline_fixtures.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/pipeline_fixtures.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/pipeline_fixtures.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/release_fixtures",
+            "kind": "directory"
+          },
+          {
+            "path": "tests/release_fixtures.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/release_fixtures.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/release_fixtures.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/stand_in_server",
+            "kind": "directory"
+          },
+          {
+            "path": "tests/stand_in_server.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/stand_in_server.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/stand_in_server.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/temporary_support",
+            "kind": "directory"
+          },
+          {
+            "path": "tests/temporary_support.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/temporary_support.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/temporary_support.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/test_pipeline_release_plan",
+            "kind": "directory"
+          },
+          {
+            "path": "tests/test_pipeline_release_plan.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/test_pipeline_release_plan.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/test_pipeline_release_plan.so",
+            "kind": "any"
+          }
+        ],
+        "tests/test_pipeline_release_retention.py": [
+          {
+            "path": "actions",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/pipeline",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/pipeline/local_submission",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/pipeline/local_submission.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/pipeline/local_submission.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/pipeline/local_submission.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/pipeline/plan",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/pipeline/plan.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/pipeline/plan.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/pipeline/plan.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/pipeline/release",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/pipeline/release.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/pipeline/release.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/pipeline/release.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/pipeline/schema/v1",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/repository-hygiene",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/repository-hygiene/dependabot_coverage",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/repository-hygiene/dependabot_coverage.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/repository-hygiene/dependabot_coverage.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/repository-hygiene/dependabot_coverage.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/suite-selection/causes",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/suite-selection/causes.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/causes.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/causes.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests",
+            "kind": "directory"
+          },
+          {
+            "path": "tests/__init__.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/__init__.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/__init__.py",
+            "kind": "any"
+          },
+          {
+            "path": "tests/__init__.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/ci_policy_support",
+            "kind": "directory"
+          },
+          {
+            "path": "tests/ci_policy_support.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/ci_policy_support.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/ci_policy_support.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/pipeline_fixtures",
+            "kind": "directory"
+          },
+          {
+            "path": "tests/pipeline_fixtures.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/pipeline_fixtures.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/pipeline_fixtures.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/release_fixtures",
+            "kind": "directory"
+          },
+          {
+            "path": "tests/release_fixtures.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/release_fixtures.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/release_fixtures.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/stand_in_server",
+            "kind": "directory"
+          },
+          {
+            "path": "tests/stand_in_server.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/stand_in_server.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/stand_in_server.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/temporary_support",
+            "kind": "directory"
+          },
+          {
+            "path": "tests/temporary_support.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/temporary_support.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/temporary_support.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/test_pipeline_release_retention",
+            "kind": "directory"
+          },
+          {
+            "path": "tests/test_pipeline_release_retention.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/test_pipeline_release_retention.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/test_pipeline_release_retention.so",
             "kind": "any"
           }
         ],
@@ -28794,6 +30865,27 @@
           "actions/suite-selection",
           "tests"
         ],
+        "tests/test_pipeline_plan_dotnet_verify.py": [
+          ".",
+          "actions/pipeline",
+          "actions/repository-hygiene",
+          "actions/suite-selection",
+          "tests"
+        ],
+        "tests/test_pipeline_plan_part_inputs.py": [
+          ".",
+          "actions/pipeline",
+          "actions/repository-hygiene",
+          "actions/suite-selection",
+          "tests"
+        ],
+        "tests/test_pipeline_plan_parts.py": [
+          ".",
+          "actions/pipeline",
+          "actions/repository-hygiene",
+          "actions/suite-selection",
+          "tests"
+        ],
         "tests/test_pipeline_powershell_test_job.py": [
           ".",
           "actions/powershell-test",
@@ -28820,11 +30912,39 @@
           "actions/suite-selection",
           "tests"
         ],
+        "tests/test_pipeline_release_kinds.py": [
+          ".",
+          "actions/pipeline",
+          "actions/repository-hygiene",
+          "actions/suite-selection",
+          "tests"
+        ],
+        "tests/test_pipeline_release_local_publication.py": [
+          ".",
+          "actions/pipeline",
+          "actions/repository-hygiene",
+          "actions/suite-selection",
+          "tests"
+        ],
         "tests/test_pipeline_release_local_submission.py": [
           ".",
           "actions/pipeline",
           "tests",
           "tests/fixtures"
+        ],
+        "tests/test_pipeline_release_plan.py": [
+          ".",
+          "actions/pipeline",
+          "actions/repository-hygiene",
+          "actions/suite-selection",
+          "tests"
+        ],
+        "tests/test_pipeline_release_retention.py": [
+          ".",
+          "actions/pipeline",
+          "actions/repository-hygiene",
+          "actions/suite-selection",
+          "tests"
         ],
         "tests/test_pipeline_schema.py": [
           ".",
@@ -28882,10 +31002,13 @@
           "causes",
           "changelog",
           "consumer_checks",
+          "ignore_change",
           "landing_lookup",
           "local_submission",
           "release",
+          "reuse",
           "revisions",
+          "suite_list",
           "suite_selection",
           "tests"
         ],
@@ -29060,6 +31183,59 @@
             "tests"
           ]
         },
+        "tests/test_pipeline_plan_dotnet_verify.py": {
+          ".": [
+            "tests"
+          ],
+          "actions/pipeline": [
+            "tests"
+          ],
+          "actions/repository-hygiene": [
+            "causes",
+            "tests"
+          ],
+          "actions/suite-selection": [
+            "tests"
+          ]
+        },
+        "tests/test_pipeline_plan_part_inputs.py": {
+          ".": [
+            "tests"
+          ],
+          "actions/pipeline": [
+            "tests"
+          ],
+          "actions/repository-hygiene": [
+            "causes",
+            "ignore_change",
+            "landing_lookup",
+            "reuse",
+            "revisions",
+            "suite_list",
+            "suite_selection",
+            "tests"
+          ],
+          "actions/suite-selection": [
+            "tests"
+          ]
+        },
+        "tests/test_pipeline_plan_parts.py": {
+          ".": [
+            "tests"
+          ],
+          "actions/pipeline": [
+            "tests"
+          ],
+          "actions/repository-hygiene": [
+            "causes",
+            "landing_lookup",
+            "revisions",
+            "tests"
+          ],
+          "actions/suite-selection": [
+            "tests"
+          ]
+        },
         "tests/test_pipeline_powershell_test_job.py": {
           ".": [
             "tests"
@@ -29119,8 +31295,82 @@
             "tests"
           ]
         },
+        "tests/test_pipeline_release_kinds.py": {
+          ".": [
+            "tests"
+          ],
+          "actions/pipeline": [
+            "tests"
+          ],
+          "actions/repository-hygiene": [
+            "causes",
+            "local_submission",
+            "release",
+            "tests"
+          ],
+          "actions/suite-selection": [
+            "local_submission",
+            "release",
+            "tests"
+          ]
+        },
+        "tests/test_pipeline_release_local_publication.py": {
+          ".": [
+            "tests"
+          ],
+          "actions/pipeline": [
+            "tests"
+          ],
+          "actions/repository-hygiene": [
+            "causes",
+            "release",
+            "tests"
+          ],
+          "actions/suite-selection": [
+            "release",
+            "tests"
+          ]
+        },
         "tests/test_pipeline_release_local_submission.py": {
           ".": [
+            "tests"
+          ]
+        },
+        "tests/test_pipeline_release_plan.py": {
+          ".": [
+            "tests"
+          ],
+          "actions/pipeline": [
+            "tests"
+          ],
+          "actions/repository-hygiene": [
+            "causes",
+            "local_submission",
+            "release",
+            "tests"
+          ],
+          "actions/suite-selection": [
+            "local_submission",
+            "release",
+            "tests"
+          ]
+        },
+        "tests/test_pipeline_release_retention.py": {
+          ".": [
+            "tests"
+          ],
+          "actions/pipeline": [
+            "tests"
+          ],
+          "actions/repository-hygiene": [
+            "causes",
+            "local_submission",
+            "release",
+            "tests"
+          ],
+          "actions/suite-selection": [
+            "local_submission",
+            "release",
             "tests"
           ]
         },
@@ -30572,7 +32822,7 @@
         "python"
       ],
       "entry_durations": {
-        "tests/test_fs25_verify.py": 14.09
+        "tests/test_fs25_verify.py": 9.76
       },
       "paths": [
         "actions/fs25-verify/verify.py",
@@ -30677,7 +32927,7 @@
         "python"
       ],
       "entry_durations": {
-        "tests/test_dotnet_verify.py": 3.01
+        "tests/test_dotnet_verify.py": 1.35
       },
       "paths": [
         "actions/dotnet-verify/action.yml",
@@ -30790,7 +33040,7 @@
         "python"
       ],
       "entry_durations": {
-        "tests/test_dotnet_build.py": 15.47
+        "tests/test_dotnet_build.py": 6.42
       },
       "paths": [
         "actions/dotnet-build/dotnet_build.py",
@@ -31428,15 +33678,15 @@
         ]
       },
       "entry_durations": {
-        "tests/test_publication_author.py": 1.38,
-        "tests/test_publication_branch.py": 2.21,
+        "tests/test_publication_author.py": 1.01,
+        "tests/test_publication_branch.py": 1.2,
         "tests/test_publication_checks.py": 0.65,
         "tests/test_publication_commits.py": 8.28,
-        "tests/test_publication_references.py": 18.52,
-        "tests/test_publication_spec_fixture.py": 0.69,
+        "tests/test_publication_references.py": 13.44,
+        "tests/test_publication_spec_fixture.py": 0.87,
         "tests/test_publication_spec_update.py": 1.52,
         "tests/test_publication_spec_workflow.py": 0.76,
-        "tests/test_publication_titles.py": 8.82
+        "tests/test_publication_titles.py": 6.12
       },
       "entry_selection": true,
       "paths": [
@@ -33912,7 +36162,7 @@
         "python"
       ],
       "entry_durations": {
-        "tests/test_temporary_support.py": 3.38
+        "tests/test_temporary_support.py": 4.26
       },
       "paths": [
         "tests/temporary_support.py",
@@ -34237,7 +36487,6 @@
     ],
     "actions/node-test": [
       "dotnet_build",
-      "dotnet_test",
       "python_tests"
     ],
     "actions/pipeline": [
@@ -34251,10 +36500,13 @@
       "causes",
       "changelog",
       "consumer_checks",
+      "ignore_change",
       "landing_lookup",
       "local_submission",
       "release",
+      "reuse",
       "revisions",
+      "suite_list",
       "suite_selection",
       "tests"
     ],
