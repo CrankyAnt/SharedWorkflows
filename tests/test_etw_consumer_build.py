@@ -100,12 +100,13 @@ static class Harness
         return buf;
     }
 
-    static byte[] ProcessStartEvent(uint pid, ulong sequence, uint parent, string image)
+    static byte[] ProcessStartEvent(uint pid, ulong sequence, uint parent, string image, ulong started)
     {
         byte[] name = Encoding.Unicode.GetBytes(image + "\0");
         byte[] buf = new byte[60 + name.Length];
         BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(0, 4), pid);
         BinaryPrimitives.WriteUInt64LittleEndian(buf.AsSpan(4, 8), sequence);
+        BinaryPrimitives.WriteUInt64LittleEndian(buf.AsSpan(12, 8), started);
         BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(20, 4), parent);
         buf[48] = 1;
         buf[49] = 1;
@@ -186,30 +187,52 @@ static class Harness
             "100\t\topendir\t\\Device\\HarddiskVolume4\\repo\\dir\n",
             "shareModes: " + shareModes);
 
-        // 4. PID reuse: ProcessStop clears maps, stale CommandLine with old parent is not paired, stale ProcessStop ignored.
+        // 4. PID reuse: ProcessStop clears maps, stale CommandLine with old parent is not paired, stale ProcessStop ignored;
+        // each start holds its own start time, and an empty command line when another line of the process comes first.
         string pidReuse = Run(p =>
         {
-            p.ProcessEvent(KernelProcess, 1, 1, 10, ProcessStartEvent(300, 1, 10, @"C:\first.exe"));
+            p.ProcessEvent(KernelProcess, 1, 1, 10, ProcessStartEvent(300, 1, 10, @"C:\first.exe", 134000000000000001));
             p.ProcessCommandLine(300, 10, "first.exe arg1");
             p.ProcessEvent(KernelFile, 12, 1, 300, CreateEvent(1, 10, 1u << 24, 1, @"\Device\HarddiskVolume4\repo\same.txt"));
             p.ProcessEvent(KernelFile, 24, 0, 300, OpEndEvent(1, 1, 0));
             p.ProcessEvent(KernelProcess, 2, 1, 300, ProcessStopEvent(300, 1));
             // Stale command line for old parent 10 before new process 300 under parent 20 starts.
             p.ProcessCommandLine(300, 10, "stale-cmd");
-            p.ProcessEvent(KernelProcess, 1, 1, 20, ProcessStartEvent(300, 2, 20, @"C:\second.exe"));
+            p.ProcessEvent(KernelProcess, 1, 1, 20, ProcessStartEvent(300, 2, 20, @"C:\second.exe", 134000000000000002));
             // Out-of-order ProcessStop for sequence 1 must not clear sequence 2.
             p.ProcessEvent(KernelProcess, 2, 1, 300, ProcessStopEvent(300, 1));
             p.ProcessCommandLine(300, 20, "second.exe arg2");
             p.ProcessEvent(KernelFile, 12, 1, 300, CreateEvent(2, 11, 1u << 24, 1, @"\Device\HarddiskVolume4\repo\same.txt"));
             p.ProcessEvent(KernelFile, 24, 0, 300, OpEndEvent(2, 1, 0));
+            p.ProcessEvent(KernelProcess, 1, 1, 20, ProcessStartEvent(400, 3, 20, @"C:\third.exe", 134000000000000003));
+            p.ProcessEvent(KernelFile, 12, 1, 400, CreateEvent(3, 12, 1u << 24, 1, @"\Device\HarddiskVolume4\repo\same.txt"));
+            p.ProcessEvent(KernelFile, 24, 0, 400, OpEndEvent(3, 1, 0));
+            p.ProcessCommandLine(400, 20, "third.exe late");
         });
         Assert(pidReuse ==
-            "300\t10\tstart\tC:\\first.exe\tfirst.exe arg1\n" +
+            "300\t10\tstart\tC:\\first.exe\tfirst.exe arg1\t134000000000000001\n" +
             "300\t10\topen\t\\Device\\HarddiskVolume4\\repo\\same.txt\n" +
             "300\t10\tstop\t\n" +
-            "300\t20\tstart\tC:\\second.exe\tsecond.exe arg2\n" +
-            "300\t20\topen\t\\Device\\HarddiskVolume4\\repo\\same.txt\n",
+            "300\t20\tstart\tC:\\second.exe\tsecond.exe arg2\t134000000000000002\n" +
+            "300\t20\topen\t\\Device\\HarddiskVolume4\\repo\\same.txt\n" +
+            "400\t20\tstart\tC:\\third.exe\t\t134000000000000003\n" +
+            "400\t20\topen\t\\Device\\HarddiskVolume4\\repo\\same.txt\n",
             "pidReuse: " + pidReuse);
+
+        // A child whose start still waits for its command line is written before the stop of its parent.
+        string parentStop = Run(p =>
+        {
+            p.ProcessEvent(KernelProcess, 1, 1, 10, ProcessStartEvent(500, 1, 10, @"C:\parent.exe", 5));
+            p.ProcessCommandLine(500, 10, "parent.exe");
+            p.ProcessEvent(KernelProcess, 1, 1, 500, ProcessStartEvent(600, 2, 500, @"C:\child.exe", 6));
+            p.ProcessEvent(KernelProcess, 2, 1, 500, ProcessStopEvent(500, 1));
+            p.ProcessCommandLine(600, 500, "child.exe late");
+        });
+        Assert(parentStop ==
+            "500\t10\tstart\tC:\\parent.exe\tparent.exe\t5\n" +
+            "600\t500\tstart\tC:\\child.exe\t\t6\n" +
+            "500\t10\tstop\t\n",
+            "parentStop: " + parentStop);
 
         // 5. Write dispositions inside and outside prefixes, FILE_OPEN_IF existing vs created, failed writes, non-DOS devices.
         string writes = Run(p =>
