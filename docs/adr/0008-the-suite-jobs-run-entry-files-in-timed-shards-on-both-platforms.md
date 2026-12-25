@@ -4,7 +4,7 @@ The suite jobs, the shared workflow `suite-jobs.yml`, run the selected entry fil
 
 Every shard job runs on the one runner label that the suite list gives for its platform. A shard holds entry files of any suite, so a shard job runs only the setups its entry files state, each setup one script that the suite list names, and no step of the suite jobs is gated on a suite. A change to a step of the suite jobs that applies before or while its entry files run therefore runs every suite of its platform, unless the step serves one tool: a step whose condition requires a tool, such as one that installs Python, reruns only the entry files that use the tool. A change to a setup's script runs the entry files that state its setup.
 
-A consumer's own validation workflow in an earlier form, the sharded copy of the consumer kit or one job per suite group with a gate per suite, keeps working at `v1`, because `select` still reads its gates.
+A consumer's own validation workflow in an earlier form, the sharded copy of the consumer kit or one job per suite group with a gate per suite, keeps working at `v1`, because `select` still reads its gates. One with a single Windows job does not: `select` gives the Windows entry files as shards, and no consumer has such a workflow.
 
 ## Considered Options
 

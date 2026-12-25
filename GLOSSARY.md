@@ -62,7 +62,7 @@ A consumer's own workflow, of a consumer that has not adopted the pipeline, that
 _Avoid_: Test workflow, called workflow
 
 **Suite jobs**:
-The shared workflow that runs a repository's selected entry files, in shard jobs on Linux and one job on Windows, with the runner labels and setups that its suite list gives, for the suite selection in the pipeline and for the full recording.
+The shared workflow that runs a repository's selected entry files, in shard jobs on Linux and Windows, with the runner labels and setups that its suite list gives, for the suite selection in the pipeline and for the full recording.
 _Avoid_: Validation workflow, test jobs
 
 **Repository workflow**:
@@ -202,7 +202,7 @@ _Avoid_: Admin repository, control repository, sync repository
 ### Measurement
 
 **Measurement**:
-The scheduled run in the management repository that incrementally records every consumer's runs, reports per repository how far CI meets the goal, and opens deduplicated issues for missed targets.
+The scheduled run in the management repository that incrementally records every consumer's runs, reports per repository how far CI meets the goal, and opens one issue at a time for each missed target, missing workflow and red default branch.
 _Avoid_: Metrics run, CI statistics
 
 **Measurement App**:
