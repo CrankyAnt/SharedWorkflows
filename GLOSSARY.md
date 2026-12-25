@@ -261,6 +261,10 @@ _Avoid_: Repository dispatch, triggered run
 The step of a push run or a dispatch run that reads the structured tested-state record of the pull-request run that tested the commit it runs on (without reading job logs or walking a fixed commit limit), finds the **last passed commit**, counts any fallback by reason, and names its case, `identical`, `behind`, `pull-request` or `own`, from which the suite selection and the pipeline plan select.
 _Avoid_: PR lookup, merge lookup
 
+**Landing**:
+A change that reaches the default branch, by a push or by a merge that a **dispatch run** checks, together with the run that checks it there.
+_Avoid_: Default-branch push, merge run
+
 **Landing base**:
 The commit that a push lands on: the push's previous head, or the commit's first parent when the push has no previous head or the run is a dispatch run.
 _Avoid_: Push base, before commit
