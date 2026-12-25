@@ -19,7 +19,7 @@ class UnrecordedWorkflowTests(UnrecordedFixture):
     def test_a_changed_step_whose_condition_names_setups_runs_the_entry_files_that_state_them_in_both_jobs(self) -> None:
         python = self.workflow_after('python-version: "3.13"', 'python-version: "3.14"')
         printed = self.assertRuns(python, {"checks/test_a.py", "checks/test_b.py", "checks/test_selection.py"})
-        self.assertIn("lib: run (its step in `.github/workflows/validate.yml` changed", printed)
+        self.assertIn("lib: run (`checks/test_a.py`: `.github/workflows/validate.yml` changed its step in `.github/workflows/validate.yml`", printed)
         self.assertRuns(self.workflow_after("lua5.4", "lua5.4 luarocks"), {"checks/test_b.py"})
         self.assertRuns(self.workflow_after("exec --setup tools -- true", "exec --setup tools -- true --quiet"), {"checks/test_docs.py"})
         self.assertRuns(self.workflow_after('dotnet-version: "10.0"', 'dotnet-version: "10.0.1"'), {"checks/test_win.py"})
@@ -72,7 +72,7 @@ class UnrecordedWorkflowTests(UnrecordedFixture):
             with self.subTest(file=path):
                 text = (self.root / path).read_text(encoding="utf-8")
                 printed = self.assertRuns(self.head_after({path: text + "# changed\n"}), everything)
-                self.assertIn(f"the recording step's file `{path}` changed", printed)
+                self.assertIn(f"`{path}` changed the recording step's file", printed)
         for path, runs in (("actions/recording/etw-consumer/build/EtwConsumer.dll", {"checks/test_win.py"}),
                            ("actions/recording/etw_recording.py", {"checks/test_win.py"}), ("actions/recording/strace_recording.py", LINUX_UNITS),
                            ("actions/recording/etw-consumer/Program.cs", set()), ("actions/recording/digests.py", set())):
@@ -116,7 +116,7 @@ class UnrecordedWorkflowTests(UnrecordedFixture):
             code = suite_selection.main(["select", "--root", str(self.root), "--suites", str(self.root / self.SUITES),
                                          "--changed-file", self.WORKFLOW, "--workflow", self.WORKFLOW])
         self.assertEqual(code, 0)
-        self.assertIn("lib: run (its step in `.github/workflows/validate.yml` changed; entries: `checks/test_b.py`)", printed.getvalue())
+        self.assertIn("lib: run (`checks/test_b.py`: `.github/workflows/validate.yml` changed its step in `.github/workflows/validate.yml`; entries: `checks/test_b.py`)", printed.getvalue())
 
 
 CONSUMER_CALLER = """\
@@ -234,7 +234,7 @@ class ConsumerUnrecordedInputTests(UnrecordedFixture):
     def test_a_changed_part_of_a_suite_job_runs_every_unit_its_gate_names(self) -> None:
         printed = self.assertRuns(self.called_after("    runs-on: ubuntu-latest\n    steps:\n      - id: recording",
                                                    "    runs-on: ubuntu-24.04\n    steps:\n      - id: recording"), self.GATED)
-        self.assertIn("unit: run (the job `unit` of `.github/workflows/tests.yml` changed)", printed)
+        self.assertIn("unit: run (`.github/workflows/tests.yml` changed the job `unit` of `.github/workflows/tests.yml`)", printed)
         self.assertRuns(self.called_after("if: ${{ !cancelled() }}", "if: ${{ always() }}"), self.GATED)
         self.assertRuns(self.called_after("--suite unit -- python3 checks/test_unit.py", "--suite unit -- python3 -X dev checks/test_unit.py"),
                         {"checks/test_unit.py"})

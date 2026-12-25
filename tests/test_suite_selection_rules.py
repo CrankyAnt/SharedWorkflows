@@ -104,14 +104,14 @@ class NewEntryFileTests(TemplateRepoTests):
         base = self.commit(suite=self.BY_PATH)
         head = self.commit({"tests/test_new.py": "new\n"}, suite=dict(self.BY_PATH, entries=self.BY_PATH["entries"] + ["tests/test_new.py"]))
         line, entries = self.between(base, head)
-        self.assertEqual(line, "unit: run (`tests/test_new.py` is new in `checks/suites.json`)")
+        self.assertEqual(line, "unit: run (`checks/suites.json` adds the entry file and 1 more cause)")
         self.assertEqual(entries, ["tests/test_a.py", "tests/test_b.py", "tests/test_new.py"])
 
     def test_a_suite_selected_per_entry_file_runs_the_added_file_alone_with_the_reason_of_the_missing_list(self) -> None:
         base = self.commit(suite=self.PER_ENTRY)
         head = self.commit({"tests/test_new.py": "new\n"})
         line, entries = self.between(base, head)
-        self.assertEqual(line, "unit: run (`tests/test_new.py` runs on every change: no stored path list; entries: `tests/test_new.py`)")
+        self.assertEqual(line, "unit: run (`tests/test_new.py`: inputs unknown: no stored path list and 1 more cause; entries: `tests/test_new.py`)")
         self.assertEqual(entries, ["tests/test_new.py"])
 
     def test_a_suite_selected_per_entry_file_runs_an_added_file_that_has_a_stored_list_alone(self) -> None:
@@ -119,7 +119,7 @@ class NewEntryFileTests(TemplateRepoTests):
         base = self.commit(suite=stored)
         head = self.commit({"tests/test_new.py": "new\n"})
         line, entries = self.between(base, head)
-        self.assertEqual(line, "unit: run (`tests/test_new.py` is a new entry file; entries: `tests/test_new.py`)")
+        self.assertEqual(line, "unit: run (`tests/test_new.py`: `tests/test_new.py` is a new entry file; entries: `tests/test_new.py`)")
         self.assertEqual(entries, ["tests/test_new.py"])
 
     def test_the_added_entry_files_are_those_that_the_tracked_files_after_the_change_hold_and_those_before_lack(self) -> None:
@@ -128,7 +128,7 @@ class NewEntryFileTests(TemplateRepoTests):
         tracked = frozenset({"tests/test_a.py", "tests/test_b.py", "tests/test_new.py"})
         suite_list = suite_selection.resolve_entries(suite_selection.parse_suite_list(json.dumps({"always": [], "suites": [self.WHOLE]})), set(tracked))
         new = unrecorded.EntryFile("unit", "tests/test_new.py")
-        cause = unrecorded.Cause("tests/test_new.py", "`tests/test_new.py` is a new entry file")
+        cause = unrecorded.Cause("changed-file", "tests/test_new.py", "is a new entry file")
         self.assertEqual(unrecorded.added_entry_files(suite_list, tracked - {"tests/test_new.py"}, tracked), {new: cause})
         self.assertEqual(unrecorded.added_entry_files(suite_list, tracked, tracked), {})
         self.assertEqual(unrecorded.added_entry_files(suite_list, tracked - {"tests/test_new.py"}, tracked - {"tests/test_new.py"}), {},
@@ -322,7 +322,7 @@ class BackslashExistenceSelectionTests(unittest.TestCase):
                 decision, selection = self.decide(suite_list, [self.NAME], tracked, tracked | {self.NAME})
                 self.assertTrue(decision.run)
                 self.assertEqual(selected, decision.entries)
-                self.assertIn(f"`{self.NAME}` matches `any existence `{self.NAME}``", decision.reason)
+                self.assertIn(f"`{self.NAME}` matches the any existence `{self.NAME}`", decision.reason)
                 self.assertNotIn(self.NAME, selection.unread)
 
     def test_a_linux_suite_does_not_run_when_the_change_only_adds_the_path_with_slashes(self) -> None:
@@ -353,7 +353,7 @@ class BackslashExistenceSelectionTests(unittest.TestCase):
             with self.subTest(suite=label):
                 decision, _ = self.decide(suite_list, [first], tracked, tracked | {first})
                 self.assertEqual(selected, decision.entries)
-                self.assertIn("`tools/cache/a.txt` matches `directory existence `tools\\cache``", decision.reason)
+                self.assertIn("`tools/cache/a.txt` matches the directory existence `tools\\cache`", decision.reason)
                 later, _ = self.decide(suite_list, [second], tracked | {first}, tracked | {first, second})
                 self.assertFalse(later.run, later.reason)
 
@@ -370,7 +370,7 @@ class BackslashExistenceSelectionTests(unittest.TestCase):
         base = {entry: "a" for entry in [*self.ENTRIES, "checks/other.py"]}
         for system, changes in (("linux", {self.NAME: True, self.SLASHES: False}), ("windows", {self.NAME: False, self.SLASHES: True})):
             for label, suite_list, _ in self.variants(system, {"path": self.NAME, "kind": "any"}):
-                selection = suite_selection.every_suite(suite_list, "test")
+                selection = suite_selection.every_suite(suite_list)
 
                 def keys(files: dict[str, str]) -> list[str]:
                     tree = reuse.Tree(files, suite_selection.matches)
@@ -411,7 +411,7 @@ class BackslashExistenceSelectionTests(unittest.TestCase):
         self.assertIn("probes: skip", select(base, slashes))
         write(root, self.NAME)
         named = commit()
-        self.assertIn(f"probes: run (`{self.NAME}` matches `any existence `{self.NAME}``)", select(slashes, named))
+        self.assertIn(f"probes: run (`{self.NAME}` matches the any existence `{self.NAME}`)", select(slashes, named))
 
 
 class ModuleLookupSelectionTests(TemplateRepoTests):
@@ -461,7 +461,7 @@ class ModuleLookupSelectionTests(TemplateRepoTests):
             with self.subTest(added=added):
                 entries, printed = self.selected(added)
                 self.assertEqual("tests/test_lookup.py", entries, printed)
-                self.assertIn(f"`{added[0]}` matches `module lookup `{added[0].split('/')[1].split('.')[0]}` in `tests`` of `tests/test_lookup.py`", printed)
+                self.assertIn(f"`tests/test_lookup.py`: `{added[0]}` matches the module lookup `{added[0].split('/')[1].split('.')[0]}` in `tests`", printed)
 
     def test_a_lookup_counts_only_in_its_own_directory(self) -> None:
         # helper is a stored lookup of tests/ alone; in lib/ only the standard-library names count.
@@ -597,7 +597,7 @@ class IgnoreRuleSelectionTests(TemplateRepoTests):
                 change()
                 for mode, (decisions, printed) in (("listed", self.select("--changed-file", ignore_file)), ("committed", self.committed())):
                     self.assertEqual(self.EVERY, decisions, mode)
-                    self.assertIn(f"every suite runs: the tracked ignore file `{ignore_file}` changed", printed, mode)
+                    self.assertIn(f"`{ignore_file}` is a tracked ignore file", printed, mode)
                     self.assertIn("each: run", printed)
                 git(self.root, "reset", "-q", "--hard", self.base)
 
@@ -614,7 +614,7 @@ class IgnoreRuleSelectionTests(TemplateRepoTests):
                 force_add(self.root, {path: "forced\n"})
                 for mode, (decisions, printed) in (("listed", self.select("--changed-file", path)), ("committed", self.committed())):
                     self.assertEqual(self.EVERY, decisions, mode)
-                    self.assertIn(f"every suite runs: the added `{path}` is matched by the ignore rules of the head commit", printed, mode)
+                    self.assertIn(f"`{path}` was added and is matched by the ignore rules of the head commit", printed, mode)
                 git(self.root, "reset", "-q", "--hard", self.base)
 
     def test_an_added_path_that_no_tracked_rule_matches_selects_as_usual(self) -> None:
@@ -648,11 +648,11 @@ class IgnoreRuleSelectionTests(TemplateRepoTests):
         write(self.root, ".gitignore", "build/\n")
         decisions, printed = self.select("--changed-file", "notes.log")
         self.assertEqual(self.EVERY, decisions)
-        self.assertIn("every suite runs: the tracked ignore file `.gitignore` changed", printed)
+        self.assertIn("`.gitignore` is a tracked ignore file", printed)
         git(self.root, "checkout", "-q", "--", ".gitignore")
         decisions, printed = self.select("--changed-file", "notes.log")
         self.assertEqual(self.EVERY, decisions)
-        self.assertIn("every suite runs: the added `notes.log` is matched by the ignore rules of the head commit", printed)
+        self.assertIn("`notes.log` was added and is matched by the ignore rules of the head commit", printed)
 
     def test_a_changed_tracked_path_that_the_rules_match_selects_as_usual_between_commits(self) -> None:
         force_add(self.root, {"old.log": "changed\n"})

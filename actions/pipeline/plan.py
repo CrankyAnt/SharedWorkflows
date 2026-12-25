@@ -63,6 +63,23 @@ from typing import TYPE_CHECKING, NamedTuple
 
 PART_FOLDER = Path(__file__).resolve().parent
 sys.path[:0] = [str(PART_FOLDER.parent / "repository-hygiene"), str(PART_FOLDER.parent / "suite-selection")]
+from causes import (  # noqa: E402
+    ALWAYS,
+    CHANGED_FILE,
+    CHANGED_FILES_UNKNOWN,
+    CUSTOM_FORMATTER,
+    DIGESTS_UNKNOWN,
+    MOVED_DIGEST,
+    NO_LAST_PASSED_COMMIT,
+    SWITCHED_ON,
+    UNKNOWN_INPUTS,
+    UNREADABLE_CONFIGURATION,
+    Cause,
+    documents,
+    merged,
+    read_causes,
+    row_text,
+)
 from dependabot_coverage import YamlError, parse_yaml  # noqa: E402
 
 if TYPE_CHECKING:
@@ -70,6 +87,7 @@ if TYPE_CHECKING:
 
 CONFIGURATION = ".github/ci-config.yml"
 SCHEMAS = PART_FOLDER / "schema"
+PLAN_FORMAT = 2  # of the stored plan document; 1, which names no format, held one reason per part and unit
 ASSEMBLED = "ci-config.schema.json"
 SETUPS = "setups.json"
 PIPELINE = "pipeline.yml"
@@ -137,17 +155,12 @@ PART_SHARED_INPUTS: dict[str, tuple[str, ...]] = {
 PART_SHARED_EXCLUDED = ("consumer-kit",)
 
 
-def shared_input_changed(patterns: tuple[str, ...], changed: list[str]) -> str | None:
-    """The first changed file of a part's own shared code that its job runs: under one of ``patterns``, as
-    ``shared_code`` gives them, and, under a folder, outside the folder's consumer kit; None when there is none."""
-    for path in changed:
-        for pattern in patterns:
-            if pattern.endswith("/"):
-                if path.startswith(pattern) and path.removeprefix(pattern).split("/")[0] not in PART_SHARED_EXCLUDED:
-                    return path
-            elif path == pattern:
-                return path
-    return None
+def changed_shared_inputs(patterns: tuple[str, ...], changed: list[str]) -> list[str]:
+    """The changed files of a part's own shared code that its job runs: under one of ``patterns``, as ``shared_code``
+    gives them, and, under a folder, outside the folder's consumer kit."""
+    return [path for path in changed
+            if any(path.startswith(pattern) and path.removeprefix(pattern).split("/")[0] not in PART_SHARED_EXCLUDED if pattern.endswith("/") else path == pattern
+                   for pattern in patterns)]
 
 
 LANGUAGE_STEP_DIGEST = "language:python"
@@ -848,21 +861,19 @@ def unmatched_paths(parts: dict, workflow_parts: list[str], tracked: set[str] | 
     return unmatched
 
 
-# The plan's own fallbacks to running more, by the reason of a part's decision: the counted reason that the plan adds
-# to the fallbacks of the suite selection, as the suite selection counts its own (``reuse.fallback_notice``).
-DIGEST_FALLBACK_SUFFIX = "digest could not be compared"
-CHANGED_FILES_UNKNOWN = "the changed files are unknown"
+# The plan's own fallbacks to running more, by the kind of the first cause of a part's decision: the counted reason that
+# the plan adds to the fallbacks of the suite selection, as the suite selection counts its own (``reuse.fallback_notice``).
+PLAN_FALLBACKS = {
+    DIGESTS_UNKNOWN: "unreadable-shared-digests",
+    CHANGED_FILES_UNKNOWN: "changed-files-unknown",
+    CUSTOM_FORMATTER: "dotnet-verify-custom-formatter",
+    UNREADABLE_CONFIGURATION: "dotnet-verify-unreadable-config",
+}
+# A script of ``powershell-test`` without ``paths`` counts too; a part without them is a departure.
+SCRIPT_FALLBACKS = PLAN_FALLBACKS | {UNKNOWN_INPUTS: "inputs-unknown"}
 DOTNET_VERIFY_EXTENSIONS = (".cs", ".csx", ".config", ".csproj", ".props", ".slnx", ".targets", ".axaml", ".xaml", ".xml")
 DOTNET_VERIFY_CONFIG_NAMES = frozenset({".csharpierrc", ".csharpierrc.json", ".csharpierrc.yaml", ".csharpierrc.yml", ".editorconfig"})
 DOTNET_VERIFY_SCOPE_NAMES = DOTNET_VERIFY_CONFIG_NAMES | frozenset({".csharpierignore", ".gitignore"})
-DOTNET_VERIFY_CUSTOM_FORMATTER_SUFFIX = "configures a custom formatter"
-DOTNET_VERIFY_UNREADABLE_CONFIG_SUFFIX = "could not be read"
-PLAN_FALLBACKS = {
-    DIGEST_FALLBACK_SUFFIX: "unreadable-shared-digests",
-    CHANGED_FILES_UNKNOWN: "changed-files-unknown",
-    DOTNET_VERIFY_CUSTOM_FORMATTER_SUFFIX: "dotnet-verify-custom-formatter",
-    DOTNET_VERIFY_UNREADABLE_CONFIG_SUFFIX: "dotnet-verify-unreadable-config",
-}
 
 
 def normalize_path(value: object) -> str:
@@ -944,11 +955,11 @@ def editorconfig_has_custom_formatter(path: Path) -> bool:
     return False
 
 
-def dotnet_verify_config_fallback(root: Path | None, directory: str, tracked: set[str] | None) -> str | None:
-    """Return a conservative fallback reason if any active CSharpier or EditorConfig file configures a custom formatter
+def dotnet_verify_config_fallback(root: Path | None, directory: str, tracked: set[str] | None) -> Cause | None:
+    """Return the cause of a conservative fallback if any active CSharpier or EditorConfig file configures a custom formatter
     or cannot be read, or None when default extension selection is sound."""
     if root is None or tracked is None:
-        return f"active configuration files {DOTNET_VERIFY_UNREADABLE_CONFIG_SUFFIX}"
+        return Cause(UNREADABLE_CONFIGURATION)
     resolved_root = root.resolve()
     ancestors = set(directory_ancestors(directory))
     active = sorted(
@@ -961,14 +972,14 @@ def dotnet_verify_config_fallback(root: Path | None, directory: str, tracked: se
         try:
             resolved = candidate.resolve()
             if not resolved.is_relative_to(resolved_root) or not resolved.is_file():
-                return f"{relative} {DOTNET_VERIFY_UNREADABLE_CONFIG_SUFFIX}"
+                return Cause(UNREADABLE_CONFIGURATION, relative)
             has_custom = (editorconfig_has_custom_formatter(resolved)
                           if candidate.name == ".editorconfig"
                           else csharpierrc_has_custom_formatter(resolved))
         except (OSError, RuntimeError, UnicodeDecodeError, ValueError, YamlError):
-            return f"{relative} {DOTNET_VERIFY_UNREADABLE_CONFIG_SUFFIX}"
+            return Cause(UNREADABLE_CONFIGURATION, relative)
         if has_custom:
-            return f"{relative} {DOTNET_VERIFY_CUSTOM_FORMATTER_SUFFIX}"
+            return Cause(CUSTOM_FORMATTER, relative)
     return None
 
 
@@ -983,7 +994,6 @@ def shared_code(name: str, parts: dict) -> tuple[tuple[str, ...], tuple[str, ...
     return digests, inputs
 
 
-NO_LAST_PASSED_COMMIT = "no last passed commit was found"
 UNAFFECTED_REASONS = {DOTNET_VERIFY: "no CSharpier input changed", FS25_VERIFY: "no declared package file changed",
                       POWERSHELL_TEST: "no changed path matches its inputs"}
 
@@ -1030,36 +1040,37 @@ def check_inputs(check: PartCheck, root: Path, paths: Iterable[str]) -> list[str
             or any(expression.fullmatch(path) for expression in expressions)]
 
 
-def unknown_inputs(check: PartCheck, root: Path, tracked: set[str] | None) -> str | None:
+def unknown_inputs(check: PartCheck, root: Path, tracked: set[str] | None) -> Cause | None:
     """Why the configuration does not declare all inputs of the check, so that its input is the whole tree, or None."""
     if check.part == DOTNET_VERIFY:
         return dotnet_verify_config_fallback(root, normalize_path(check.config.get("working-directory", ".")), tracked)
-    return None if check.part == FS25_VERIFY or "paths" in check.config else INPUTS_UNKNOWN_REASON
+    return None if check.part == FS25_VERIFY or "paths" in check.config else Cause(UNKNOWN_INPUTS)
 
 
-def affecting_change(check: PartCheck, change: PartChange, root: Path, tracked: set[str] | None) -> str | None:
-    """Why the change can affect the check, or None when it cannot."""
+def affecting_change(check: PartCheck, change: PartChange, root: Path, tracked: set[str] | None) -> list[Cause]:
+    """Why the change can affect the check, empty when it cannot. A fallback of ``dotnet-verify`` comes last, since the plan
+    counts it only when nothing else runs the check."""
     unknown = unknown_inputs(check, root, tracked)
-    if unknown == INPUTS_UNKNOWN_REASON:
-        return unknown
     if change.paths is None:
-        return CHANGED_FILES_UNKNOWN
-    if check.stated_in(change.before) != check.stated_in(change.after):
-        return "its configuration changed"
-    matched = next(iter(check_inputs(check, root, change.paths)), None) or shared_input_changed(check.shared_inputs, change.paths)
-    return f"{matched} changed" if matched else unknown
+        found = [Cause(CHANGED_FILES_UNKNOWN)]
+    else:
+        found = [Cause(CHANGED_FILE, CONFIGURATION, f"changed the configuration of the {'part' if check.script is None else 'script'}")] \
+            if check.stated_in(change.before) != check.stated_in(change.after) else []
+        found += [Cause(CHANGED_FILE, path) for path in (*check_inputs(check, root, change.paths), *changed_shared_inputs(check.shared_inputs, change.paths))]
+    if unknown is None:
+        return found
+    return [unknown, *found] if unknown.kind == UNKNOWN_INPUTS else [*found, unknown]
 
 
-def run_reason(check: PartCheck, change: PartChange, landing: Lookup | None, moved: frozenset[str] | None, root: Path,
-               tracked: set[str] | None) -> str | None:
-    """Why the check is selected, or None when it is not. ``moved`` holds the shared CI digests that differ from those of
+def run_causes(check: PartCheck, change: PartChange, landing: Lookup | None, moved: frozenset[str] | None, root: Path,
+               tracked: set[str] | None) -> tuple[Cause, ...]:
+    """Why the check is selected, empty when it is not. ``moved`` holds the shared CI digests that differ from those of
     the default branch's last passed run, None when they cannot be compared."""
     if landing is not None and landing.last_passed is None:
-        return NO_LAST_PASSED_COMMIT
-    if check.digests and moved is None:
-        return f"`{check.digests[0]}` {DIGEST_FALLBACK_SUFFIX}"
-    digest = next((digest for digest in check.digests if digest in (moved or ())), None)
-    return f"`{digest}` digest moved" if digest is not None else affecting_change(check, change, root, tracked)
+        return (Cause(NO_LAST_PASSED_COMMIT),)
+    digests = ([Cause(DIGESTS_UNKNOWN, digest) for digest in check.digests] if moved is None
+               else [Cause(MOVED_DIGEST, digest) for digest in check.digests if digest in moved])
+    return merged(digests, affecting_change(check, change, root, tracked))
 
 
 def part_key(check: PartCheck, digests: dict[str, str], unknown: bool, files: dict[str, str], tree: str) -> str | None:
@@ -1100,16 +1111,29 @@ def take_over_passes(root: Path, decided: list[tuple[PartCheck, dict]], records:
     import reuse
 
     entries, tree = reuse.tree_entries(root), reuse.tree_id(root, "HEAD")
+
+    def key_under(check: PartCheck, digests: dict[str, str]) -> str | None:
+        inputs = {path: entries[path] for path in check_inputs(check, root, entries)}
+        return part_key(check, digests, unknown_inputs(check, root, tracked) is not None, inputs, tree)
+
     keyed: dict[str, tuple[PartCheck, dict]] = {}
     for check, decision in decided:
-        inputs = {path: entries[path] for path in check_inputs(check, root, entries)}
-        key = part_key(check, digests, unknown_inputs(check, root, tracked) is not None, inputs, tree)
+        key = key_under(check, digests)
         if key is not None:
             keyed[key] = check, decision
+            if decision["run"]:
+                decision["key"] = key
+
+    def earlier_keys(earlier: dict[str, str]) -> dict[str, reuse.EarlierKey]:
+        """The keys under other digests of the checks whose own shared code did not change: that code is an input of
+        their own in this repository, and only their digest holds it."""
+        return {key: reuse.EarlierKey(then, [name for name in check.digests if digests[name] != earlier.get(name)])
+                for key, (check, decision) in keyed.items()
+                if (then := key_under(check, earlier)) is not None and not changed_shared_inputs(check.shared_inputs, change.changed or [])}
 
     def affected(base: str, head: str) -> set[str]:
         newer = PartChange(changed_files(root, base, head), stated_parts(base_configuration(root, base)), stated_parts(base_configuration(root, head)))
-        return {key for key, (check, _) in keyed.items() if affecting_change(check, newer, root, tracked) is not None}
+        return {key for key, (check, _) in keyed.items() if affecting_change(check, newer, root, tracked)}
 
     passes = PartPasses()
     default, reason, detail = reuse.read_default_record(Path(records.default))
@@ -1122,32 +1146,26 @@ def take_over_passes(root: Path, decided: list[tuple[PartCheck, dict]], records:
             passes.fallbacks[reason] = detail
     selected = [key for key, (_, decision) in keyed.items() if decision["run"]]
     reused = reuse.reused_passes(root, change.landing, selected, keyed, default, pull_request, affected, digests,
-                                 re_run=records.run_attempt > 1 or lookup_unreadable)
+                                 re_run=records.run_attempt > 1 or lookup_unreadable, earlier_keys=earlier_keys)
     for key, run in reused.taken_over.items():
-        keyed[key][1].update({"run": False, "reason": f"takes over the pass of run {run}", "reused": True, "reused-run": run})
+        keyed[key][1].update({"run": False, "reused": True, "reused-run": run})
+    for key, passed in reused.other_digests.items():
+        keyed[key][1]["passed-under-other-digests"] = passed.document()
     passes.reused = reused.taken_over | reused.carried
     return passes, keyed
 
 
 def own_fallbacks(decisions: dict) -> list[tuple[str, str]]:
-    """The plan's own fallbacks, one per running part whose decision fell back to running it: the counted reason and
-    the detail of its notice, in the order of the parts."""
+    """The plan's own fallbacks, one per running part or script whose first cause is a fallback to running it: the counted
+    reason and the detail of its notice, in the order of the parts."""
     found = []
     for name, entry in decisions.items():
-        if name == POWERSHELL_TEST:
-            for script, decision in entry.get("scripts", {}).items():
-                reason = decision["reason"]
-                key = ("inputs-unknown" if reason == INPUTS_UNKNOWN_REASON
-                       else next((counted for suffix, counted in PLAN_FALLBACKS.items() if reason.endswith(suffix)), None))
-                if key is not None and decision["run"]:
-                    found.append((key, f"`{name}` runs `{script}`: {reason}"))
-            continue
-        reason = entry.get("reason") if isinstance(entry, dict) and entry.get("run") is True else None
-        if not isinstance(reason, str):
-            continue
-        key = next((counted for suffix, counted in PLAN_FALLBACKS.items() if reason.endswith(suffix)), None)
-        if key is not None:
-            found.append((key, f"`{name}` runs: {reason}"))
+        rows = [(f"`{name}` runs `{script}`", row, SCRIPT_FALLBACKS) for script, row in entry["scripts"].items()] if "scripts" in entry \
+            else [(f"`{name}` runs", entry, PLAN_FALLBACKS)]
+        for label, row, counted in rows:
+            causes = read_causes(row)
+            if row["run"] and causes and causes[0].kind in counted:
+                found.append((counted[causes[0].kind], f"{label}: {causes[0].text}"))
     return found
 
 
@@ -1243,7 +1261,7 @@ def combine_python_projects(decisions: dict) -> list[str]:
     if remaining:
         return [PYTHON_VERIFY, PYTHON_TEST]
     verify["run"] = False
-    verify["reason"] = "combined into python-test"
+    verify["combined-into"] = PYTHON_TEST
     return [PYTHON_TEST]
 
 
@@ -1469,11 +1487,48 @@ def job_timeouts(version: SchemaVersion, workflow: str) -> dict[str, int]:
     return timeouts
 
 
+def commits_document(change: ResolvedChange, head: str | None) -> dict:
+    """The commits that the run compared, and on a landing what the push lookup found."""
+    found = change.landing
+    lookup = None if found is None else {
+        "case": found.case, "landing-base": found.landing_base, "pull-request": found.pull_request, "tested-base": found.tested_base,
+        "tested-run": found.tested_run, "last-passed": {"commit": found.last_passed.commit, "run": found.last_passed.run} if found.last_passed is not None else None,
+    }
+    return {"commits": {"from": change.start, "to": found.head if found is not None else head}, "lookup": lookup}
+
+
+def digests_document(shared: SharedLookup) -> dict:
+    """The shared CI digests of the run, and those that differ from the digests of the default branch's last passed run
+    with both values; ``digests`` in ``moved-digests`` is null when that run's digests are not known."""
+    moved = shared.moved_digests()
+    previous = shared.previous or {}
+    return {"digests": shared.digests, "moved-digests": {
+        "commit": shared.commit, "run": shared.run,
+        "digests": None if moved is None else {name: {"old": previous.get(name), "new": shared.digests.get(name)} for name in sorted(moved)}}}
+
+
+# The fields that only the stored document holds. The job output leaves them out, since jobs read it into an environment
+# variable, which Linux limits to 128 KiB.
+DOCUMENT_FIELDS = frozenset({"format", "event", "run-attempt", "commits", "lookup", "digests", "moved-digests", "units", "language-steps", "shards", "windows"})
+DOCUMENT_ROW_FIELDS = frozenset({"causes", "key", "passed-under-other-digests", "combined-into", "taken-over"})
+
+
+def job_output(plan: dict) -> dict:
+    """The plan as the jobs and the verdict read it: the decisions on the parts, each with its reason in one line."""
+    def brief(row: dict) -> dict:
+        short = {name: value for name, value in row.items() if name not in DOCUMENT_ROW_FIELDS} | {"reason": row_text(row)}
+        if "scripts" in row:
+            short["scripts"] = {script: brief(decision) for script, decision in row["scripts"].items()}
+        return short
+
+    return {name: value for name, value in plan.items() if name not in DOCUMENT_FIELDS} | {"parts": {name: brief(part) for name, part in plan["parts"].items()}}
+
+
 def make_plan(root: Path, versions: dict[int, SchemaVersion], base: str | None, head: str | None, compare: str,
               workflow: str = PIPELINE, lookup: str | None = None, unit_decisions: str | None = None,
               event: str = "", event_action: str = "",
               iso_week: int | None = None, shared_lookup: str | None = None, hygiene_fallbacks: str | None = None,
-              records: RecordOptions | None = None) -> tuple[dict, PartPasses | None]:
+              records: RecordOptions | None = None, run_attempt: int = 1, hygiene_taken_over: dict[str, int] | None = None) -> tuple[dict, PartPasses | None]:
     """The plan document, and with ``records`` the passes of the parts for the record that the run stores."""
     path = root / CONFIGURATION
     if not path.is_file():
@@ -1506,7 +1561,7 @@ def make_plan(root: Path, versions: dict[int, SchemaVersion], base: str | None, 
     if edited:
         for name in workflow_parts:
             if name == HYGIENE_JOB:
-                entry: dict = {"run": True, "reason": "title and description checks", "config": parts.get(name, {})}
+                entry: dict = {"run": True, "causes": documents([Cause(ALWAYS, why="title and description checks")]), "config": parts.get(name, {})}
             elif name not in parts:
                 entry = {"run": False, "reason": "switched off", "config": {}}
             else:
@@ -1520,16 +1575,20 @@ def make_plan(root: Path, versions: dict[int, SchemaVersion], base: str | None, 
     else:
         decided: list[tuple[PartCheck, dict]] = []
         for name in workflow_parts:
-            entry = {"run": name in version.always, "reason": "always runs" if name in version.always else "switched off", "config": parts.get(name, {})}
+            entry = {"run": True, "causes": documents([Cause(ALWAYS)])} if name in version.always else {"run": False, "reason": "switched off"}
+            entry["config"] = parts.get(name, {})
             if name in parts and name not in version.always:
                 if supports_paths(name, version) or name in UNAFFECTED_REASONS:
                     for check in part_checks(name, parts):
-                        reason = run_reason(check, since, change.landing, moved, root, tracked)
+                        causes = run_causes(check, since, change.landing, moved, root, tracked)
                         decision = entry if check.script is None else entry.setdefault("scripts", {}).setdefault(check.script, {})
-                        decision.update(run=reason is not None, reason=reason or UNAFFECTED_REASONS.get(name, "no changed path matches its paths"))
+                        decision.pop("reason", None)
+                        decision.update({"run": True, "causes": documents(causes)} if causes
+                                        else {"run": False, "reason": UNAFFECTED_REASONS.get(name, "no changed path matches its paths")})
                         decided.append((check, decision))
                 else:
-                    entry.update(run=True, reason="switched on")
+                    del entry["reason"]
+                    entry.update(run=True, causes=documents([Cause(SWITCHED_ON)]))
             if name in parts and "setups" in version.schema["properties"]["parts"]["properties"][name].get("properties", {}):
                 entry["setups"] = [version.setups[setup] for setup in parts[name].get("setups", [])]
             decisions[name] = entry
@@ -1547,25 +1606,30 @@ def make_plan(root: Path, versions: dict[int, SchemaVersion], base: str | None, 
         if workflow == AUTOMATION and event == "schedule" and FULL_RECORDING_JOB in decisions and decisions[FULL_RECORDING_JOB]["run"]:
             week = datetime.now(timezone.utc).isocalendar().week if iso_week is None else iso_week
             if week % 2 != 0:
-                decisions[FULL_RECORDING_JOB]["run"] = False
-                decisions[FULL_RECORDING_JOB]["reason"] = "odd ISO week"
+                del decisions[FULL_RECORDING_JOB]["causes"]
+                decisions[FULL_RECORDING_JOB].update(run=False, reason="odd ISO week")
         selected_units = read_unit_decisions(unit_decisions)
         if selected_units is not None and SUITE_SELECTION_JOB in decisions and SUITE_SELECTION_JOB in parts:
             suite_entry = decisions[SUITE_SELECTION_JOB]
-            suite_entry["run"] = bool(selected_units["run"])
-            if isinstance(selected_units.get("reason"), str) and selected_units["reason"]:
+            suite_entry["run"] = selected_units["run"]
+            if selected_units.get("reason"):
+                suite_entry.pop("causes", None)
                 suite_entry["reason"] = selected_units["reason"]
             if not suite_entry["run"] and selected_units.get("reused") is True:
                 suite_entry["reused"] = True
-            else:
-                suite_entry.pop("reused", None)
     if HYGIENE_JOB in decisions:
         # Hygiene needs no job of its own when no other job follows the plan; an edited pull request has the wait beside it.
         others = edited or any(entry["run"] for name, entry in decisions.items() if name != HYGIENE_JOB)
         decisions[HYGIENE_JOB]["job"] = HYGIENE_JOB if others else PLAN_JOB
+        if hygiene_taken_over:
+            decisions[HYGIENE_JOB]["taken-over"] = hygiene_taken_over
     known = registered_workflows(before)
     result: dict = {
+        "format": PLAN_FORMAT,
         "version": version.version,
+        "event": event,
+        "run-attempt": run_attempt,
+        **commits_document(change, head),
         "parts": decisions,
         "timeouts": job_timeouts(version, workflow),
         "departures": departures,
@@ -1577,18 +1641,7 @@ def make_plan(root: Path, versions: dict[int, SchemaVersion], base: str | None, 
     fallbacks: dict[str, int] = {}
     if not edited and (selected_units := read_unit_decisions(unit_decisions)) is not None:
         result["units"] = selected_units["units"]
-        if isinstance(selected_units.get("shards"), list):
-            shards = [
-                {"shard": item["shard"], "estimate": float(item["estimate"])}
-                for item in selected_units["shards"]
-                if isinstance(item, dict)
-                and isinstance(item.get("shard"), int)
-                and not isinstance(item.get("shard"), bool)
-                and isinstance(item.get("estimate"), (int, float))
-                and not isinstance(item.get("estimate"), bool)
-            ]
-            if shards:
-                result["shards"] = shards
+        result.update({name: selected_units[name] for name in ("language-steps", "shards", "windows") if selected_units.get(name)})
         if isinstance(selected_units.get("fallbacks"), dict):
             fallbacks.update({name: count for name, count in selected_units["fallbacks"].items()
                               if isinstance(name, str) and isinstance(count, int) and count > 0})
@@ -1604,7 +1657,7 @@ def make_plan(root: Path, versions: dict[int, SchemaVersion], base: str | None, 
     if fallbacks:
         result["fallbacks"] = dict(sorted(fallbacks.items()))
     if shared is not None:
-        result["digests"] = shared.digests
+        result.update(digests_document(shared))
     if edited:
         result["wait-for-code"] = True
         result["timeouts"][WAIT_FOR_CODE_JOB] = JOB_TIMEOUT_MINUTES[WAIT_FOR_CODE_JOB]
@@ -1630,17 +1683,17 @@ def run_status(decision: dict) -> str:
 def plan_markdown(plan: dict) -> str:
     lines = ["## Pipeline plan", "", f"`{CONFIGURATION}` matches schema version {plan['version']}.", "", "| Part | Runs | Reason |", "| --- | --- | --- |"]
     for name, part in plan["parts"].items():
-        lines.append(f"| `{name}` | {run_status(part)} | {part['reason']} |")
+        lines.append(f"| `{name}` | {run_status(part)} | {row_text(part)} |")
     scripts = plan["parts"].get(POWERSHELL_TEST, {}).get("scripts", {})
     if scripts:
         lines += ["", "### PowerShell scripts", "", "| Script | Runs | Reason |", "| --- | --- | --- |"]
         for script, decision in scripts.items():
-            lines.append(f"| `{script}` | {run_status(decision)} | {decision['reason']} |")
+            lines.append(f"| `{script}` | {run_status(decision)} | {row_text(decision)} |")
     units = plan.get("units")
     if isinstance(units, dict) and units:
         lines += ["", "### Units", "", "| Unit | Runs | Reason |", "| --- | --- | --- |"]
         for unit_name, unit in units.items():
-            lines.append(f"| `{unit_name}` | {run_status(unit)} | {unit.get('reason', '')} |")
+            lines.append(f"| `{unit_name}` | {run_status(unit)} | {row_text(unit)} |")
     departures = plan.get("departures")
     if isinstance(departures, list) and departures:
         lines += ["", "### Departures", ""]
@@ -1674,7 +1727,8 @@ def run_plan(options: argparse.Namespace) -> int:
         plan, passes = make_plan(Path(options.root), versions, options.base, options.head, options.compare,
                                  options.shared_workflow, options.lookup, options.unit_decisions,
                                  options.event, options.event_action, options.iso_week,
-                                 options.shared_lookup, options.hygiene_fallbacks, records)
+                                 options.shared_lookup, options.hygiene_fallbacks, records, options.run_attempt,
+                                 json.loads(options.hygiene_taken_over or "{}"))
     except (PlanError, SchemaError) as error:
         lines = str(error).splitlines()
         print(f"The plan failed: {CONFIGURATION} cannot be used.")
@@ -1682,9 +1736,9 @@ def run_plan(options: argparse.Namespace) -> int:
         append(options.summary, "\n".join(["## Pipeline plan", "", f"**Failed.** `{CONFIGURATION}` cannot be used:", "", *[f"- {line}" for line in lines]]) + "\n")
         return 1
     for name, part in plan["parts"].items():
-        print(f"{name}: {'runs' if part['run'] else 'does not run'} ({part['reason']})")
+        print(f"{name}: {'runs' if part['run'] else 'does not run'} ({row_text(part)})")
         for script, decision in part.get("scripts", {}).items():
-            print(f"{name}: {script} {'runs' if decision['run'] else 'does not run'} ({decision['reason']})")
+            print(f"{name}: {script} {'runs' if decision['run'] else 'does not run'} ({row_text(decision)})")
     for departure in plan.get("departures", []):
         script = " " + departure["script"] if "script" in departure else ""
         print(f"departure: {departure['part']}{script} ({departure['reason']})")
@@ -1697,7 +1751,7 @@ def run_plan(options: argparse.Namespace) -> int:
     for part_name, patterns in plan.get("unmatched-paths", {}).items():
         for pattern in patterns:
             print(f"unmatched path pattern: {part_name}: {pattern}")
-    append(options.github_output, f"plan={json.dumps(plan, separators=(',', ':'))}\n")
+    append(options.github_output, f"plan={json.dumps(job_output(plan), separators=(',', ':'))}\n")
     reads_record = any(plan["parts"].get(name, {}).get("config") for name in (*PART_DIGESTS, SUITE_SELECTION_JOB))
     append(options.github_output, f"reads-record={json.dumps(reads_record)}\n")
     if passes is not None:
@@ -1754,6 +1808,28 @@ def job_plan(needs: dict) -> dict | None:
     return parse_job_plan(needs)[0]
 
 
+# The kinds of reason why a verdict fails that ``only_pr_text_failed`` tells apart.
+JOB_FAILED = "job-failed"
+LIGHT_CHECK_FAILED = "light-check-failed"
+HYGIENE_STEP_FAILED = "hygiene-step-failed"
+OTHER_FAILURE = "other"
+
+
+class Failure(NamedTuple):
+    """Why the verdict fails: the kind, the job, output or step that it is about, and the text for the reader."""
+    kind: str
+    subject: str
+    text: str
+
+
+def ended(job: str, result: object) -> Failure:
+    return Failure(JOB_FAILED if result == "failure" else OTHER_FAILURE, job, f"`{job}` ended {result}")
+
+
+def other_failure(text: str) -> Failure:
+    return Failure(OTHER_FAILURE, "", text)
+
+
 @dataclass(frozen=True)
 class CheckOutcome:
     name: str
@@ -1762,17 +1838,17 @@ class CheckOutcome:
     reason: str
 
 
-def planned_check_outcome(name: str, reason: str, needs: dict) -> tuple[CheckOutcome, str | None]:
+def planned_check_outcome(name: str, reason: str, needs: dict) -> tuple[CheckOutcome, Failure | None]:
     """The outcome row and optional failure reason of a check the plan selected to run."""
     job = needs.get(name)
     result = job.get("result") if isinstance(job, dict) else None
     if not isinstance(result, str) or not result:
-        return CheckOutcome(name, "skipped", "never started", reason), f"`{name}` never started"
+        return CheckOutcome(name, "skipped", "never started", reason), other_failure(f"`{name}` never started")
     if result == "success":
         return CheckOutcome(name, "ran", "success", reason), None
     if result == "skipped":
-        return CheckOutcome(name, "skipped", "skipped", reason), f"`{name}` ended skipped"
-    return CheckOutcome(name, "ran", result, reason), f"`{name}` ended {result}"
+        return CheckOutcome(name, "skipped", "skipped", reason), ended(name, result)
+    return CheckOutcome(name, "ran", result, reason), ended(name, result)
 
 
 def decode_json_output(outputs: dict, key: str, expected_type: type) -> tuple[object | None, bool]:
@@ -1789,7 +1865,7 @@ def decode_json_output(outputs: dict, key: str, expected_type: type) -> tuple[ob
     return (value, True) if isinstance(value, expected_type) else (None, False)
 
 
-def suite_selection_followups(needs: dict, selection_job: str = SUITE_SELECTION_JOB) -> tuple[list[CheckOutcome], list[str]]:
+def suite_selection_followups(needs: dict, selection_job: str = SUITE_SELECTION_JOB) -> tuple[list[CheckOutcome], list[Failure]]:
     """Evaluate the suite jobs of a planned ``suite-selection`` (either its own job or inside ``plan``)."""
     job_entry = needs.get(selection_job, {})
     outputs = job_entry.get("outputs") if isinstance(job_entry, dict) else None
@@ -1797,16 +1873,16 @@ def suite_selection_followups(needs: dict, selection_job: str = SUITE_SELECTION_
         outputs = {}
     shards, shards_ok = decode_json_output(outputs, "shards", list)
     units, units_ok = decode_json_output(outputs, "units", dict)
-    reused, reused_ok = decode_json_output(outputs, "reused", dict)
+    reused, reused_ok = decode_json_output(outputs, "reused-units", dict)
     windows, windows_ok = decode_json_output(outputs, "windows", list)
     if not (shards_ok and windows_ok and units_ok and reused_ok):
-        return [], [f"`{selection_job}` gave invalid selection output"]
+        return [], [other_failure(f"`{selection_job}` gave invalid selection output")]
     jobs_planned = bool(shards) or bool(windows) or bool(units)
     if not jobs_planned and "shards" not in outputs and "windows" not in outputs:
         if SUITE_SELECTION_JOBS in needs:
-            return [], [f"`{selection_job}` gave no selection output"]
+            return [], [other_failure(f"`{selection_job}` gave no selection output")]
         return [], []
-    reasons: list[str] = []
+    reasons: list[Failure] = []
     if jobs_planned:
         parts = [f"{len(planned)} {system} shard{'' if len(planned) == 1 else 's'}"  # type: ignore[arg-type]
                  for system, planned in (("Linux", shards), ("Windows", windows)) if planned]
@@ -1866,6 +1942,15 @@ def with_planned_hygiene(needs: dict, plan: dict) -> dict:
                                    "outputs": {"hygiene-steps": outputs.get("hygiene-steps", "")}}}
 
 
+def taken_over_checks(plan_outputs: dict) -> dict[str, int]:
+    """The checks without a reuse key whose pass the run took over, by name, each with the run that earned it."""
+    found: dict[str, int] = {}
+    for prefix, output in (("hygiene", "hygiene-taken-over"), ("language", "language-steps-taken-over")):
+        taken_over, _ = decode_json_output(plan_outputs, output, dict)
+        found.update({f"{prefix}:{name}": earned for name, earned in (taken_over or {}).items()})
+    return found
+
+
 def passed_checks(needs: dict, run: int) -> dict[str, int]:
     """The parts, by reuse key, and the checks without a key, by name, that passed in ``run`` or whose pass the run took
     over or carries on, each with the run that earned it. A part passed when every job that ran for its key passed. A check
@@ -1876,9 +1961,7 @@ def passed_checks(needs: dict, run: int) -> dict[str, int]:
     reused, _ = decode_json_output(plan_outputs, "reused-parts", dict)
     passed = (reused or {}) | {key: run for key, jobs in (keys or {}).items()
                                if all((needs.get(job) or {}).get("result") == "success" for job in jobs)}
-    for prefix, output in (("hygiene", "hygiene-taken-over"), ("language", "language-steps-taken-over")):
-        taken_over, _ = decode_json_output(plan_outputs, output, dict)
-        passed.update({f"{prefix}:{name}": earned for name, earned in (taken_over or {}).items()})
+    passed.update(taken_over_checks(plan_outputs))
     for name, output in HYGIENE_CHECK_OUTPUTS.items():
         if "success" in (check_outcomes(needs, job).get(output) for job in (PLAN_JOB, HYGIENE_JOB)):
             passed[f"hygiene:{name}"] = run
@@ -1894,18 +1977,18 @@ def run_passed_checks(options: argparse.Namespace) -> int:
     return 0
 
 
-def light_check_failures(needs: dict) -> list[str]:
+def light_check_failures(needs: dict) -> list[Failure]:
     """The light hygiene checks inside ``plan`` whose step failed, as the plan job's outputs name them."""
     plan_job = needs.get(PLAN_JOB)
     outputs = plan_job.get("outputs") if isinstance(plan_job, dict) else None
     if not isinstance(outputs, dict):
         return []
-    return [f"the light check of {label} in `{PLAN_JOB}` failed" for output, label in LIGHT_CHECKS.items() if outputs.get(output) == "failure"]
+    return [Failure(LIGHT_CHECK_FAILED, output, f"the light check of {label} in `{PLAN_JOB}` failed") for output, label in LIGHT_CHECKS.items() if outputs.get(output) == "failure"]
 
 
-def hygiene_step_failure(step: str) -> str:
+def hygiene_step_failure(step: str) -> Failure:
     label = {"title": "the pull request title", "pr-references": "the references in the pull request title and description"}.get(step)
-    return f"the check of {label} failed" if label else f"the hygiene step `{step}` failed"
+    return Failure(HYGIENE_STEP_FAILED, step, f"the check of {label} failed" if label else f"the hygiene step `{step}` failed")
 
 
 def edit_code_result(needs: dict) -> tuple[int | None, list[str]]:
@@ -1925,29 +2008,29 @@ def edit_code_result(needs: dict) -> tuple[int | None, list[str]]:
     return None, ["the wait job gave no usable code result"]
 
 
-def evaluate_verdict(needs: dict) -> tuple[list[str], dict | None, list[CheckOutcome]]:
+def evaluate_verdict(needs: dict) -> tuple[list[Failure], dict | None, list[CheckOutcome]]:
     """Evaluate the needs context against the plan; returns (failure reasons, validated plan, check outcomes). A failed
     ``plan`` job that wrote its plan, such as one whose light hygiene check failed, fails the verdict with the failed
     check named, and its planned checks are judged as after a passed ``plan``."""
-    reasons: list[str] = []
+    reasons: list[Failure] = []
     if PLAN_JOB not in needs:
-        reasons.append(f"the needs context has no `{PLAN_JOB}` job")
+        reasons.append(other_failure(f"the needs context has no `{PLAN_JOB}` job"))
     else:
         result = needs[PLAN_JOB].get("result")
         if result != "success":
-            reasons.append(f"`{PLAN_JOB}` never started" if not isinstance(result, str) or not result else f"`{PLAN_JOB}` ended {result}")
+            reasons.append(other_failure(f"`{PLAN_JOB}` never started") if not isinstance(result, str) or not result else ended(PLAN_JOB, result))
             reasons += light_check_failures(needs)
         plan, error = parse_job_plan(needs) if result in ("success", "failure") else (None, None)
         if plan is None:
             if result == "success":
-                reasons.append(error or f"the `{PLAN_JOB}` job gave no plan output")
+                reasons.append(other_failure(error or f"the `{PLAN_JOB}` job gave no plan output"))
         else:
             needs = with_planned_hygiene(needs, plan)
             checks: list[CheckOutcome] = []
             code_run = None
             if plan.get("wait-for-code") is True:
                 code_run, code_failures = edit_code_result(needs)
-                reasons.extend(code_failures)
+                reasons.extend(map(other_failure, code_failures))
             reasons += [hygiene_step_failure(step) for step, outcome in hygiene_step_outcomes(needs, HYGIENE_JOB).items() if outcome == "failure"]
             for name, part in plan["parts"].items():
                 reason = str(part.get("reason", ""))
@@ -1970,49 +2053,43 @@ def evaluate_verdict(needs: dict) -> tuple[list[str], dict | None, list[CheckOut
                     if code_run is not None and reason == "edited pull request":
                         outcome, reason = "taken over", f"code result from run {code_run}"
                     checks.append(CheckOutcome(name, outcome, "not run", reason))
+            checks += [CheckOutcome(name, "taken over", "not run", f"takes over the pass of run {run}")
+                       for name, run in taken_over_checks(job_outputs(needs, PLAN_JOB)).items()]
             return reasons, plan, checks
     if WAIT_FOR_CODE_JOB in needs and needs[WAIT_FOR_CODE_JOB].get("result") != "skipped":
-        reasons.extend(edit_code_result(needs)[1])
-    reasons += [f"`{name}` ended {job.get('result')}" for name, job in needs.items()
+        reasons.extend(map(other_failure, edit_code_result(needs)[1]))
+    reasons += [ended(name, job.get("result")) for name, job in needs.items()
                 if name not in (PLAN_JOB, WAIT_FOR_CODE_JOB) and job.get("result") in FAILING_RESULTS]
     return reasons, None, []
 
 
-def verdict_reasons(needs: dict) -> list[str]:
-    """Why the verdict fails: ``plan`` did not succeed, its plan output is missing or invalid, or a planned check did not succeed."""
-    return evaluate_verdict(needs)[0]
-
-
-def verdict_markdown(needs: dict, reasons: list[str], plan: dict | None = None, checks: list[CheckOutcome] | None = None) -> str:
-    if plan is None and checks is None:
-        _, plan, checks = evaluate_verdict(needs)
+def verdict_markdown(needs: dict, reasons: list[Failure], plan: dict | None, checks: list[CheckOutcome]) -> str:
     lines = ["## Verdict", ""]
-    lines.append("**Failed.** " + "; ".join(reasons) + "." if reasons else "**Passed.** The plan succeeded and every planned check passed or took over a pass.")
+    lines.append("**Failed.** " + "; ".join(reason.text for reason in reasons) + "." if reasons else "**Passed.** The plan succeeded and every planned check passed or took over a pass.")
     if plan is None:
         lines += ["", f"The `{PLAN_JOB}` job gave no plan: the parts switched off and the local workflows registered by this change are unknown."]
     else:
         lines += ["", *comparison_lines(plan)]
         lines += ["", "| Check | Outcome | Result | Reason |", "| --- | --- | --- | --- |"]
-        lines += [f"| `{check.name}` | {check.outcome} | {check.result} | {check.reason} |" for check in (checks or [])]
+        lines += [f"| `{check.name}` | {check.outcome} | {check.result} | {check.reason} |" for check in checks]
     lines += ["", "| Job | Result |", "| --- | --- |"]
     lines += [f"| `{name}` | {job.get('result')} |" for name, job in needs.items()]
     return "\n".join(lines) + "\n"
 
 
-def only_pr_text_failed(needs: dict, plan: dict | None, reasons: list[str]) -> bool:
+def only_pr_text_failed(needs: dict, plan: dict | None, reasons: list[Failure]) -> bool:
     """A failed code verdict can be inherited only when every reason is accounted for by the PR text checks."""
     if plan is None or plan.get("wait-for-code") or not reasons:
         return False
     allowed = set()
-    if needs[PLAN_JOB].get("outputs", {}).get("light-pr-references") == "failure":
-        allowed.update({f"`{PLAN_JOB}` ended failure",
-                        f"the light check of {LIGHT_CHECKS['light-pr-references']} in `{PLAN_JOB}` failed"})
+    if job_outputs(needs, PLAN_JOB).get("light-pr-references") == "failure":
+        allowed |= {(JOB_FAILED, PLAN_JOB), (LIGHT_CHECK_FAILED, "light-pr-references")}
     in_plan = plan["parts"].get(HYGIENE_JOB, {}).get("job") == PLAN_JOB
     if hygiene_step_outcomes(needs, PLAN_JOB if in_plan else HYGIENE_JOB).get("title") == "failure":
-        allowed.update({f"`{HYGIENE_JOB}` ended failure", hygiene_step_failure("title")})
+        allowed |= {(JOB_FAILED, HYGIENE_JOB), (HYGIENE_STEP_FAILED, "title")}
         if in_plan:
-            allowed.add(f"`{PLAN_JOB}` ended failure")
-    return set(reasons) <= allowed
+            allowed.add((JOB_FAILED, PLAN_JOB))
+    return {(reason.kind, reason.subject) for reason in reasons} <= allowed
 
 
 def run_verdict(options: argparse.Namespace) -> int:
@@ -2025,7 +2102,7 @@ def run_verdict(options: argparse.Namespace) -> int:
         print(f"The needs context {options.needs} is no object of jobs", file=sys.stderr)
         return 2
     reasons, plan, checks = evaluate_verdict(needs)
-    print("Verdict: " + ("failed: " + "; ".join(reasons) if reasons else "passed"))
+    print("Verdict: " + ("failed: " + "; ".join(reason.text for reason in reasons) if reasons else "passed"))
     for name, job in needs.items():
         print(f"job {name}: {job.get('result')}")
     append(options.summary, verdict_markdown(needs, reasons, plan, checks))
@@ -2110,6 +2187,7 @@ def parser() -> argparse.ArgumentParser:
     planning.add_argument("--run-attempt", type=int, default=1, help="the attempt of the run; a re-run takes over no pass")
     planning.add_argument("--unit-decisions", help="the per-unit decisions JSON file written by suite_selection.py select")
     planning.add_argument("--hygiene-fallbacks", help="the hygiene fallbacks JSON file written by hygiene.py changes --fallbacks")
+    planning.add_argument("--hygiene-taken-over", default="", help="the hygiene checks whose pass this run took over, as JSON with the run that earned each: the output taken-over of hygiene.py changes")
     planning.add_argument("--workflow", default="pipeline", help="the name of the running workflow, for the concurrency groups")
     planning.add_argument("--event", default="", help="the name of the event of the run")
     planning.add_argument("--event-action", default="", help="the action of the event, such as edited on pull_request")

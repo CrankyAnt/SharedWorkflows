@@ -1,0 +1,185 @@
+"""Count the checks of a run and those that were avoidable work, as ``GLOSSARY.md`` defines it.
+
+``judge_work`` reads a run's plan document and measured times once and gives the counts that the store keeps, so they
+outlive the plan. ``WorkTotals`` adds up the counts of a repository's runs. A check is a unit or a pipeline part, and each
+script of ``powershell-test`` is one. The hygiene checks and the language steps are none.
+
+The counts of one run are ``{"event", "commit", "checks", "avoidable"}``: ``checks`` holds the count of all checks that
+ran, and ``avoidable`` the same count per cause. A count is ``{"checks", "seconds", "unmeasured"}``, where ``unmeasured``
+is the number of its checks without a measured time of their own.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+from causes import INPUTS_UNKNOWN_KINDS, MOVED_DIGEST, read_causes
+
+PLAN_FORMAT = 2  # the first format of the plan document that names every cause
+UNKNOWN_INPUTS_LABEL = "unknown inputs"
+SECOND_RUN_LABEL = "second run of the same event"
+SINGLE_RUN_EVENTS = frozenset({"push", "repository_dispatch"})  # a commit needs one run of these; a pull request can get several of one head
+NOT_CHECKS = frozenset({"repository-hygiene", "suite-selection"})  # the floor, and the part whose checks are its units
+
+
+def empty_count() -> dict:
+    return {"checks": 0, "seconds": 0.0, "unmeasured": 0}
+
+
+def add_count(total: dict, count: dict) -> None:
+    for name in total:
+        total[name] += count[name]
+
+
+def valid_work(work: object) -> bool:
+    """Whether ``work`` has the form that ``judge_work`` gives."""
+    def number(value: object) -> bool:
+        return isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0
+
+    def count(value: object) -> bool:
+        return isinstance(value, dict) and value.keys() == empty_count().keys() and all(number(item) for item in value.values())
+
+    return (isinstance(work, dict) and isinstance(work.get("event"), str) and isinstance(work.get("commit"), (str, type(None)))
+            and count(work.get("checks")) and isinstance(work.get("avoidable"), dict)
+            and all(isinstance(label, str) and count(value) for label, value in work["avoidable"].items()))
+
+
+@dataclass
+class _TimedChecks:
+    """The running checks that one measured time covers; ``seconds`` is None when nothing measured it."""
+
+    seconds: float | None
+    rows: list[dict]
+
+
+def _avoidable_label(row: dict, compared_with_last_passed: bool) -> str | None:
+    """The cause that makes a running check avoidable work, or None: only moved shared CI digests kept it from a pass with
+    the same inputs of its own, or it started only through unknown inputs."""
+    passed = row.get("passed-under-other-digests")
+    if passed is not None:
+        return "moved " + ", ".join(f"`{name}`" for name in passed["digests"])
+    causes = read_causes(row)
+    kinds = {cause.kind for cause in causes}
+    if kinds == {MOVED_DIGEST} and compared_with_last_passed:
+        return "moved " + ", ".join(f"`{cause.subject}`" for cause in causes)
+    return UNKNOWN_INPUTS_LABEL if kinds and kinds <= INPUTS_UNKNOWN_KINDS else None
+
+
+def _units(plan: dict, entry_seconds: dict[tuple[str, str], float]) -> list[_TimedChecks]:
+    rows = {name: row for name, row in plan.get("units", {}).items() if row["run"]}
+    entries: dict[str, list[tuple[str, str]]] = {name: [] for name in rows}
+    for shard in (*plan.get("shards", ()), *plan.get("windows", ())):
+        for item in shard["entries"]:
+            own = f"{item['suite']}:{item['entry']}"
+            name = own if own in rows else item["suite"]
+            if name in entries:
+                entries[name].append((item["suite"], item["entry"]))
+    timed = []
+    for name, row in rows.items():
+        measured = [entry_seconds.get(entry) for entry in entries[name]]
+        timed.append(_TimedChecks(sum(filter(None, measured)) if measured and None not in measured else None, [row]))
+    return timed
+
+
+def _parts(plan: dict, job_seconds: dict[str, float]) -> list[_TimedChecks]:
+    jobs: dict[str, list[dict]] = {}
+    for name, part in plan["parts"].items():
+        if name in NOT_CHECKS:
+            continue
+        job = part.get("combined-into", name)
+        rows = [row for row in part["scripts"].values() if row["run"]] if "scripts" in part else [part] if part["run"] or "combined-into" in part else []
+        jobs.setdefault(job, []).extend(rows)
+    return [_TimedChecks(job_seconds.get(job), rows) for job, rows in jobs.items() if rows]
+
+
+def judge_work(plan: dict | None, job_seconds: dict[str, float], entry_seconds: dict[tuple[str, str], float]) -> dict | None:
+    """The counts of a run, or None when it cannot be judged: it has no plan, or one from before the plan named its causes.
+    ``job_seconds`` holds the time of each part's jobs by part, ``entry_seconds`` that of each entry file by suite and path."""
+    if not names_causes(plan):
+        return None
+    assert plan is not None
+    compared = (plan.get("moved-digests") or {}).get("commit")
+    compared_with_last_passed = compared is not None and compared == plan["commits"]["from"]
+    checks = empty_count()
+    avoidable: dict[str, dict] = {}
+    for timed in (*_units(plan, entry_seconds), *_parts(plan, job_seconds)):
+        labels = [_avoidable_label(row, compared_with_last_passed) for row in timed.rows]
+        # The time of a job that several checks share is avoidable only when each of them is.
+        shared_time = timed.seconds is not None and None not in labels
+        for index, label in enumerate(labels):
+            if label is not None:
+                count = avoidable.setdefault(label, empty_count())
+                add_count(count, {"checks": 1, "seconds": timed.seconds if shared_time and index == 0 else 0.0, "unmeasured": 0 if shared_time else 1})
+        add_count(checks, {"checks": len(labels), "seconds": timed.seconds or 0.0, "unmeasured": len(labels) if timed.seconds is None else 0})
+    return {"event": plan["event"], "commit": plan["commits"]["to"], "checks": checks, "avoidable": avoidable}
+
+
+def names_causes(plan: dict | None) -> bool:
+    return plan is not None and isinstance(plan.get("format"), int) and plan["format"] >= PLAN_FORMAT
+
+
+def second_runs(records: list[dict]) -> set[int]:
+    """The ids of the judged runs among ``records`` that ran the same event for the same commit as an earlier one."""
+    seen: set[tuple[str, str]] = set()
+    found: set[int] = set()
+    for record in sorted(records, key=lambda record: record["run_id"]):
+        work = record.get("work")
+        if work is None or work["event"] not in SINGLE_RUN_EVENTS or work["commit"] is None:
+            continue
+        if (work["event"], work["commit"]) in seen:
+            found.add(record["run_id"])
+        seen.add((work["event"], work["commit"]))
+    return found
+
+
+@dataclass
+class WorkTotals:
+    """The checks of a repository's runs and the avoidable ones among them, by cause."""
+
+    judged_runs: int = 0
+    not_judged_runs: int = 0
+    checks: dict = field(default_factory=empty_count)
+    causes: dict[str, dict] = field(default_factory=dict)
+
+    def add(self, work: dict | None, *, second_run: bool) -> None:
+        if work is None:
+            self.not_judged_runs += 1
+            return
+        self.judged_runs += 1
+        add_count(self.checks, work["checks"])
+        for label, count in ({SECOND_RUN_LABEL: work["checks"]} if second_run else work["avoidable"]).items():
+            add_count(self.causes.setdefault(label, empty_count()), count)
+
+    @property
+    def avoidable(self) -> dict:
+        total = empty_count()
+        for count in self.causes.values():
+            add_count(total, count)
+        return total
+
+    @property
+    def share(self) -> float | None:
+        """The avoidable part of the measured seconds."""
+        return self.avoidable["seconds"] / self.checks["seconds"] if self.checks["seconds"] else None
+
+    def document(self) -> dict:
+        def rounded(count: dict) -> dict:
+            return count | {"seconds": round(count["seconds"], 1)}
+
+        return {"judged_runs": self.judged_runs, "not_judged_runs": self.not_judged_runs, "share": self.share, "checks": rounded(self.checks),
+                "avoidable": rounded(self.avoidable), "causes": {label: rounded(count) for label, count in sorted(self.causes.items())}}
+
+    @property
+    def text(self) -> str:
+        not_judged = f"{self.not_judged_runs} run{'' if self.not_judged_runs == 1 else 's'} not judged"
+        if not self.judged_runs:
+            return not_judged if self.not_judged_runs else "n/a (0 runs)"
+
+        def measured(count: dict) -> str:
+            unmeasured = f", {count['unmeasured']} without a time" if count["unmeasured"] else ""
+            return f"{count['checks']} in {count['seconds']:.0f}s{unmeasured}"
+
+        share = "n/a" if self.share is None else f"{self.share * 100:.1f}%"
+        parts = [f"{share} of measured seconds ({measured(self.avoidable)}; all checks: {measured(self.checks)})",
+                 *(f"{label}: {measured(count)}" for label, count in sorted(self.causes.items()))]
+        return "; ".join([*parts, not_judged] if self.not_judged_runs else parts)

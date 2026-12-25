@@ -229,7 +229,7 @@ class PushLookupTests(LookupFixture):
                 decisions_doc = json.loads(unit_decisions.read_text(encoding="utf-8"))
                 self.assertEqual({expected_fallback: 1}, decisions_doc["fallbacks"])
                 self.assertTrue(decisions_doc["shards"])
-                self.assertTrue(all(set(item) == {"shard", "estimate"} for item in decisions_doc["shards"]))
+                self.assertTrue(all(set(item) == {"shard", "estimate", "entries"} for item in decisions_doc["shards"]))
 
     def test_an_artifact_that_is_cut_off_after_its_redirect_counts_as_a_failed_lookup(self) -> None:
         self.pushed = self.squash_onto(self.base)
@@ -396,7 +396,7 @@ class SharedLookupTests(SharedLookupFixture):
         self.assertEqual(self.runs(outputs), self.ALL)
         self.assertEqual(sorted(entry["entry"] for shard in json.loads(outputs["shards"]) for entry in shard["entries"]),
                          ["tests/test_both.py", "tests/test_main.py", "tests/test_one.py", "tests/test_pr.py", "tests/test_two.py"])
-        self.assertIn("pr-only: run (`platform:linux` digest moved:", printed)
+        self.assertIn("pr-only: run (`platform:linux` digest moved", printed)
         self.assertIn("## Shared CI digests\n\nMoved digests (`platform:linux`, `platform:windows`): ", summary)
 
     def test_a_windows_only_digest_move_runs_only_windows_suites_and_reuses_linux_units(self) -> None:
@@ -406,7 +406,7 @@ class SharedLookupTests(SharedLookupFixture):
         outputs, printed, _ = self.select("--base", self.base, "--head", head, "--compare", "merge-base",
                                           "--shared-lookup", str(self.shared_lookup(windows_moved)))
         self.assertEqual(self.runs(outputs), ["windows"], "only Windows suites run when only platform:windows moves")
-        self.assertIn("windows: run (`platform:windows` digest moved:", printed)
+        self.assertIn("windows: run (`platform:windows` digest moved", printed)
 
         # Reuse keys: Linux units keep their keys when only platform:windows moves; Windows units get new keys.
         first = self.commit("first", {"src/feature.py": "feature v2\n"})
@@ -432,7 +432,7 @@ class SharedLookupTests(SharedLookupFixture):
         outputs, printed, _ = self.select("--base", tip, "--head", head, "--compare", "merge-base",
                                           "--shared-lookup", str(self.shared_lookup(gitleaks_moved)))
         self.assertEqual(self.runs(outputs), ["pr-only"], "only the suite using gitleaks runs")
-        self.assertIn("pr-only: run (`tool:gitleaks` digest moved:", printed)
+        self.assertIn("pr-only: run (`tool:gitleaks` digest moved", printed)
 
         # Reuse keys: only the unit using gitleaks loses its cached pass when tool:gitleaks changes.
         first = self.commit("first", {"src/feature.py": "feature v2\n"})
@@ -472,7 +472,7 @@ class SharedLookupTests(SharedLookupFixture):
 
                 outputs, printed = selected(self.commit("head", {"README.md": label + "\n"}), after)
                 self.assertEqual(expected, self.runs(outputs))
-                self.assertEqual(bool(expected), f"pr-only: run (`{moved}` digest moved:" in printed)
+                self.assertEqual(bool(expected), f"pr-only: run (`{moved}` digest moved" in printed)
                 read = self.commit("a change that pr-only reads", {"src/feature.py": label + "\n"})
                 keys, moved_keys = (set(json.loads(selected(read, digests)[0]["units"])) for digests in (before, after))
                 self.assertEqual(len(expected), len(keys - moved_keys), "the key changes for the units that the move selects, and for no other")
@@ -559,7 +559,7 @@ class SharedLookupTests(SharedLookupFixture):
                                                 "--shared-lookup", str(self.root.parent / "shared.json"))
         self.assertEqual(self.runs(outputs), ["both", "main-only", "per-entry", "pr-only"])
         self.assertIn("`platform:linux`", summary)
-        self.assertIn("`platform:linux` digest moved:", printed)
+        self.assertIn("`platform:linux` digest moved", printed)
 
         # Present in the current digests and missing from the previous ones counts as moved too.
         self.write_default_record(digests=without_linux)

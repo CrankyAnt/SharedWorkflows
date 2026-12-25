@@ -24,7 +24,7 @@ class UnrecordedInputTests(UnrecordedFixture):
         for label, change in changes.items():
             with self.subTest(change=label):
                 printed = self.assertRuns(self.suites_after(change), {"checks/test_a.py", "checks/test_b.py"})
-                self.assertIn("lib: run (its command, setups, operating system or selection per entry file in `checks/suites.json` changed", printed)
+                self.assertIn("`checks/suites.json` changes the command, setups, operating system or selection per entry file of the suite", printed)
         self.assertRuns(self.suites_after(lambda suites, _: suites["docs"].update(os="windows")), {"checks/test_docs.py"})
 
     def test_a_changed_entry_list_or_entry_setups_runs_only_the_entry_files_it_names(self) -> None:
@@ -32,14 +32,14 @@ class UnrecordedInputTests(UnrecordedFixture):
             suites["lib"]["entries"].append("checks/test_c.py")
             suites["lib"]["entry_paths"]["checks/test_c.py"] = ["checks/test_c.py"]
         printed = self.assertRuns(self.suites_after(add_entry), {"checks/test_c.py"})
-        self.assertIn("`checks/test_c.py` is new in `checks/suites.json`", printed)
+        self.assertIn("`checks/test_c.py`: `checks/suites.json` adds the entry file", printed)
         self.assertRuns(self.suites_after(lambda suites, _: suites["lib"]["entry_setups"].update({"checks/test_b.py": ["lua", "node"]})),
                         {"checks/test_b.py"})
 
     def test_a_removed_read_or_extra_read_runs_the_entry_file_it_is_removed_from(self) -> None:
         printed = self.assertRuns(self.suites_after(lambda suites, _: suites["lib"]["entry_paths"]["checks/test_a.py"].remove("src/a.py")),
                                   {"checks/test_a.py"})
-        self.assertIn("`checks/suites.json` removes reads from the lists of `checks/test_a.py`", printed)
+        self.assertIn("`checks/test_a.py`: `checks/suites.json` removes reads from the lists of the entry file", printed)
         self.assertRuns(self.suites_after(lambda suites, _: suites["lib"].pop("entry_extra_paths")), {"checks/test_a.py"})
         self.assertRuns(self.suites_after(lambda suites, _: suites["docs"]["paths"].remove("docs/**")), {"checks/test_docs.py"})
 
@@ -58,7 +58,7 @@ class UnrecordedInputTests(UnrecordedFixture):
             return self.commit_on(base, {self.SUITES: json.dumps(suites, indent=2) + "\n"})
 
         printed = self.assertRuns(removing(lambda suites, document: document["module_lookups"].pop("checks")), {"checks/test_a.py"}, base=base)
-        self.assertIn("`checks/suites.json` removes reads from the lists of `checks/test_a.py`", printed)
+        self.assertIn("`checks/test_a.py`: `checks/suites.json` removes reads from the lists of the entry file", printed)
         self.assertRuns(removing(lambda suites, _: suites["lib"]["entry_lookup_directories"].pop("checks/test_b.py")), {"checks/test_b.py"}, base=base)
         self.assertRuns(removing(lambda suites, document: document["module_lookups"]["src"].append("added")), set(), base=base)
 
@@ -118,7 +118,7 @@ class UnrecordedInputTests(UnrecordedFixture):
             with self.subTest(change=label, estimate=False):
                 printed = self.assertRuns(self.suites_after(change, stored, base), expected, base=base)
                 self.assertIn(f"docs: run (`{self.SUITES}` matches `{self.SUITES}`", printed)
-                self.assertIn(f"`{self.SUITES}` matches `{self.SUITES}` of `checks/test_a.py`", printed)
+                self.assertIn(f"`checks/test_a.py`: `{self.SUITES}` matches `{self.SUITES}`", printed)
             with self.subTest(change=label, estimate=True):
                 head = self.suites_after(lambda suites, document: (change(suites, document), estimate(suites)), stored, base)
                 printed = self.assertRuns(head, expected, base=base)

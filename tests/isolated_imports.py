@@ -10,6 +10,7 @@ from pathlib import Path
 from types import ModuleType
 
 SHADOW_MODULES = (
+    "causes",
     "ci_definition",
     "dependabot_coverage",
     "digests",

@@ -160,7 +160,7 @@ class PlanStepRunTests(PipelineFixture):
         later = self.commit({"docs/guide.md": "more\n"})
         dispatched = self.run_step("repository_dispatch", merged)
         self.assertTrue(dispatched["compared"])
-        self.assertEqual({"run": True, "reason": "src/a.py changed"}, {key: dispatched["parts"]["custom"][key] for key in ("run", "reason")})
+        self.assertEqual({"run": True, "reason": "`src/a.py` changed"}, {key: dispatched["parts"]["custom"][key] for key in ("run", "reason")})
         self.assertEqual(dispatched["parts"], self.run_step("push", merged, base=f"{merged}^")["parts"])
         unaffected = self.run_step("repository_dispatch", later)
         self.assertEqual((False, "no changed path matches its paths"), (unaffected["parts"]["custom"]["run"], unaffected["parts"]["custom"]["reason"]))

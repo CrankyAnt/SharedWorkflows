@@ -223,6 +223,7 @@ jobs:
           PULL_REQUEST: ${{ github.event.pull_request.number }}
           RUN_ID: ${{ github.run_id }}
           RUN_ATTEMPT: ${{ github.run_attempt }}
+          HYGIENE_TAKEN_OVER: ${{ steps.changes.outputs.taken-over }}
         run: |
           set --
           if [ -f "$RUNNER_TEMP/push-lookup.json" ]; then
@@ -232,7 +233,7 @@ jobs:
             if [ "$EVENT" = repository_dispatch ]; then BASE="$(git rev-parse --verify --quiet "$HEAD^" || true)"; fi
             set -- --base "$BASE" --head "$HEAD" --compare "$COMPARE" --results "$RUNNER_TEMP/suite-results/record.json"
           fi
-          set -- "$@" --default-record "$RUNNER_TEMP/default-branch-record/record.json" --run-attempt "$RUN_ATTEMPT"
+          set -- "$@" --default-record "$RUNNER_TEMP/default-branch-record/record.json" --run-attempt "$RUN_ATTEMPT" --hygiene-taken-over "$HYGIENE_TAKEN_OVER"
           if [ -f "$RUNNER_TEMP/unit-decisions.json" ]; then
             set -- "$@" --unit-decisions "$RUNNER_TEMP/unit-decisions.json"
           fi

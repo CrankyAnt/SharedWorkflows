@@ -157,6 +157,7 @@ class MeasuredRepository:
         plan_expired: bool = False,
         plan_created_at: str | None = None,
         extra_artifacts: list[tuple[dict, str, bool]] | None = None,
+        recordings: dict[str, tuple[dict, str]] | None = None,  # per artifact of a shard's recording step its document and creation time
         extra_jobs: list[dict] | None = None,
         attempt_1: dict | None = None,
         workflow: str = "ci.yml",
@@ -242,6 +243,11 @@ class MeasuredRepository:
                 "workflow_run": {"id": run_id, "head_branch": head_branch},
             })
             self.artifact_zips[artifact_id] = plan_zip(extra_plan)
+        for name, (document, recorded_at) in (recordings or {}).items():
+            artifact_id = self._next_artifact
+            self._next_artifact += 1
+            artifacts.append({"id": artifact_id, "name": name, "expired": False, "created_at": recorded_at, "workflow_run": {"id": run_id, "head_branch": head_branch}})
+            self.artifact_zips[artifact_id] = plan_zip(document, "additions.json")
         self.artifacts[run_id] = artifacts
         return run_id
 

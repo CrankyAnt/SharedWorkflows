@@ -406,7 +406,13 @@ class VerdictSummaryTests(PipelineFixture):
              "| `suite-selection-jobs` | ran | success | 1 Linux shard and 2 Windows shards |"),
             ("skipped", {"shards": "[]", "windows": "[]"}, "skipped",
              "| `suite-selection-jobs` | skipped | not run | no suites selected |"),
-            ("taken-over-reused", {"shards": "[]", "windows": "[]", "reused": json.dumps({"tests/a.py": {"run_id": 7}})}, "skipped",
+            ("carried", {"shards": "[]", "windows": "[]", "reused": json.dumps({"a": {"run_id": 7}, "b": {"run_id": 7}}), "reused-units": "{}"}, "skipped",
+             "| `suite-selection-jobs` | skipped | not run | no suites selected |"),
+            ("ran-and-taken-over", {"shards": json.dumps([{"shard": 1}]), "windows": "[]", "reused": json.dumps({"a": {"run_id": 7}, "b": {"run_id": 7}}),
+                                    "reused-units": json.dumps({"a": {"run_id": 7}})}, "success",
+             "| `suite-selection-jobs` | ran | success | 1 Linux shard; 1 passed unit taken over |"),
+            ("taken-over", {"shards": "[]", "windows": "[]", "reused": json.dumps({"a": {"run_id": 7}, "b": {"run_id": 7}}),
+                            "reused-units": json.dumps({"a": {"run_id": 7}})}, "skipped",
              "| `suite-selection-jobs` | taken over | not run | 1 passed unit taken over |"),
         ):
             with self.subTest(case=label):
@@ -415,6 +421,12 @@ class VerdictSummaryTests(PipelineFixture):
                 outcome = self.verdict(context)
                 self.assertEqual(0, outcome.status, outcome.stdout + outcome.summary)
                 self.assertIn(expected_row, outcome.summary)
+
+    def test_the_summary_lists_the_hygiene_checks_and_language_steps_whose_pass_the_run_took_over(self) -> None:
+        taken_over = {"hygiene-taken-over": json.dumps({"zizmor": 41, "reuse": 42}), "language-steps-taken-over": json.dumps({"python": 43})}
+        summary = self.verdict(needs(outputs=plan_output() | taken_over, fixture_floor="success", fixture_test="success")).summary
+        for name, run in (("hygiene:zizmor", 41), ("hygiene:reuse", 42), ("language:python", 43)):
+            self.assertIn(f"| `{name}` | taken over | not run | takes over the pass of run {run} |", summary)
 
     def test_the_verdict_lists_what_the_plan_of_a_real_change_found(self) -> None:
         base = self.commit({CONFIGURATION: "version: 1\nparts:\n  fixture-build: {}\n"})

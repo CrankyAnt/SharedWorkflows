@@ -134,7 +134,7 @@ class ReuseTests(FixtureRepository):
         self.assertEqual(sorted(json.loads(outputs["reused"]).values()), [9001] * 4)
         self.assertEqual((outputs["shards"], outputs["windows"], json.loads(outputs["units"])), ("[]", "[]", {}))
         _, printed, _ = self.select("--base", self.base, "--head", later, "--compare", "merge-base", "--results", str(self.record), *self.LABELS)
-        self.assertIn("pr-only: skip (reuses the passed result of run 9001)", printed)
+        self.assertIn("pr-only: skip (takes over the passes of 1 entry file from run 9001)", printed)
 
     def test_a_change_to_any_single_part_of_the_key_makes_the_unit_run(self) -> None:
         first = self.first_head_passes()
@@ -359,8 +359,8 @@ class ReuseTests(FixtureRepository):
         self.assertEqual([["tests/test_both.py"]], self.running(later))
         self.assertEqual([9008] * 3, sorted(json.loads(later["reused"]).values()))
         _, printed, _ = self.select("--base", self.base, "--head", app, "--compare", "merge-base", "--results", str(self.record), *self.LABELS)
-        for line in ("pr-only: skip (reuses the passed result of run 9008)", "per-entry: skip (reuses the passed result of run 9008)",
-                     "windows: skip (reuses the passed result of run 9008)"):
+        for line in ("pr-only: skip (takes over the passes of 1 entry file from run 9008)", "per-entry: skip (takes over the passes of 1 entry file from run 9008)",
+                     "windows: skip (takes over the passes of 1 entry file from run 9008)"):
             self.assertIn(line, printed)
 
     def test_a_pooled_suite_split_over_jobs_with_additions_in_each_reuses_its_pass_on_the_head_that_applies_them(self) -> None:

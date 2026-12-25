@@ -169,7 +169,7 @@ class DefaultBranchRecordTests(FixtureRepository):
         self.assertEqual(["tests/test_one.py"], json.loads(pr_outputs["entries"])["per-entry"])
         self.assertEqual({7010}, set(json.loads(pr_outputs["reused"]).values()))
         self.assertEqual(2, len(json.loads(pr_outputs["reused"])), "only main-only and per-entry:test_two.py match main's record")
-        self.assertIn("main-only: skip (reuses the passed result of run 7010)", printed)
+        self.assertIn("main-only: skip (takes over the passes of 1 entry file from run 7010)", printed)
 
         # Changing the digest or runner label invalidates takeover even for main-only.
         moved = dict(self.DIGESTS, **{"platform:linux": "f" * 64})
@@ -199,7 +199,7 @@ class WholeSuiteKeyTests(unittest.TestCase):
 
     def key(self, files: dict[str, str]) -> str:
         suite_list = suite_selection.resolve_entries(suite_selection.parse_suite_list(json.dumps(self.SUITES)), set(files))
-        units = suite_selection.reuse_units(suite_selection.every_suite(suite_list, "test"), suite_list, reuse.Tree(files, suite_selection.matches),
+        units = suite_selection.reuse_units(suite_selection.every_suite(suite_list), suite_list, reuse.Tree(files, suite_selection.matches),
                                             {}, {})
         self.assertEqual([unit.entries for unit in units], [tuple(sorted(file for file in files if file.startswith("tests/")))])
         return units[0].key

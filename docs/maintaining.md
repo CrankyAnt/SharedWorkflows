@@ -283,8 +283,8 @@ JSON with the keys `always` and `suites`. The keys `entry_durations_version`, `j
 
 A key of a per-entry field is an entry file named by path in `entries`, or a tracked file that a glob pattern of `entries` matches. This holds for each of them: `entry_paths`, `entry_extra_paths`, `entry_directory_memberships`, `entry_existence_reads`, `entry_lookup_directories`, `entry_module_lookups`, `entry_setups`, `entry_whole_tree_reasons` and `entry_durations`. `entries` keeps its patterns when `apply` writes the suite list, for additions and for a full recording; the stored lists are keyed by entry file.
 
-- An entry file without a stored list. In a suite selected per entry file that has `paths`, an entry file, named by path or matched by a pattern, may lack its key in `entry_paths`, as a new or renamed test file does. The suite list stays valid, and the file runs on every change with the reason `` `<entry file>` runs on every change: no stored path list ``, while the other entry files of the suite are selected on their own lists. No passed result of it is reused until its additions are applied, and `check` reports every read of it as an addition; `select` emits it under an unlisted sentinel key so `store --additions` keys its pass under the applied lists. Once its additions are applied it has its key and is selected on its own list.
-- A new entry file in a suite selected as a whole. A change that adds an entry file to such a suite runs the suite, with every entry file: a tracked file that a pattern of `entries` starts to match, with the reason `` `<entry file>` is a new entry file ``, and a file that the change names by path in `entries`, with the reason `` `<entry file>` is new in <suite list> ``. The comparison is between the tracked files of the two commits, or with a list of changed files between the checkout's `HEAD` and the index. A passed result of the suite is reused only when each of its entry files has the content it had in the run that passed, whether the stored lists match the entry file or not, as [Push lookup and reuse](#push-lookup-and-reuse) states.
+- An entry file without a stored list. In a suite selected per entry file that has `paths`, an entry file, named by path or matched by a pattern, may lack its key in `entry_paths`, as a new or renamed test file does. The suite list stays valid, and the file runs on every change with the cause `inputs unknown: no stored path list`, while the other entry files of the suite are selected on their own lists. No passed result of it is reused until its additions are applied, and `check` reports every read of it as an addition; `select` emits it under an unlisted sentinel key so `store --additions` keys its pass under the applied lists. Once its additions are applied it has its key and is selected on its own list.
+- A new entry file in a suite selected as a whole. A change that adds an entry file to such a suite runs the suite, with every entry file: a tracked file that a pattern of `entries` starts to match, with the reason `` `<entry file>` is a new entry file ``, and a file that the change names by path in `entries`, with the reason `` `<suite list>` adds the entry file ``. The comparison is between the tracked files of the two commits, or with a list of changed files between the checkout's `HEAD` and the index. A passed result of the suite is reused only when each of its entry files has the content it had in the run that passed, whether the stored lists match the entry file or not, as [Push lookup and reuse](#push-lookup-and-reuse) states.
 - A key without an entry file. In every suite, whether it names its entry files by path or by pattern, a key that names no entry file any more, as the key of a deleted or renamed test file does, leaves the suite list valid in the fields that the recording writes: `entry_paths`, `entry_directory_memberships`, `entry_existence_reads`, `entry_lookup_directories`, `entry_module_lookups` and `entry_durations`. `select` ignores it. The next `apply`, of additions or of a full recording, removes it from each of those fields and prints `<suite>: removed the stored lists and the estimate of <entry file>: no entry names it`.
 - A key of a field that the repository writes, `entry_extra_paths`, `entry_setups` or `entry_whole_tree_reasons`, that is neither an entry path nor matched by a pattern (or, for `entry_whole_tree_reasons`, not a tracked entry file the suite holds) makes the suite list invalid, in every suite.
 
@@ -368,28 +368,27 @@ A suite job is a job that runs entry files under the selection: in this reposito
 
 #### Summary
 
-The Markdown summary lists every suite once, as `run` or `skip`, each with its reason:
+The Markdown summary lists every suite once, as `run` or `skip`. The reason of a running suite is the first cause of its first running entry file, with `and <n> more causes` when it has others. In a suite selected per entry file it starts with that entry file, `` `<entry>`: ``, ends with `, and <n> more entry files` when more of them run, and is followed by the running entry files after `; entries:`. The [plan document](#the-plan-document) holds every cause of every unit.
 
-| Reason | Text |
+| Cause | Text |
 | --- | --- |
-| A changed file matches its path list or its extra reads | `` `<file>` matches `<pattern>` `` |
-| A changed file changes a directory membership it reads or an existence read it makes, or adds a module of a lookup name | `` `<file>` matches directory membership `<dir>` ``, `` `<file>` matches <kind> existence `<path>` `` or `` `<file>` matches module lookup `<name>` in `<dir>` `` |
-| A changed file matches the list of an entry file | `` `<file>` matches `<pattern>` of `<entry>` ``, with `and <n> more` for further entry files, and the running entry files after `; entries:` |
-| A workflow step changes | `` its step in `<workflow>` changed `` |
-| A job of a workflow, or a workflow's `permissions`, `env` or `defaults`, changes | `` the job `<job>` of `<workflow>` changed `` or `` `<key>` of `<workflow>` changed `` |
-| A file of the recording step changes | `` the recording step's file `<file>` changed `` |
-| The suite list changes a suite or an entry file | `its command, setups, operating system or selection per entry file in <suite list> changed`, `the suite is new in <suite list>`, `` `<entry>` is new in <suite list> ``, `the setups of <entry> in <suite list> changed`, `<suite list> removes reads from the lists of <entry or the suite>`, or `<suite list> could not be read at <commit>` |
+| A changed file matches the path list or the extra reads | `` `<file>` matches `<pattern>` `` |
+| A changed file changes a directory membership or an existence read, or adds a module of a lookup name | `` `<file>` matches the directory membership `<dir>` ``, `` `<file>` matches the <kind> existence `<path>` `` or `` `<file>` matches the module lookup `<name>` in `<dir>` `` |
+| A part of a workflow or a file of the recording step changes | `` `<file>` changed <part> ``, such as `` its step in `<workflow>` ``, `` the job `<job>` of `<workflow>` `` or `` the recording step's file `<file>` `` |
+| The suite list changes a suite or an entry file | `` `<suite list>` `` with what it does: `changes the command, setups, operating system or selection per entry file of the suite`, `changes the job of its operating system`, `` changes the setup `<setup>` ``, `changes the setups of the entry file`, `adds the suite`, `adds the entry file`, `removes reads from the lists of the <entry file or suite>`, `` removes patterns from `always` `` or `could not be read at <commit>` |
 | The change adds an entry file as a tracked file, such as a file that a pattern of `entries` starts to match | `` `<entry>` is a new entry file `` |
 | A changed file belongs to the CI definition and only steps gated on this suite name it | `` `<file>` belongs to the CI definition (<role>) and only steps gated on this suite name it `` |
-| A changed file matches an always-run pattern | `` every suite runs: `<file>` matches the always-run pattern `<pattern>` `` |
-| A change of a tracked `.gitignore` file can reveal or hide a file | `` every suite runs: the tracked ignore file `<file>` changed: <what can reveal or hide a file> ``, with `--changed-file` without the part after the last colon |
-| The change adds a path that the ignore rules match | `` every suite runs: the added `<file>` is matched by the ignore rules of the head commit `` |
-| The changed files could not be determined | `the changed files could not be determined: <why>` |
-| The suite has no stored path list | `runs on every change: no stored path list` |
-| No changed file matches its path list | `no changed file matches its path list` |
-| No changed file matches the list of any of its entry files | `no changed file matches the path list of any of its entry files` |
-| Every running unit of the suite reuses a passed result | `reuses the passed result of run <id>` |
-| Some running entry files reuse a passed result | the reason of the run, then `; reuses the passed results of <n> entry files from run <id>` |
+| A changed file matches an always-run pattern | `` `<file>` matches the always-run pattern `<pattern>` `` |
+| A change of a tracked `.gitignore` file can reveal or hide a file | `` `<file>` is a tracked ignore file: <what can reveal or hide a file> ``, with `--changed-file` without the part after the colon |
+| The change adds a path that the ignore rules match | `` `<file>` was added and is matched by the ignore rules of the head commit `` |
+| A shared CI digest that the unit uses moved | `` `<digest>` digest moved `` |
+| The unit has no stored path list | `inputs unknown: no stored path list` |
+| The selection could not compare something, so every suite runs | `the changed files are unknown: <why>`, `the shared CI digests could not be compared: <why>`, `no last passed commit was found` or `the calling workflow could not be read: <why>` |
+
+A suite without a running entry file has one of these reasons, and a suite of which some entry files run and others take over a pass has both texts, joined with `; `:
+
+- `no changed file matches its path list`, or `no changed file matches the path list of any of its entry files`;
+- `takes over the passes of <n> entry files from run <id>`.
 
 The summary names every changed file that no suite reads as read by no suite. A failed selection writes no summary; `select` prints the error and exits `2`.
 
@@ -506,7 +505,7 @@ A part whose configuration does not declare its inputs has the whole tree as its
 
 A part passed when every job that ran for its key passed. A `python-verify` whose projects the plan folds into `python-test` passes with that job, and with both jobs when some projects stay in its own. The scripts of `powershell-test` share one job, so a failed script leaves no pass for the others of that run. A script that did not run gets no pass.
 
-A part or script that takes over a pass starts no job. Its entry in the plan holds `run: false`, `reused: true`, the run that earned the pass in `reused-run`, and the reason `takes over the pass of run <id>`. The plan's summary shows that reason for each part and script, and the verdict's summary for each part. The plan's output `part-keys` holds the key of each running part or script with its jobs, and `reused-parts` each pass that the run took over or carries on.
+A part or script that takes over a pass starts no job. Its entry in the plan holds `run: false`, `reused: true`, the run that earned the pass in `reused-run`, beside the causes that selected it. The plan's summary shows `takes over the pass of run <id>` for each part and script, and the verdict's summary for each part. The plan's output `part-keys` holds the key of each running part or script with its jobs, and `reused-parts` each pass that the run took over or carries on.
 
 ##### Store the passed results
 
@@ -514,7 +513,7 @@ The steps of the `verdict` job after its decision store the record. Their time c
 
 ##### Fallbacks
 
-Every fallback to running more because a record, digest or lookup is missing, evicted or unreadable is emitted as `::notice title=ci-fallback::<reason>: <detail>` and counted in `unit-decisions.json` and the `plan` output JSON.
+Every fallback to running more because a record, digest or lookup is missing, evicted or unreadable is emitted as `::notice title=ci-fallback::<reason>: <detail>` and counted in `unit-decisions.json`, the `plan` output and the plan document.
 
 #### A move of v1 in a consumer
 
@@ -843,7 +842,34 @@ In Shared Workflows, which calls the pipeline by local path, a part also runs wh
 
 A pattern of `paths` that ends in `/` matches everything under that folder; `*` matches within one path segment, `?` one character of a segment and `**` any number of segments; any other pattern matches that one path. A renamed file counts under its old and its new path. The changed files are unknown when the base is empty, all zeros or absent from the checkout, or when `--lookup` cannot be read.
 
-`plan` gives the output `plan`: a JSON document with `version`, per part `run`, optional `reused` and `reused-run`, `reason`, `config` (the part's values) and, for a stated part with the setting `setups`, `setups` (the `tool` and `version` of each setup it names, in the listed order), per unit `units` (`run`, optional `reused`, `reason`) when suite selection ran, `digests` (the shared CI digests that the run took, for a later landing), `compared`, `switched-off` (the parts that the base states and the head does not) and `local-workflows-added` (the registered workflows that the base does not register). Without a base to compare with, `compared` is false. Concurrency lives at workflow level on the fixed caller `ci.yml`: one group per pull request for code pull-request events where a newer push cancels the older run, and a unique group per run id that is never cancelled on pushes, dispatches and `edited` runs, so an `edited` run cancels no running or pending code run.
+`plan` gives the output `plan` for the jobs and the verdict: a JSON object with `version`, per part `run`, optional `reused` and `reused-run`, `reason` (its first cause in one line), `config` (the part's values) and, for a stated part with the setting `setups`, `setups` (the `tool` and `version` of each setup it names, in the listed order), `compared`, `switched-off` (the parts that the base states and the head does not) and `local-workflows-added` (the registered workflows that the base does not register). Without a base to compare with, `compared` is false. Everything that grows with the change or the number of units stands only in the [plan document](#the-plan-document): the verdict reads the outputs of all jobs from one environment variable, which Linux limits to 128 KiB.
+
+Concurrency lives at workflow level on the fixed caller `ci.yml`: one group per pull request for code pull-request events where a newer push cancels the older run, and a unique group per run id that is never cancelled on pushes, dispatches and `edited` runs, so an `edited` run cancels no running or pending code run.
+
+##### The plan document
+
+The run stores the whole plan as `ci-plan.json` in the artifact `ci-plan`, which is kept 30 days. It answers why each unit and part ran and which run earned each pass that was taken over, and the [measurement](#measurement) counts avoidable work from it. Beside the fields of the output `plan` it holds:
+
+| Field | Content |
+| --- | --- |
+| `format` | `2`. A plan without `format` is from before the document named every cause and holds one reason per part and unit |
+| `event`, `run-attempt` | the event and the attempt of the run |
+| `commits` | the compared commits: `from`, the start of the comparison, null when it is unknown, and `to`, the commit under test |
+| `lookup` | on a landing what the [push lookup](#push-lookup-and-reuse) found: `case`, `landing-base`, `pull-request`, `tested-base`, `tested-run` and `last-passed` with its `commit` and `run`; null on any other run |
+| `digests` | the shared CI digests that the run took, for a later landing |
+| `moved-digests` | the `commit` and `run` that the digests are compared with, and in `digests` each one that moved with its `old` and `new` value; `digests` is null when they could not be compared |
+| `units` | when the suite selection ran, a row per selected unit, named by its suite, or by `<suite>:<entry file>` in a suite selected per entry file, and a row per suite without a selected unit |
+| `language-steps` | a row per language step that the suite selection decides on |
+| `shards`, `windows` | the Linux and the Windows shards, each with its number, its `estimate` and its `entries`, the entry files with their suites |
+
+A row, of a unit, a language step, a part or a script of `powershell-test`, holds:
+
+- `run`, and either `causes`, when the check was selected, or `reason`, why it was not. `suite-selection` and `powershell-test` have only a `reason` that sums up their units or scripts.
+- Each cause has a `kind`, the changed `file` or the `digest` that it is about, and in `why` what makes that a cause. [causes.py](../actions/suite-selection/causes.py) defines the kinds and their texts. An entry file names only what selected that entry file.
+- `key`, the reuse key, and for a unit `estimate`, the duration estimate in seconds, null when the suite list has none.
+- `reused` and `reused-run` when the check took over the pass of that run. The hygiene checks whose pass the run took over stand by name with their run in `taken-over` of `parts['repository-hygiene']`.
+- `passed-under-other-digests` when the check runs although a run passed it with the same inputs of its own: that `run`, and the shared CI `digests` that moved since. It decides nothing.
+- `combined-into: "python-test"` on a `python-verify` whose projects all run in the jobs of `python-test`.
 
 ##### A red base
 
@@ -1029,7 +1055,7 @@ A changelog of more than 65535 characters fails the job before any write, and an
 
 #### The pipeline's verdict
 
-The job `verdict` needs `plan` and every part and runs under `!cancelled()`, so a cancelled run gives no verdict. `plan.py verdict` reads its `needs` context and fails when `plan` did not end `success`, the context has no `plan` job, the plan output is missing or invalid, or any planned check failed, ended `skipped`, timed out or never started; a check the plan did not select counts as not run. When `plan` failed after it wrote its plan, as a failed light check makes it, the verdict names each failed light check from the outputs `light-*` of `plan` and judges the planned checks as after a passed `plan`. Its summary states the verdict with its reasons, lists the parts switched off and the local workflows registered compared with the base, or says that the comparison is missing, lists every check with `ran`, `skipped` or `taken over` and its reason, and gives each job's result.
+The job `verdict` needs `plan` and every part and runs under `!cancelled()`, so a cancelled run gives no verdict. `plan.py verdict` reads its `needs` context and fails when `plan` did not end `success`, the context has no `plan` job, the plan output is missing or invalid, or any planned check failed, ended `skipped`, timed out or never started; a check the plan did not select counts as not run. When `plan` failed after it wrote its plan, as a failed light check makes it, the verdict names each failed light check from the outputs `light-*` of `plan` and judges the planned checks as after a passed `plan`. Its summary states the verdict with its reasons, lists the parts switched off and the local workflows registered compared with the base, or says that the comparison is missing, lists every check with `ran`, `skipped` or `taken over` and its reason, and gives each job's result. The hygiene checks and language steps whose pass the run took over have a row each, `hygiene:<name>` and `language:<name>`. The row of the suite jobs counts the passes that this run needed and took over, not those that a landing only carries into the default-branch record.
 
 #### Declared and implied inputs
 
@@ -1270,7 +1296,8 @@ From the stored records over the rolling four weeks (28 days), `measure` reports
 - the median duration of runs whose plan selected no tests (target: 1 minute): no run of `python-test`, `dotnet-test`, `node-test` or `powershell-test` and no running unit of the suite selection, so a run whose suite-selection job runs only the language step counts, and one whose plan holds no units while the suite selection runs does not,
 - the p95 fixed cost with run count, over runs whose last Linux shard job with entry files decided the verdict, excluding the Python language step (whose own p95 duration is reported alongside `LANGUAGE_STEP_ALLOWANCE_SECONDS` over the same run set), split into the time outside that shard's entry-file step and the step's excess over its planned estimate, and by phase (plan, queue from plan end to shard start, shard start to entry step, after entry step, results, verdict; `results` is the former job that stored results, which only older runs have, and in later runs that work counts under `verdict`, whose job ends the run); the planned estimate leaves out unmeasured entry files, so their time counts as step excess; runs decided by a part, hygiene or a Windows shard and unmatched runs are left out and counted. The jobs of older runs count under their former names, `shard <number>` and `windows`,
 - fallbacks by reason: those of the plan, and one `results-not-stored` for a run whose `verdict` job ran the step `Report that the passed results could not be stored`, which comes after the plan was written, whatever the verdict,
-- parts that ran with unknown inputs.
+- parts that ran with unknown inputs,
+- the [avoidable work](#avoidable-work).
 
 A repository whose listing does not cover the full window or that still has `pending`, unchecked `unfinished`, or stale-`judge_version` runs in the window is reported as partial coverage and opens no finding except `no-workflow`. For fully covered repositories, a missed target, a p95 fixed cost above `FIXED_COST_SECONDS`, a Python language-step p95 above `LANGUAGE_STEP_ALLOWANCE_SECONDS`, an installed repository without `ci.yml`, or a repository with completed runs none of which reached a verdict opens an issue in the management repository with the run's `GITHUB_TOKEN`, naming the repository and the finding. Issues are deduplicated by an HTML marker against both open issues and issues closed within the last 7 days, so a persisting miss opens at most one issue per week. A repository that raises an error gets a report row stating the reason. When the measurement job fails or is cancelled (`failure() || cancelled()`), `measurement.py failure` opens one failure issue while none is open.
 
@@ -1281,6 +1308,26 @@ The measurement also opens the issue `Red default branch: <repository>` when the
 - **Which verdict counts.** `measure` reads the newest 30 runs on the default branch with `landing_lookup.py`, so the rule of [the last passed commit](#the-last-passed-commit) applies: a dispatch run counts for the commit in its title, and cancelled runs and full recordings do not count. It reads the latest attempt of a run, so a passed re-run closes the issue. The stored records hold the first attempt and are not used. This takes one request per repository and one per run that it reads the jobs of, normally two together. When one of these requests fails, the log names the failure in a warning, the issue of that repository stays as it is, and the rest of its measurement goes on.
 - **Which commit is newest.** The Measurement App may not read commits, so the start of the runs gives the order and their end does not matter. A run has the then newest commit as its head. A commit that only dispatch runs name, started after a newer commit landed, counts as just older than the head of the first of them. Until the newest commit has a verdict, that order is a guess, so the issue can stay closed or close too early, and the next measurement corrects it.
 - **No answer.** When none of these runs has a verdict, or a finished run lists no job, the measurement opens and closes nothing.
+
+#### Avoidable work
+
+The column `Avoidable work` gives the avoidable share of the measured seconds, the number of avoidable checks with their seconds, the same for all checks that ran, a line per cause and the number of runs that could not be judged. The JSON report holds the same under `avoidable_work`. No share opens an issue.
+
+`avoidable_work.py` counts by the definition of **Avoidable work** in the [glossary](../GLOSSARY.md). A check is a unit, a part or a script of `powershell-test`; the hygiene checks and the language steps do not count. A check that ran is avoidable under the first of these causes that holds:
+
+| Cause in the report | When |
+| --- | --- |
+| `second run of the same event` | an earlier judged run had the same event, `push` or `repository_dispatch`, and the same commit; then every check of the later run counts |
+| `` moved `<digest>` `` | the plan names a pass under other digests, or the check has no other cause than moved digests while the run compared with the very commit that the digests are compared with |
+| `unknown inputs` | every cause of the check is that nothing states its inputs: a unit without a stored path list, a part or script without `paths`, or the fallback of `dotnet-verify` |
+
+A line `` moved `<digest>` `` also counts a rerun that a real change behind that digest needed, such as a new version of a tool, because the plan cannot tell the two apart. Judge those lines per digest.
+
+A full recording counts nothing. The first attempt of a run counts and later ones do not, so neither does a manual re-run. A check that runs because the changed files, the digests or the last passed commit are unknown is not counted, because the definition does not name those.
+
+- **Seconds.** The time of an entry file comes from the artifacts `recording-additions-*` and `recording-entry-times-*` of the run's shards, and that of a part from its jobs, never from an estimate. A check without such a time, such as an entry file that failed, counts in the number and as `without a time`. Checks that share a job get its time only when all of them are avoidable.
+- **Not judged.** A run without a plan document, or with one from before `format` 2, is reported as not judged and adds nothing to the share.
+- **Storage.** `measure` copies the counts into the record of the run, in `work`, when it first judges the run, so they outlive the plan document. A record without `work` is not judged. Reading the times costs one request per run with a running unit and one per shard.
 
 `measurement.py measure --local --repository <owner>/<name>` runs with the owner's own token on named repositories without opening issues and accepts `--store-in FILE` and `--store-out FILE`. `measurement.py report --store FILE --window-days <days>` computes the same report offline over any chosen window up to 90 days from a downloaded store artifact, reporting per-repository coverage and judge versions (including repositories removed from the installation whose records remain in the store).
 
@@ -2017,7 +2064,7 @@ The Measurement App is a GitHub App of its own, used for nothing but the [measur
 
 | Permission | Level | Use |
 | --- | --- | --- |
-| Actions | read | read workflow runs, jobs and `ci-plan` artifacts |
+| Actions | read | read workflow runs, jobs, `ci-plan` artifacts and the artifacts with the times of entry files |
 | Metadata | read | list installed repositories |
 
 The App holds no write permission and no other read permission. It subscribes to no event and needs no webhook.

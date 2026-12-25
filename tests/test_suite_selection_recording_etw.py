@@ -480,7 +480,7 @@ class ToolchainProbeTests(unittest.TestCase):
         select = [sys.executable, str(SELECTION), "select", "--root", ".", "--suites", "suites.json", "--base", base, "--head", head]
         selected = subprocess.run(select, cwd=fixture.root, capture_output=True, text=True, encoding="utf-8", check=False)
         self.assertEqual(0, selected.returncode, selected.stderr)
-        self.assertIn("build: run (`tools/NuGet.Config` matches `any existence `tools/NuGet.Config``)", selected.stdout)
+        self.assertIn("build: run (`tools/NuGet.Config` matches the any existence `tools/NuGet.Config`)", selected.stdout)
         # The three MSBuild names that the suite list stated by hand before the rules leave it out.
         fixture.write_suites([suite("build", ["tests/build.py"], paths=["tests/build.py", "tools/consumer/App.csproj"], extra_existence_reads=[
             {"path": f"{directory}{name}", "kind": "any"} for directory in ("", "tools/", "tools/consumer/")
@@ -605,10 +605,10 @@ class UnreportedNodeTests(unittest.TestCase):
             return result.stdout
 
         added = selected(lambda: (fixture.root / "tests" / "js" / "lib" / "other.js").write_text("", encoding="utf-8"))
-        self.assertIn("a: run (`tests/js/lib/other.js` matches `directory membership `tests/js/lib`` of `tests/run.py`; entries: `tests/run.py`)",
+        self.assertIn("a: run (`tests/run.py`: `tests/js/lib/other.js` matches the directory membership `tests/js/lib`; entries: `tests/run.py`)",
                       added)
         removed = selected(lambda: (fixture.root / "tests" / "js" / "lib" / "unused.js").unlink())
-        self.assertIn("a: run (`tests/js/lib/unused.js` matches `directory membership `tests/js/lib`` of `tests/run.py`; entries: `tests/run.py`)",
+        self.assertIn("a: run (`tests/run.py`: `tests/js/lib/unused.js` matches the directory membership `tests/js/lib`; entries: `tests/run.py`)",
                       removed)
         # A directory in which the process opened nothing is the stated limit: a new file there selects nothing.
         unseen = selected(lambda: (fixture.root / "tests" / "other.js").write_text("", encoding="utf-8"))

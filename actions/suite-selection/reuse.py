@@ -259,35 +259,72 @@ def read_pr_record_safe(path: Path, found: Lookup | None = None) -> tuple[Record
     return record, None, ""
 
 
+class EarlierKey(NamedTuple):
+    """The key that a check with the same inputs of its own has under other shared CI digests, and the digests that differ."""
+
+    key: str
+    moved: Collection[str]
+
+
+@dataclass(frozen=True)
+class OtherDigestPass:
+    """A pass that a check would take over if the shared CI digests in ``moved`` had not moved since ``run`` earned it."""
+
+    run: int
+    moved: tuple[str, ...]
+
+    def document(self) -> dict:
+        return {"run": self.run, "digests": list(self.moved)}
+
+
 class ReusedPasses(NamedTuple):
     """The passes that a run uses instead of running their checks, by key or name, each with the run that earned it."""
 
     taken_over: dict[str, int]  # of selected checks, which therefore do not run
     carried: dict[str, int]  # of checks that a landing does not select, for the new default-branch record
+    other_digests: dict[str, OtherDigestPass] = {}  # of selected checks that run; it decides nothing and is recorded for the Measurement
 
 
 def reused_passes(root: Path, found: Lookup | None, selected: Collection[str], every: Collection[str], default: Record | None,
                   pull_request: Record | None, affected: Callable[[str, str], Collection[str]], digests: dict[str, str] | None,
-                  *, re_run: bool) -> ReusedPasses:
+                  *, re_run: bool, earlier_keys: Callable[[dict[str, str]], dict[str, EarlierKey]] | None = None) -> ReusedPasses:
     """What the ``selected`` checks take over from the two records and, on a landing (``found``), what the rest of
     ``every`` check carries on, each check by its key or name. A re-run and a landing without a last passed commit take
     over nothing. On a landing the newest run that a record names for a pass counts. While the landing base has not
     passed, no pass of the pull request stands for a check that the newer base can affect: ``affected`` gives the checks
-    that the changes between two commits can affect."""
-    if found is None:
-        passes = (default.passed if default is not None else {}) | (pull_request.passed if pull_request is not None else {})
-    else:
-        tree = tree_id(root, found.head)
+    that the changes between two commits can affect. ``earlier_keys`` gives the keys of the selected checks under the
+    digests of a record; with it, the result also names each pass that only a moved digest keeps from being taken over."""
+    tree = tree_id(root, found.head) if found is not None else ""
+    newer_base = found is not None and not found.landing_base_passed and found.tested_base != found.landing_base
+    blocked = affected(found.tested_base, found.landing_base) if newer_base and pull_request is not None else ()
+
+    def valid(default: Record | None, pull_request: Record | None) -> dict[str, int]:
+        if found is None:
+            return (default.passed if default is not None else {}) | (pull_request.passed if pull_request is not None else {})
         passes = default.passes(tree, digests) if default is not None else {}
-        if pull_request is not None:
-            newer_base = not found.landing_base_passed and found.tested_base != found.landing_base
-            blocked = affected(found.tested_base, found.landing_base) if newer_base else ()
-            for key, run in pull_request.passes(tree, digests).items():
-                if key not in blocked:
-                    passes[key] = max(run, passes.get(key, run))
+        for key, run in (pull_request.passes(tree, digests) if pull_request is not None else {}).items():
+            if key not in blocked:
+                passes[key] = max(run, passes.get(key, run))
+        return passes
+
+    passes = valid(default, pull_request)
     takes_over = not re_run and (found is None or found.last_passed is not None)
-    return ReusedPasses({key: passes[key] for key in selected if takes_over and key in passes},
-                        {key: passes[key] for key in every if found is not None and key in passes and key not in selected})
+    taken_over = {key: passes[key] for key in selected if takes_over and key in passes}
+    other_digests: dict[str, OtherDigestPass] = {}
+    if takes_over and earlier_keys is not None and digests is not None and len(taken_over) < len(selected):
+        moved: dict[tuple[str, int], tuple[str, ...]] = {}
+
+        def rekeyed(record: Record | None) -> Record | None:
+            """The record with each pass under the key that its check has now."""
+            if record is None or record.digests is None or record.digests == digests:
+                return None
+            earlier = {key: then for key, then in earlier_keys(record.digests).items()
+                       if then.moved and then.key in record.passed and key not in taken_over}
+            moved.update({(key, record.passed[then.key]): tuple(sorted(then.moved)) for key, then in earlier.items()})
+            return dataclasses.replace(record, passed={key: record.passed[then.key] for key, then in earlier.items()}, passed_on_tree={})
+
+        other_digests = {key: OtherDigestPass(run, moved[key, run]) for key, run in valid(rekeyed(default), rekeyed(pull_request)).items()}
+    return ReusedPasses(taken_over, {key: passes[key] for key in every if found is not None and key in passes and key not in selected}, other_digests)
 
 
 def has_failing_job(needs: dict) -> bool:

@@ -48,6 +48,7 @@ from typing import NamedTuple
 
 import ci_definition
 import recording_modules
+from causes import CHANGED_FILE, Cause
 from reuse import content_digest
 from suite_list import OPERATING_SYSTEMS
 
@@ -80,13 +81,6 @@ class EntryUnit:
     os: str
     setups: tuple[str, ...]
     tools: tuple[str, ...]
-
-
-class Cause(NamedTuple):
-    """Why a change selects an entry file: the changed file and the reason."""
-
-    file: str
-    reason: str
 
 
 @dataclass(frozen=True)
@@ -158,8 +152,8 @@ def removed_lookups(previous, current, old, suite, entry: str) -> bool:
                for directory in old.lookup_directories_of(entry))
 
 
-def suite_list_changes(previous, current, list_path: str) -> dict[EntryFile, str]:
-    """The entry files that a change of the suite list selects, with the reason: every entry file of a suite whose
+def suite_list_changes(previous, current) -> dict[EntryFile, str]:
+    """The entry files that a change of the suite list selects, with what changed in the list: every entry file of a suite whose
     command, setups, operating system or selection per entry file changed, or the job of whose operating system changed;
     an entry file that the change adds, whose own setups it changes, or the definition of one of whose setups it changes;
     and an entry file from whose lists, or from whose suite's lists, the change removes a read, a module lookup of a
@@ -168,33 +162,32 @@ def suite_list_changes(previous, current, list_path: str) -> dict[EntryFile, str
     selected: dict[EntryFile, str] = {}
     if set(previous.always) - set(current.always):
         for suite in current.suites:
-            selected.update({EntryFile(suite.name, entry): f"`{list_path}` removes patterns from `always`" for entry in suite.entries})
+            selected.update({EntryFile(suite.name, entry): "removes patterns from `always`" for entry in suite.entries})
         return selected
     for suite in current.suites:
         old = before.get(suite.name)
         if old is None:
-            selected.update({EntryFile(suite.name, entry): f"the suite is new in `{list_path}`" for entry in suite.entries})
+            selected.update({EntryFile(suite.name, entry): "adds the suite" for entry in suite.entries})
             continue
         if suite_fields(old) != suite_fields(suite):
-            selected.update({EntryFile(suite.name, entry): f"its command, setups, operating system or selection per entry file in `{list_path}` changed"
+            selected.update({EntryFile(suite.name, entry): "changes the command, setups, operating system or selection per entry file of the suite"
                              for entry in suite.entries})
             continue
         if previous.job(suite.os) != current.job(suite.os):
-            selected.update({EntryFile(suite.name, entry): f"the job of its operating system in `{list_path}` changed" for entry in suite.entries})
+            selected.update({EntryFile(suite.name, entry): "changes the job of its operating system" for entry in suite.entries})
             continue
         for entry in suite.entries:
             setup = next((name for name in suite.setups_of(entry) if previous.setups_by_name.get(name) != current.setups_by_name.get(name)), None)
             if setup is not None:
-                selected[EntryFile(suite.name, entry)] = f"the setup `{setup}` in `{list_path}` changed"
+                selected[EntryFile(suite.name, entry)] = f"changes the setup `{setup}`"
             elif entry not in old.entries:
-                selected[EntryFile(suite.name, entry)] = f"`{entry}` is new in `{list_path}`"
+                selected[EntryFile(suite.name, entry)] = "adds the entry file"
             elif dict(old.entry_setups).get(entry, ()) != dict(suite.entry_setups).get(entry, ()):
-                selected[EntryFile(suite.name, entry)] = f"the setups of `{entry}` in `{list_path}` changed"
+                selected[EntryFile(suite.name, entry)] = "changes the setups of the entry file"
             elif old.paths is not None and suite.paths is not None and (any(
                     before_reads - now_reads for before_reads, now_reads in zip(stored_reads(old, entry), stored_reads(suite, entry)))
                     or removed_lookups(previous, current, old, suite, entry)):
-                holder = f"`{entry}`" if suite.entry_selection else "the suite"
-                selected[EntryFile(suite.name, entry)] = f"`{list_path}` removes reads from the lists of {holder}"
+                selected[EntryFile(suite.name, entry)] = f"removes reads from the lists of the {'entry file' if suite.entry_selection else 'suite'}"
     return selected
 
 
@@ -202,7 +195,7 @@ def added_entry_files(current, before: frozenset[str], now: frozenset[str]) -> d
     """The entry files that the change adds as tracked files, each with its cause: an entry file of the resolved suite
     list that the tracked files after the change hold and those before it lack. A file that a pattern of ``entries``
     starts to match is new this way without a change of the suite list."""
-    return {unit.file: Cause(unit.file.entry, f"`{unit.file.entry}` is a new entry file")
+    return {unit.file: Cause(CHANGED_FILE, unit.file.entry, "is a new entry file")
             for unit in entry_units(current) if unit.file.entry in now and unit.file.entry not in before}
 
 
@@ -557,26 +550,21 @@ def parts(side: Side, workflow: str, units: list[EntryUnit]) -> Parts:
     return collection.finish()
 
 
-def changes(previous: Parts, current: Parts, changed: set[str]) -> tuple[dict[EntryFile, Cause], set[str]]:
-    """The entry files whose parts differ between the two sides, each with its cause, and the language steps whose steps
-    differ; a part counts only when one of its files is among the changed files."""
-    def difference(before: dict[str, Part], now: dict[str, Part]) -> Cause | None:
+def changes(previous: Parts, current: Parts, changed: set[str]) -> tuple[dict[EntryFile, list[Cause]], dict[str, list[Cause]]]:
+    """The entry files whose parts differ between the two sides and the language steps whose steps differ, each with its
+    causes; a part counts only when one of its files is among the changed files."""
+    def differences(before: dict[str, Part], now: dict[str, Part]) -> list[Cause]:
+        found = []
         for label in list(now) + [label for label in before if label not in now]:
             if before.get(label) == now.get(label):
                 continue
             files = set((before.get(label) or now[label]).files) | set((now.get(label) or before[label]).files)
-            file = next((file for file in sorted(files) if file in changed), None)
-            if file is not None:
-                return Cause(file, f"{label} changed")
-        return None
+            found += [Cause(CHANGED_FILE, file, f"changed {label}") for file in sorted(files & changed)[:1]]
+        return found
 
-    selected: dict[EntryFile, Cause] = {}
-    for entry_file, now in current.entries.items():
-        cause = difference(previous.entries.get(entry_file, {}), now)
-        if cause is not None:
-            selected[entry_file] = cause
-    started = {language for language in set(current.languages) | set(previous.languages)
-               if difference(previous.languages.get(language, {}), current.languages.get(language, {})) is not None}
+    selected = {entry_file: causes for entry_file, now in current.entries.items() if (causes := differences(previous.entries.get(entry_file, {}), now))}
+    started = {language: causes for language in sorted(set(current.languages) | set(previous.languages))
+               if (causes := differences(previous.languages.get(language, {}), current.languages.get(language, {})))}
     return selected, started
 
 

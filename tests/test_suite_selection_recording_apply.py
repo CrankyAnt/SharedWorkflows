@@ -948,7 +948,7 @@ class SuiteListMoveTests(unittest.TestCase):
         # From then on a test file that the pattern matches runs from the push that adds it.
         code, line, entries = self.commit_and_select(fixture, files={self.NEW: ""})
         self.assertEqual((0, [self.NEW]), (code, entries))
-        self.assertIn(f"`{self.NEW}` runs on every change: no stored path list", line)
+        self.assertIn(f"`{self.NEW}`: inputs unknown: no stored path list", line)
 
     def test_glob_to_path_names_each_entry_file_and_drops_the_keys_of_the_file_that_is_none(self) -> None:
         before = self.with_helper(entry_durations={**self.DURATIONS, self.HELPER: 1.0})
@@ -962,7 +962,7 @@ class SuiteListMoveTests(unittest.TestCase):
         code, line, entries = self.commit_and_select(fixture, dict(fixture.suite("unit"), entries=[self.A, self.B, self.NEW],
                                                       entry_paths={**self.ENTRY_PATHS, self.NEW: [self.NEW]}))
         self.assertEqual((0, [self.NEW]), (code, entries))
-        self.assertIn(f"`{self.NEW}` is new in `suites.json`", line)
+        self.assertIn(f"`{self.NEW}`: `suites.json` adds the entry file", line)
 
     def test_the_two_moves_of_naming_run_and_record_nothing_in_a_suite_selected_as_a_whole_either(self) -> None:
         with_helper = sorted([*self.UNION, self.HELPER])
@@ -990,7 +990,7 @@ class SuiteListMoveTests(unittest.TestCase):
         fixture = self.fixture(before, {**self.TRACKED, self.NEW: ""})
         code, line, entries = self.commit_and_select(fixture, dict(before, entries=[self.A, self.B, self.NEW]))
         self.assertEqual((0, [self.NEW]), (code, entries))
-        self.assertIn(f"`{self.NEW}` runs on every change: no stored path list", line)
+        self.assertIn(f"`{self.NEW}`: inputs unknown: no stored path list", line)
 
     def test_renaming_a_path_entry_by_changing_entries_alone_runs_the_renamed_file_and_its_additions_complete_the_suite_list(self) -> None:
         before = self.per_entry([self.A, self.B])
@@ -998,7 +998,7 @@ class SuiteListMoveTests(unittest.TestCase):
         (fixture.root / self.B).unlink()
         code, line, entries = self.commit_and_select(fixture, dict(before, entries=[self.A, self.NEW]), files={self.NEW: ""})
         self.assertEqual((0, [self.NEW]), (code, entries), line)
-        self.assertIn(f"`{self.NEW}` runs on every change: no stored path list", line)
+        self.assertIn(f"`{self.NEW}`: inputs unknown: no stored path list", line)
         report = self.apply(fixture, {"suite": "unit", "create": False, "recorded_entries": [self.NEW],
                                       "entries": {self.NEW: reads([self.NEW, "lib/b.py"])}})
         self.assertIn(f"unit: removed the stored lists and the estimate of {self.B}: no entry names it", report)
@@ -1013,7 +1013,7 @@ class SuiteListMoveTests(unittest.TestCase):
                        lookup_directories=["checks"], entry_durations=self.DURATIONS)
         after = suite("unit", [self.A, self.B], entry_selection=True, entry_durations=self.DURATIONS)
         fixture = self.fixture(before)
-        self.assertEqual((0, "unit: run (runs on every change: no stored path list)", [self.A, self.B]), self.commit_and_select(fixture, after))
+        self.assertEqual((0, "unit: run (inputs unknown: no stored path list and 1 more cause)", [self.A, self.B]), self.commit_and_select(fixture, after))
         self.apply(fixture, {"suite": "unit", "create": True, "recorded_entries": [self.A, self.B],
                              "entries": {entry: reads(paths) for entry, paths in self.ENTRY_PATHS.items()}})
         self.assertEqual(dict(after, paths=self.UNION, entry_paths=self.ENTRY_PATHS), fixture.suite("unit"))
@@ -1034,7 +1034,7 @@ class SuiteListMoveTests(unittest.TestCase):
         after = suite("unit", [self.A, self.B], paths=self.UNION, directory_memberships=["lib"], setups=["deps"], extra_paths=["docs/**"],
                       entry_durations=self.SHORT)
         fixture = self.fixture(before)
-        self.assertEqual((0, "unit: run (its command, setups, operating system or selection per entry file in `suites.json` changed)", [self.A, self.B]),
+        self.assertEqual((0, "unit: run (`suites.json` changes the command, setups, operating system or selection per entry file of the suite)", [self.A, self.B]),
                          self.commit_and_select(fixture, after))
         # The suite's lists already hold the union of the lists of its entry files, so their reads add nothing.
         self.apply(fixture, {"suite": "unit", "create": False, "recorded_entries": [self.A, self.B], "reads": reads(self.UNION, memberships=["lib"])})

@@ -14,7 +14,10 @@ from collections.abc import Collection
 from dataclasses import dataclass
 from pathlib import Path
 
+from causes import CHANGED_FILE, Cause
 from suite_list import SuiteListError, is_ignore_file, revision_text
+
+FORCED = "was added and is matched by the ignore rules of the head commit"
 
 Patterns = dict[str, tuple[str, ...]]  # the patterns of each ignore file by its path, in their order
 
@@ -46,27 +49,26 @@ def ignore_state(root: Path, revision: str, tracked: Collection[str]) -> IgnoreS
     return IgnoreState(tuple(files.items()), tuple(sorted(matched_paths(files, tracked))))
 
 
-def affecting_change(before: IgnoreState, after: IgnoreState, tracked: Collection[str]) -> str | None:
+def affecting_change(before: IgnoreState, after: IgnoreState, tracked: Collection[str]) -> Cause | None:
     """Why going from one state to another can reveal or hide a file, or None when it only adds patterns without negation
     that match no path of ``tracked``, the paths tracked before or after the change."""
     old, new = dict(before.files), dict(after.files)
     added: Patterns = {}
     for path in sorted(old.keys() | new.keys()):
-        changed = f"the tracked ignore file `{path}` changed"
         extra = _added_patterns(old.get(path, ()), new.get(path, ()))
         if extra is None:
-            return f"{changed}: a pattern was removed or moved"
+            return Cause(CHANGED_FILE, path, "is a tracked ignore file: a pattern was removed or moved")
         negation = next((pattern for pattern in extra if pattern.startswith("!")), None)
         if negation is not None:
-            return f"{changed}: the negation `{negation}` was added"
+            return Cause(CHANGED_FILE, path, f"is a tracked ignore file: the negation `{negation}` was added")
         if extra:
             added[path] = extra
     # Git and the recording on Windows match without regard to case.
     hidden = matched_paths(added, tracked) | matched_paths(added, tracked, ignore_case=True)
     if hidden:
-        return f"the tracked ignore file `{next(iter(added))}` changed: an added pattern matches the tracked `{min(hidden)}`"
+        return Cause(CHANGED_FILE, next(iter(added)), f"is a tracked ignore file: an added pattern matches the tracked `{min(hidden)}`")
     forced = set(after.matched) - set(before.matched)
-    return f"the added `{min(forced)}` is matched by the ignore rules of the head commit" if forced else None
+    return Cause(CHANGED_FILE, min(forced), FORCED) if forced else None
 
 
 def matched_paths(files: Patterns, paths: Collection[str], *, ignore_case: bool = False) -> set[str]:

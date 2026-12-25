@@ -443,7 +443,7 @@ class ExtraExistenceSelectionTests(unittest.TestCase):
 
         for label, document in self.variants().items():
             parsed = suite_selection.parse_suite_list(json.dumps(document))
-            selection = suite_selection.every_suite(parsed, "test")
+            selection = suite_selection.every_suite(parsed)
             keys = []
             for files in ({"checks/one.py": "a"}, {"checks/one.py": "a", self.PATH: "b"}):
                 tree = reuse.Tree(files, suite_selection.matches)

@@ -43,6 +43,7 @@ class Outcome:
     stderr: str
     outputs: dict[str, str]
     summary: str
+    document: dict | None = None  # the plan document that the plan command stored
 
     @property
     def plan(self) -> dict:
@@ -112,11 +113,16 @@ class PipelineFixture(unittest.TestCase):
         return git(self.repository, "rev-parse", "HEAD")
 
     def arguments(self, command: str, *arguments: str) -> tuple[list[str], Path, Path]:
-        outputs, summary = self.directory / "github-output", self.directory / "summary.md"
-        for path in (outputs, summary):
+        outputs, summary, document = self.directory / "github-output", self.directory / "summary.md", self.directory / "ci-plan.json"
+        for path in (outputs, summary, document):
             path.unlink(missing_ok=True)
-        options = ["--root", str(self.repository), "--schemas", str(self.schemas), "--github-output", str(outputs)] if command == "plan" else []
+        options = ["--root", str(self.repository), "--schemas", str(self.schemas), "--github-output", str(outputs), "--output", str(document)] if command == "plan" else []
         return [command, *options, "--summary", str(summary), *arguments], outputs, summary
+
+    def outcome(self, status: int, stdout: str, stderr: str, outputs: Path, summary: Path) -> Outcome:
+        document = self.directory / "ci-plan.json"
+        return Outcome(status, stdout, stderr, read_outputs(outputs), summary.read_text(encoding="utf-8") if summary.exists() else "",
+                       json.loads(document.read_text(encoding="utf-8")) if document.exists() else None)
 
     def run_program(self, command: str, *arguments: str) -> Outcome:
         """Run a command of the plan program in this process, through its command line."""
@@ -124,13 +130,13 @@ class PipelineFixture(unittest.TestCase):
         stdout, stderr = io.StringIO(), io.StringIO()
         with redirect_stdout(stdout), redirect_stderr(stderr):
             status = plan_program.main(argv)
-        return Outcome(status, stdout.getvalue(), stderr.getvalue(), read_outputs(outputs), summary.read_text(encoding="utf-8") if summary.exists() else "")
+        return self.outcome(status, stdout.getvalue(), stderr.getvalue(), outputs, summary)
 
     def start_program(self, command: str, *arguments: str) -> Outcome:
         """Start the plan program as a process of its own."""
         argv, outputs, summary = self.arguments(command, *arguments)
         completed = subprocess.run([sys.executable, str(SCRIPT), *argv], capture_output=True, text=True, encoding="utf-8")
-        return Outcome(completed.returncode, completed.stdout, completed.stderr, read_outputs(outputs), summary.read_text(encoding="utf-8") if summary.exists() else "")
+        return self.outcome(completed.returncode, completed.stdout, completed.stderr, outputs, summary)
 
     def plan(self, *arguments: str) -> Outcome:
         return self.run_program("plan", *arguments)

@@ -278,6 +278,126 @@ class MeasurementPlanMetricsTests(MeasurementFixture):
         self.assertIn("`python-test`", outcome.summary)
 
 
+def durations(suite: str, seconds: dict[str, float]) -> dict:
+    """The document that a shard's recording step uploads with the times of its entry files."""
+    return {"suites": [{"suite": suite, "create": False, "recorded_entries": [], "durations": seconds}]}
+
+
+class MeasurementAvoidableWorkTests(MeasurementFixture):
+    """The count of avoidable work in number and measured seconds, per repository and per cause."""
+
+    FILE = [{"kind": "changed-file", "file": "src/a.py", "why": "matches `src/**`"}]
+    UNKNOWN = [{"kind": "unknown-inputs", "why": "no stored path list"}]
+    MOVED = [{"kind": "moved-digest", "digest": "platform:linux"}]
+    OLDER = {"passed-under-other-digests": {"run": 7, "digests": ["platform:linux"]}}
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.consumer = self.stand_in.repository(CONSUMER)
+        self.store = self.directory / "store.json"
+
+    def plan(self, units: dict[str, dict] | None = None, parts: dict[str, dict] | None = None, **fields) -> dict:
+        """A plan document that names every cause, whose units are those of the per-entry suite ``unit`` on one Linux shard."""
+        rows = {f"unit:{name}": {"estimate": 500.0} | row for name, row in (units or {}).items()}
+        always = {"repository-hygiene": {"run": True, "causes": [{"kind": "always"}]}}
+        return {"format": 2, "version": 1, "event": "pull_request", "run-attempt": 1, "commits": {"from": "a" * 40, "to": "b" * 40}, "lookup": None,
+                "moved-digests": {"commit": "a" * 40, "run": 7, "digests": {}}, "parts": always | (parts or {}), "units": rows, "departures": [],
+                "shards": [{"shard": 1, "estimate": 1.0, "entries": [{"suite": "unit", "entry": name} for name, row in (units or {}).items() if row["run"]]}]} | fields
+
+    def row(self, causes: list[dict], **fields) -> dict:
+        return {"run": True, "causes": causes, "key": "c" * 64} | fields
+
+    def job(self, name: str, seconds: int) -> dict:
+        return {"name": f"ci / {name}", "status": "completed", "conclusion": "success", "started_at": "2026-03-20T10:00:10Z",
+                "completed_at": f"2026-03-20T10:00:{10 + seconds}Z"}
+
+    def run_of(self, plan: dict | None, seconds: dict[str, float] | None = None, *, minute: int = 0, **fields) -> None:
+        recordings = {"recording-entry-times-linux-shard-1": (durations("unit", seconds), f"2026-03-20T10:{minute + 1:02}:00Z")} if seconds else None
+        self.consumer.add_run(f"2026-03-20T10:{minute:02}:00Z", verdict_completed_at=f"2026-03-20T10:{minute + 2:02}:00Z", plan=plan, recordings=recordings, **fields)
+
+    def measured(self, *arguments: str) -> tuple[dict, str]:
+        outcome = self.run_measurement("measure", "--own-repository", MANAGEMENT, "--store-out", str(self.store), *arguments)
+        self.assertEqual(0, outcome.status, outcome.stderr)
+        assert outcome.report is not None
+        return outcome.report["repositories"][CONSUMER]["avoidable_work"], outcome.stdout
+
+    def test_a_running_unit_counts_under_the_cause_that_makes_it_avoidable_with_its_recorded_seconds(self) -> None:
+        reused = {"run": False, "reused": True, "reused-run": 7, "causes": self.FILE}
+        cases = {
+            "a changed input": (self.row(self.FILE), {}, None),
+            "a pass that only a moved digest keeps away": (self.row(self.FILE, **self.OLDER), {}, "moved `platform:linux`"),
+            "a moved digest alone, since the last passed commit": (self.row(self.MOVED), {}, "moved `platform:linux`"),
+            "a moved digest alone, since another commit": (self.row(self.MOVED), {"commits": {"from": "d" * 40, "to": "b" * 40}}, None),
+            "a moved digest and a changed input": (self.row(self.MOVED + self.FILE), {}, None),
+            "unknown inputs": (self.row(self.UNKNOWN), {}, "unknown inputs"),
+            "unknown inputs and a changed input": (self.row(self.UNKNOWN + self.FILE), {}, None),
+            "no last passed commit": (self.row([{"kind": "no-last-passed-commit"}]), {}, None),
+            "a full recording": (self.row([{"kind": "full-recording"}]), {}, None),
+        }
+        for label, (row, fields, cause) in cases.items():
+            with self.subTest(case=label):
+                self.consumer = self.stand_in.repository(CONSUMER)
+                self.run_of(self.plan({"test_a.py": row, "test_b.py": self.row(self.FILE), "test_c.py": reused}, **fields), {"test_a.py": 30.0, "test_b.py": 10.0})
+                work, _ = self.measured()
+                self.assertEqual({"checks": 2, "seconds": 40.0, "unmeasured": 0}, work["checks"])
+                self.assertEqual({cause: {"checks": 1, "seconds": 30.0, "unmeasured": 0}} if cause else {}, work["causes"])
+                self.assertEqual(0.75 if cause else 0.0, work["share"])
+
+    def test_a_part_counts_with_the_seconds_of_its_jobs_and_checks_that_share_a_job_only_when_all_are_avoidable(self) -> None:
+        folded = {"run": False, "combined-into": "python-test"}
+        self.run_of(self.plan(parts={
+            "dotnet-test": self.row(self.UNKNOWN),
+            "python-test": self.row(self.MOVED), "python-verify": folded | {"causes": self.MOVED},
+            "powershell-test": {"run": True, "reason": "selected 2 of 3 scripts", "scripts": {
+                "a.ps1": self.row(self.UNKNOWN), "b.ps1": self.row(self.FILE), "c.ps1": {"run": False, "reason": "none"}}},
+            "node-test": self.row(self.FILE),
+        }), extra_jobs=[self.job("dotnet-test (a)", 10), self.job("dotnet-test (b / c)", 5), self.job("python-test (., 3.14)", 20), self.job("powershell-test", 8)])
+        work, _ = self.measured()
+        self.assertEqual({"checks": 6, "seconds": 43.0, "unmeasured": 1}, work["checks"], "node-test has no job to time")
+        self.assertEqual({"unknown inputs": {"checks": 2, "seconds": 15.0, "unmeasured": 1}, "moved `platform:linux`": {"checks": 2, "seconds": 20.0, "unmeasured": 0}},
+                         work["causes"])
+
+    def test_an_entry_file_without_a_recorded_time_counts_as_unmeasured_and_not_with_its_estimate(self) -> None:
+        self.run_of(self.plan({"test_a.py": self.row(self.UNKNOWN), "test_b.py": self.row(self.UNKNOWN)}), {"test_a.py": 30.0})
+        self.assertEqual({"unknown inputs": {"checks": 2, "seconds": 30.0, "unmeasured": 1}}, self.measured()[0]["causes"])
+
+    def test_every_check_of_a_second_run_of_the_same_push_is_avoidable_and_a_manual_re_run_counts_nothing(self) -> None:
+        def landing(event: str, commit: str) -> dict:
+            return self.plan({"test_a.py": self.row(self.FILE)}, event=event, commits={"from": "a" * 40, "to": commit * 40})
+
+        for minute, (event, commit) in enumerate((("push", "1"), ("push", "1"), ("push", "2"), ("repository_dispatch", "2"), ("pull_request", "3"), ("pull_request", "3"))):
+            self.run_of(landing(event, commit), {"test_a.py": 5.0}, minute=minute, event=event)
+        self.run_of(landing("push", "4"), {"test_a.py": 5.0}, minute=9, event="push", run_attempt=2, attempt_1={"verdict_completed_at": "2026-03-20T10:11:00Z"})
+        work, _ = self.measured()
+        self.assertEqual({"second run of the same event": {"checks": 1, "seconds": 5.0, "unmeasured": 0}}, work["causes"])
+        self.assertEqual((7, 7), (work["judged_runs"], work["checks"]["checks"]))
+
+    def test_a_run_whose_plan_names_no_causes_is_not_judged_beside_the_judged_ones(self) -> None:
+        old = {"version": 1, "parts": {"python-test": {"run": True, "reason": "inputs unknown"}}, "units": {"unit": {"run": True, "reason": "changed"}},
+               "shards": [{"shard": 1, "estimate": 5.0}], "departures": []}
+        self.run_of(old)
+        self.run_of(None, minute=1)
+        work, printed = self.measured()
+        self.assertEqual((0, 2, None, {}), (work["judged_runs"], work["not_judged_runs"], work["share"], work["causes"]))
+        self.assertIn("| 2 runs not judged |", printed)
+        self.run_of(self.plan({"test_a.py": self.row(self.UNKNOWN)}), {"test_a.py": 5.0}, minute=2)
+        work, printed = self.measured()
+        self.assertEqual((1, 2, 1.0), (work["judged_runs"], work["not_judged_runs"], work["share"]))
+        self.assertIn("100.0% of measured seconds (1 in 5s; all checks: 1 in 5s); unknown inputs: 1 in 5s; 2 runs not judged", printed)
+
+    def test_the_counts_outlive_the_plan_and_open_no_issue(self) -> None:
+        self.run_of(self.plan({"test_a.py": self.row(self.UNKNOWN)}), {"test_a.py": 5.0})
+        before, _ = self.measured()
+        for artifact in self.consumer.artifacts[1000]:
+            artifact["expired"] = True
+        after, _ = self.measured("--store-in", str(self.store), "--now", "2026-04-15T12:00:00Z")
+        self.assertEqual((1.0, before), (before["share"], after))
+        report = self.run_measurement("report", "--store", str(self.store), "--now", "2026-05-20T12:00:00Z", "--window-days", "90").report
+        assert report is not None
+        self.assertEqual(before, report["repositories"][CONSUMER]["avoidable_work"])
+        self.assertEqual([], [write.path for write in self.stand_in.writes])
+
+
 class MeasurementMissIssueTests(MeasurementFixture):
     NO_TESTS_PLAN = {
         "version": 1,
@@ -1492,7 +1612,7 @@ class MeasurementStoreDiscoveryAndMigrationTests(MeasurementFixture):
         self.assertEqual(1, outcome.report["repositories"][CONSUMER]["no_tests_runs"])
         saved = json.loads(store_out.read_text(encoding="utf-8"))
         self.assertEqual(1, saved["schema_version"])
-        self.assertEqual(2, saved["repositories"][CONSUMER]["records"][str(recent_id)]["judge_version"])
+        self.assertEqual(3, saved["repositories"][CONSUMER]["records"][str(recent_id)]["judge_version"])
         self.assertNotIn("extra_legacy_field", saved["repositories"][CONSUMER]["records"][str(recent_id)])
         # Older run (45 days old) was NOT re-fetched and kept judge_version=0.
         self.assertEqual(0, saved["repositories"][CONSUMER]["records"]["500"]["judge_version"])

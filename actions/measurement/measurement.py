@@ -39,6 +39,7 @@ for _folder in (_SUITE_SELECTION_DIR, _SCRIPT_DIR):
     if _folder not in sys.path:
         sys.path.insert(0, _folder)
 
+from avoidable_work import WorkTotals, judge_work, names_causes, second_runs  # noqa: E402
 from landing_lookup import RUNS_PER_PAGE, CommitVerdict, default_branch_commit, listed, newest_verdict  # noqa: E402
 from measurement_api import (  # noqa: E402
     API_TIMEOUT,
@@ -98,6 +99,8 @@ THREE_MINUTE_SECONDS = 180.0
 THREE_MINUTE_TARGET = 0.99
 ONE_MINUTE_SECONDS = 60.0
 PLAN_ARTIFACT_NAME = "ci-plan"
+# The artifacts in which the recording step of each shard uploads the seconds of its entry files, with or without additions.
+ENTRY_TIMES_ARTIFACT_PATTERN = re.compile(r"recording-(?:additions|entry-times)-(?:linux|windows)-shard-\d+")
 INPUTS_UNKNOWN_REASON = "inputs unknown"
 TEST_PARTS = frozenset({"python-test", "dotnet-test", "node-test", "powershell-test"})
 # The part whose tests are its units: it runs for a language step alone too, so its test units decide.
@@ -303,6 +306,34 @@ def read_plan_artifact(
     if artifact is None or not isinstance(artifact.get("id"), int):
         return None
     return _download_plan_zip(api, repository, artifact["id"])
+
+
+def read_entry_seconds(api: Api, repository: str, run_id: int, max_created_at: datetime.datetime) -> dict[tuple[str, str], float]:
+    """The recorded seconds of each entry file that passed in the first attempt of ``run_id``, by suite and path."""
+    found: dict[tuple[str, str], float] = {}
+    for item in api.pages(f"repos/{repository}/actions/runs/{run_id}/artifacts", "artifacts", allow_missing=True) or ():
+        if item.get("expired") or not ENTRY_TIMES_ARTIFACT_PATTERN.fullmatch(str(item.get("name"))) or moment(item["created_at"]) > max_created_at:
+            continue
+        raw = api.get_bytes(f"repos/{repository}/actions/artifacts/{item['id']}/zip")
+        try:
+            document = extract_json_from_zip(raw, "additions.json", error_type=ValueError) if raw else {}
+        except ValueError:
+            continue
+        for suite in document.get("suites", ()) if isinstance(document, dict) else ():
+            found.update({(suite["suite"], entry): float(seconds) for entry, seconds in suite.get("durations", {}).items()})
+    return found
+
+
+def part_job_seconds(jobs: list[dict]) -> dict[str, float]:
+    """The summed seconds of the jobs of each part. A job is named after its part, with its project in brackets when the
+    part has several."""
+    found: dict[str, float] = {}
+    for job in jobs:
+        started, completed = job.get("started_at"), job.get("completed_at")
+        if job.get("status") == "completed" and job.get("conclusion") != "skipped" and started and completed:
+            part = str(job["name"]).partition(" / ")[2].partition(" (")[0]
+            found[part] = found.get(part, 0.0) + max(0.0, (moment(completed) - moment(started)).total_seconds())
+    return found
 
 
 def plan_selects_no_tests(plan: dict) -> bool:
@@ -699,6 +730,7 @@ def _mark_non_verdict_terminal(record: dict, state: RecordState, now: datetime.d
     record["unknown_input_parts"] = []
     record["fixed_cost_outcome"] = None
     record["fixed_cost_sample"] = None
+    record["work"] = None
     record["judged_at"] = format_moment(now)
     record["judge_version"] = JUDGE_VERSION
     return record
@@ -787,6 +819,8 @@ def judge_record(
     fallbacks = (plan_fallbacks(plan) if plan is not None else {}) | storing_fallbacks(verdict)
     unknown_parts = sorted(plan_unknown_input_parts(plan)) if plan is not None else []
     outcome, sample = fixed_cost_of_run(created_at, verdict, jobs or [], plan)
+    entry_seconds = (read_entry_seconds(api, repository, run_id, completed_at)
+                     if plan is not None and names_causes(plan) and any(unit["run"] for unit in plan.get("units", {}).values()) else {})
 
     updated["state"] = RecordState.VERDICT.value
     updated["verdict_completed_at"] = str(verdict["completed_at"])
@@ -797,6 +831,7 @@ def judge_record(
     updated["unknown_input_parts"] = unknown_parts
     updated["fixed_cost_outcome"] = outcome.value
     updated["fixed_cost_sample"] = sample.to_dict() if sample is not None else None
+    updated["work"] = judge_work(plan, part_job_seconds(jobs or []), entry_seconds)
     updated["judged_at"] = format_moment(now)
     updated["judge_version"] = JUDGE_VERSION
     return updated
@@ -875,6 +910,7 @@ class RepositoryMetrics:
     fixed_cost_samples: list[FixedCostSample] = field(default_factory=list)
     non_shard_decided_runs: int = 0
     fixed_cost_unmatched_runs: int = 0
+    work: WorkTotals = field(default_factory=WorkTotals)
 
     @property
     def within_3m_share(self) -> float | None:
@@ -928,6 +964,7 @@ class RepositoryMetrics:
             },
             "fallbacks": dict(sorted(self.fallbacks.items())),
             "unknown_input_parts": sorted(self.unknown_input_parts),
+            "avoidable_work": self.work.document(),
         }
 
 
@@ -984,7 +1021,9 @@ def metrics_from_store_repo(
     judge_versions: set[int] = set()
     rejudge_cutoff = window.now - datetime.timedelta(days=CI_PLAN_RETENTION_DAYS)
 
-    for record in repo_entry.get("records", {}).values():
+    records = repo_entry.get("records", {})
+    repeated = second_runs(list(records.values()))
+    for record in records.values():
         created_at = moment(record["created_at"])
         if created_at < window.cutoff or created_at > window.now:
             continue
@@ -1014,6 +1053,7 @@ def metrics_from_store_repo(
             duration = float(record["duration_seconds"])
             metrics.verdict_runs += 1
             metrics.durations.append(duration)
+            metrics.work.add(record.get("work"), second_run=record["run_id"] in repeated)
             if duration <= THREE_MINUTE_SECONDS:
                 metrics.within_3m_count += 1
             if record.get("plan_found"):
@@ -1137,22 +1177,23 @@ def report_markdown(
         lines.append("No consumer repositories were measured.")
         return "\n".join(lines) + "\n"
     lines += [
-        f"| Repository | Coverage | Verdict runs | Within 3 min (target 99%) | No-tests median (target 1 min) | Fixed cost p95 (assumed {thresholds.assumed_fixed_cost:.0f}s) | Fallbacks by reason | Parts with unknown inputs |",
-        "| --- | --- | ---: | --- | --- | --- | --- | --- |",
+        f"| Repository | Coverage | Verdict runs | Within 3 min (target 99%) | No-tests median (target 1 min) | Fixed cost p95 (assumed {thresholds.assumed_fixed_cost:.0f}s) | Avoidable work | Fallbacks by reason | Parts with unknown inputs |",
+        "| --- | --- | ---: | --- | --- | --- | --- | --- | --- |",
     ]
     for item in results:
         if item.error is not None:
             reason = item.error.replace("\n", " ").replace("|", "/")
-            lines.append(f"| `{item.repository}` | error | n/a | could not be measured: {reason} | n/a | n/a | none | none |")
+            lines.append(f"| `{item.repository}` | error | n/a | could not be measured: {reason} | n/a | n/a | n/a | none | none |")
             continue
         if not item.has_workflow:
-            lines.append(f"| `{item.repository}` | no workflow | n/a | no `{workflow}` workflow | n/a | n/a | none | none |")
+            lines.append(f"| `{item.repository}` | no workflow | n/a | no `{workflow}` workflow | n/a | n/a | n/a | none | none |")
             continue
         lines.append(
             f"| `{item.repository}` | {item.coverage.format_cell(show_judge_versions=show_judge_versions)} | {item.verdict_runs} "
             f"| {format_share(item.within_3m_share, item.within_3m_count, item.verdict_runs)} "
             f"| {format_median(item.no_tests_median_seconds, len(item.no_tests_durations))} "
             f"| {format_fixed_cost(item, thresholds.language_step_allowance)} "
+            f"| {item.work.text} "
             f"| {format_fallbacks(item.fallbacks)} | {format_unknown_inputs(item.unknown_input_parts)} |"
         )
     return "\n".join(lines) + "\n"

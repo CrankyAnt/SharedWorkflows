@@ -129,7 +129,7 @@ FIXTURE_SUITES = {
 }
 
 
-DELTA_REASON = "runs on every change: no stored path list"
+DELTA_REASON = "inputs unknown: no stored path list"
 
 
 class FixtureRepositoryTests(unittest.TestCase):

@@ -413,7 +413,7 @@ class CiDefinitionTests(FixtureTemplateTests):
                     code = suite_selection.main(["select", "--root", str(self.root), "--suites", str(self.root / "checks" / "suites.json"),
                                                  "--workflow", workflow, "--changed-file", "checks/suites.json"])
                 self.assertEqual(code, 0)
-                self.assertIn("alpha: run (every suite runs: `checks/suites.json` matches the always-run pattern `checks/suites.json`)", output.getvalue())
+                self.assertIn("alpha: run (`checks/suites.json` matches the always-run pattern `checks/suites.json`)", output.getvalue())
         self.assertEqual(suite_selection.workflow_path("owner/repo/.github/workflows/validation.yml@refs/heads/main"), ".github/workflows/validation.yml")
 
     def test_an_unreadable_calling_workflow_fails_the_command_without_selecting_suites(self) -> None:
@@ -762,7 +762,7 @@ class WorkflowStepRuleTests(FixtureTemplateTests):
     def test_a_change_inside_one_suite_s_gated_step_runs_that_suite_and_not_the_others(self) -> None:
         head = self.head_after(VALIDATE_WORKFLOW.replace("python -m unittest checks.beta -v", "python -m unittest checks.beta -v --locals"))
         decisions = self.decisions(head)
-        self.assertEqual(decisions["beta"], "run (its step in `.github/workflows/validate.yml` changed)")
+        self.assertEqual(decisions["beta"], "run (`.github/workflows/validate.yml` changed in a step of this suite)")
         self.assertTrue(decisions["alpha"].startswith("skip"), decisions["alpha"])
         self.assertTrue(decisions["gamma"].startswith("skip"), decisions["gamma"])
         self.assertTrue(decisions["delta"].startswith("run"), "the every-change suite runs as always")
