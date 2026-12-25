@@ -1,0 +1,48 @@
+{
+  "description": "The builds of one or more .NET projects or solutions that have no tests: dotnet build with an SDK that matches the version the project names. The part runs no test and no program. Projects with the same sdk-version and runner-label share one job and its time limit; a project that fails stops no other. Invented example: {\"projects\": [{\"sdk-version\": \"10.0.x\", \"project\": \"tools/Shop.Server/Shop.Server.csproj\"}, {\"sdk-version\": \"10.0.x\", \"project\": \"tools/Shop.Import/Shop.Import.csproj\", \"configuration\": \"Release\"}], \"paths\": [\"src/\", \"tools/\"]}.",
+  "configuration": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["projects"],
+    "properties": {
+      "projects": {
+        "description": "The projects or solutions that are built, each with its own result; the smallest form is one item that names its sdk-version and its project.",
+        "type": "array",
+        "minItems": 1,
+        "uniqueItems": true,
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["sdk-version", "project"],
+          "properties": {
+            "sdk-version": {
+              "description": "The .NET SDK version that actions/setup-dotnet installs and that builds the project. The project fails when a global.json at or above it selects another SDK.",
+              "$ref": "#/$defs/dotnet-sdk-version"
+            },
+            "project": {
+              "description": "The project or the solution that is built, as a path relative to the repository root.",
+              "$ref": "#/$defs/relative-path"
+            },
+            "configuration": {
+              "description": "The MSBuild configuration used to build the project, such as Release or a configuration defined by the project, as one literal value. Without it, the project or SDK supplies the default.",
+              "type": "string",
+              "minLength": 1,
+              "pattern": "\\S"
+            },
+            "msbuild-properties": {
+              "description": "MSBuild properties passed to the build. Each value is a literal string. An item with configuration cannot also set the Configuration property.",
+              "type": "object",
+              "propertyNames": {"pattern": "^[A-Za-z_][A-Za-z0-9_-]*(?![\\s\\S])"},
+              "additionalProperties": {"type": "string"}
+            },
+            "runner-label": {
+              "description": "The label of the GitHub-hosted runner that builds the project. Without it, ubuntu-26.04.",
+              "$ref": "#/$defs/runner-label"
+            }
+          }
+        }
+      },
+      "paths": {"$ref": "#/$defs/paths"}
+    }
+  }
+}

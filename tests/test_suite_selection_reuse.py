@@ -237,7 +237,7 @@ class SharedDigestTests(unittest.TestCase):
                 for name in ("actionlint", "gitleaks", "shellcheck", "zizmor")},
             "python": {name: {"requirement": name, "version": "1.0.0", "build": [], "packages": {name: {"version": "1.0.0", "sha256": ["c" * 64]}}}
                        for name in ("mypy", "reuse", "ruff")}}
-    PART_FILES = ("dotnet-test/dotnet_test.py", "dotnet-verify/dotnet_verify.py", "fs25-verify/verify.py", "node-test/node_test.py",
+    PART_FILES = ("dotnet-build/dotnet_build.py", "dotnet-test/dotnet_test.py", "dotnet-test/msbuild.py", "dotnet-verify/dotnet_verify.py", "fs25-verify/verify.py", "node-test/node_test.py",
                   "powershell-test/action.yml", "python-tests/python_tests.py", "pipeline/plan.py", "pipeline/release.py", "hygiene-checks/action.yml")
     TIMEOUTS = {"plan": 5, "verdict": 5, "dotnet-test": 10, "node-test": 10}
     SETUPS = {"python-3.14": {"version": "3.14.0"}}
@@ -423,6 +423,7 @@ class SharedDigestTests(unittest.TestCase):
                 "      - name: Relative links in tracked Markdown\n        id: links\n        run: links\n"
                 "      - name: Run the hygiene checks\n        id: hygiene-checks\n        uses: $/actions/hygiene-checks\n\n"
                 "  custom:\n    needs: plan\n    steps:\n      - run: bash -- \"$SCRIPT\"\n\n"
+                "  dotnet-build:\n    needs: plan\n    steps:\n      - uses: $/actions/dotnet-build\n\n"
                 "  dotnet-test:\n    needs: plan\n    steps:\n      - uses: $/actions/dotnet-test\n\n"
                 "  dotnet-verify:\n    needs: plan\n    steps:\n      - uses: $/actions/dotnet-verify\n\n"
                 "  fs25-verify:\n    needs: plan\n    steps:\n      - uses: $/actions/fs25-verify\n\n"
@@ -431,7 +432,7 @@ class SharedDigestTests(unittest.TestCase):
                 "  python-test:\n    needs: plan\n    steps:\n      - uses: $/actions/python-tests\n\n"
                 "  python-verify:\n    needs: plan\n    steps:\n      - uses: $/actions/python-tests\n\n"
                 "  repository-hygiene:\n    needs: plan\n    steps:\n      - run: hygiene\n")
-    PARTS = ("part:custom", "part:dotnet-test", "part:dotnet-verify", "part:fs25-verify", "part:node-test", "part:powershell-test",
+    PARTS = ("part:custom", "part:dotnet-build", "part:dotnet-test", "part:dotnet-verify", "part:fs25-verify", "part:node-test", "part:powershell-test",
              "part:python-test", "part:python-verify")
     HYGIENE = ("hygiene:actionlint", "hygiene:markdown", "hygiene:packages", "hygiene:reuse", "hygiene:zizmor", "hygiene:zizmor-policy")
 
@@ -451,7 +452,7 @@ class SharedDigestTests(unittest.TestCase):
         first = self.taken()
         for key in self.PARTS:
             self.assertIn(key, first)
-        for part, filename in (("dotnet-test", "dotnet_test.py"), ("dotnet-verify", "dotnet_verify.py"), ("fs25-verify", "verify.py"), ("powershell-test", "action.yml")):
+        for part, filename in (("dotnet-build", "dotnet_build.py"), ("dotnet-test", "dotnet_test.py"), ("dotnet-verify", "dotnet_verify.py"), ("fs25-verify", "verify.py"), ("powershell-test", "action.yml")):
             with self.subTest(part=part):
                 script = self.shared_folder / part / filename
                 original = script.read_bytes()

@@ -28,27 +28,17 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import re
 import shutil
-import subprocess
 import sys
 import tempfile
 import xml.etree.ElementTree as ElementTree
 from pathlib import Path
 
-ENVIRONMENT = {"DOTNET_NOLOGO": "1", "DOTNET_CLI_TELEMETRY_OPTOUT": "1"}
-PROPERTY_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*")
-# Escape MSBuild syntax, property separators, quotes and whitespace before the SDK parses the argument.
-PROPERTY_ESCAPES = {code: f"%{code:02X}" for code in (*range(33), 127, *map(ord, "%$@();?*,=\"'\\"))}
+from msbuild import is_repository_file, property_options, run
 
 
 def error(message: str) -> None:
     print(f"::error title=dotnet-test::{message}", file=sys.stderr, flush=True)
-
-
-def run(dotnet: str, arguments: list[str], root: Path) -> int:
-    print("+ dotnet " + " ".join(arguments), flush=True)
-    return subprocess.run([dotnet, *arguments], cwd=root, env={**os.environ, **ENVIRONMENT}, check=False).returncode
 
 
 def executed_tests(results: Path) -> tuple[int, list[str]]:
@@ -75,8 +65,7 @@ def run_console_program(dotnet: str, root: Path, project: str, build_options: li
 
 
 def build_and_test(root: Path, project: str, console_runner: bool, build_options: list[str]) -> int:
-    path = (root / project).resolve()
-    if not path.is_file() or not path.is_relative_to(root):
+    if not is_repository_file(root, project):
         error(f"the project {project} is no file of the repository")
         return 2
     dotnet = shutil.which("dotnet")
@@ -114,14 +103,7 @@ def msbuild_options(raw: str, configuration: str) -> list[str]:
         properties = json.loads(raw) if raw else {}
     except json.JSONDecodeError as problem:
         raise ValueError("msbuild-properties must be a JSON object of string values") from problem
-    if not isinstance(properties, dict) or any(not PROPERTY_NAME.fullmatch(name) or not isinstance(value, str) for name, value in properties.items()):
-        raise ValueError("msbuild-properties must be a JSON object with valid MSBuild property names and string values")
-    names = {name.lower() for name in properties}
-    if len(names) != len(properties):
-        raise ValueError("msbuild-properties sets a property twice (names are case-insensitive)")
-    if configuration and "configuration" in names:
-        raise ValueError("the Configuration property cannot be set with configuration")
-    return [f"--property:{name}={value.translate(PROPERTY_ESCAPES)}" for name, value in properties.items()]
+    return property_options(properties, configuration)
 
 
 def build_parser() -> argparse.ArgumentParser:

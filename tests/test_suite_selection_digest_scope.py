@@ -21,7 +21,7 @@ class SharedDigestScopeTests(unittest.TestCase):
     """What the registration in digests.py covers on a committed copy of the shared CI's part folders."""
 
     PARTS = ("recording", "suite-selection", "python-language-step", "repository-hygiene", "hygiene-checks", "pipeline",
-             "dotnet-test", "dotnet-verify", "fs25-verify", "node-test", "powershell-test", "python-tests")
+             "dotnet-build", "dotnet-test", "dotnet-verify", "fs25-verify", "node-test", "powershell-test", "python-tests")
 
     # Files and pins that the digests of the real tree cover, by digest. A renamed file that a registration still names
     # leaves its digest without an error.
@@ -40,7 +40,8 @@ class SharedDigestScopeTests(unittest.TestCase):
                             "actions/python-language-step/action.yml", "actions/python-language-step/python_language_step.py",
                             "actions/repository-hygiene/install_tools.py", "actions/repository-hygiene/pins.py", "pins:python/mypy", "pins:python/ruff"},
         "part:custom": {"actions/pipeline/schema/v1/setups.json"},
-        "part:dotnet-test": {"actions/dotnet-test/dotnet_test.py"},
+        "part:dotnet-build": {"actions/dotnet-build/dotnet_build.py", "actions/dotnet-test/msbuild.py"},
+        "part:dotnet-test": {"actions/dotnet-test/dotnet_test.py", "actions/dotnet-test/msbuild.py"},
         "part:dotnet-verify": {"actions/dotnet-verify/dotnet_verify.py"},
         "part:fs25-verify": {".github/workflows/pipeline.yml#jobs.fs25-verify", "actions/pipeline/timeouts.json#fs25-verify",
                              "actions/fs25-verify/verify.py", "actions/repository-hygiene/action.yml"},

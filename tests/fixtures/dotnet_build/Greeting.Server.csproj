@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- The fixture project without tests on which this repository's pipeline runs the part dotnet-build. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+    <!-- The SDK derives a compilation symbol from the configuration, and the second item's name is no valid symbol. -->
+    <DisableImplicitConfigurationDefines>true</DisableImplicitConfigurationDefines>
+  </PropertyGroup>
+
+  <!-- The build itself checks what the part promises, since the part runs neither a test nor the program. -->
+  <Target Name="CheckTheBuild" BeforeTargets="BeforeBuild">
+    <Error Condition="!$(NETCoreSdkVersion.StartsWith('10.0.'))" Text="The SDK $(NETCoreSdkVersion) builds the project, and sdk-version names 10.0.x." />
+    <Error Condition="'$(UnexpectedProperty)' != ''" Text="A literal value set another property." />
+    <Error Condition="Exists('built.txt')" Text="An earlier build left its output in the checkout." />
+  </Target>
+  <Target Name="LeaveOutput" AfterTargets="Build">
+    <WriteLinesToFile File="built.txt" Lines="$(Configuration)" />
+  </Target>
+</Project>

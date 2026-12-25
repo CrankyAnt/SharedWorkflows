@@ -2,6 +2,7 @@
   "plan": 10,
   "repository-hygiene": 10,
   "custom": 10,
+  "dotnet-build": 10,
   "dotnet-test": 10,
   "dotnet-verify": 10,
   "fs25-verify": 5,

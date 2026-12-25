@@ -1,7 +1,7 @@
 """Text contract of the project parts of the pipeline: each is a job with read rights only that runs once per configured
-project, takes its values from the plan and runs a shared step of the pipeline's own revision, and none is a reusable
-workflow of its own; the pipeline reaches one reusable workflow, the suite jobs. Each project part is one entry of
-``PARTS``, and every check that applies to each part iterates over it."""
+project, or for dotnet-build once per group of projects, takes its values from the plan and runs a shared step of the
+pipeline's own revision, and none is a reusable workflow of its own; the pipeline reaches one reusable workflow, the
+suite jobs. Each project part is one entry of ``PARTS``, and every check that applies to each part iterates over it."""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ PIPELINE = REPOSITORY_ROOT / PIPELINE_PATH
 SURFACE = REPOSITORY_ROOT / "actions" / "repository-hygiene" / "shared-surface.json"
 CATALOGUE = REPOSITORY_ROOT / "catalogue.json"
 FRAGMENTS = REPOSITORY_ROOT / "actions" / "pipeline" / "schema" / "v1" / "parts"
-PYTHON_VERIFY, PYTHON_TEST, DOTNET_TEST, NODE_TEST = "python-verify", "python-test", "dotnet-test", "node-test"
+PYTHON_VERIFY, PYTHON_TEST, DOTNET_BUILD, DOTNET_TEST, NODE_TEST = "python-verify", "python-test", "dotnet-build", "dotnet-test", "node-test"
 # The one setting that names a cache and is allowed: it switches off the cache that actions/setup-node restores by itself
 # when package.json names packageManager.
 NO_PACKAGE_MANAGER_CACHE = "package-manager-cache: false"
@@ -44,7 +44,9 @@ class Part:
     cache_lines: tuple[str, ...] = ()
     """The only lines of the part's job that name a cache, each of which switches a cache off."""
     fixture_dependencies: tuple[str, ...] = ()
-    """Fixture folders read by the job beyond the configured projects' own folders."""
+    """Paths that the job reads beyond the configured projects' own folders and the part folder that it loads."""
+    matrix: str = "project"
+    """What one job of the matrix runs for: a configured project, or a job into which the plan groups several."""
 
 
 # The project parts: adding a part to the checks of this file is one entry here. node-test reaches its step twice, to
@@ -58,6 +60,9 @@ PARTS = {
                       name="${{ matrix.project['working-directory'] || '.' }}, ${{ matrix.project['python-version'] }}", runner_label=True,
                       fixture_folder="working-directory",
                       paths=["tests/fixtures/python_tests/", "actions/python-language-step/", "actions/python-tests/"]),
+    DOTNET_BUILD: Part(shared_steps=["actions/dotnet-build"], name="${{ matrix.job['sdk-version'] }}", runner_label=True,
+                       fixture_folder="project", fixture_dependencies=("actions/dotnet-test/msbuild.py",), matrix="job",
+                       paths=["tests/fixtures/dotnet_build/", "actions/dotnet-build/", "actions/dotnet-test/msbuild.py"]),
     DOTNET_TEST: Part(shared_steps=["actions/dotnet-test"], name="${{ matrix.project['project'] }}", runner_label=True,
                       fixture_folder="project", fixture_dependencies=("tests/fixtures/dotnet_reference/",),
                       paths=["tests/fixtures/dotnet_test/", "tests/fixtures/dotnet_console/", "tests/fixtures/dotnet_reference/", "actions/dotnet-test/"]),
@@ -72,14 +77,15 @@ SUITE_JOBS = ".github/workflows/suite-jobs.yml"
 LOCAL_WORKFLOW = re.compile(r"^(?:\$|\.)/(\.github/workflows/[^/@]+\.ya?ml)$")
 
 
-def value(setting: str) -> str:
-    """The expression by which a job reads one value of its project, an entry of the matrix that the plan gives."""
-    return f"matrix.project['{setting}']"
+def value(setting: str, matrix: str = "project") -> str:
+    """The expression by which a job reads one value of its entry in the matrix that the plan gives."""
+    return f"matrix.{matrix}['{setting}']"
 
 
-def projects(part: str) -> str:
-    """The expression by which a job reads the projects of its part from the plan."""
-    return f"${{{{ fromJSON(needs.plan.outputs.plan).parts['{part}'].config['projects'] }}}}"
+def matrix_source(part: str) -> str:
+    """The expression by which a part reads the entries of its matrix from the plan."""
+    entries = "config['projects']" if PARTS[part].matrix == "project" else "jobs"
+    return f"${{{{ fromJSON(needs.plan.outputs.plan).parts['{part}'].{entries} }}}}"
 
 
 def job_uses(text: str, source: str) -> list[str]:
@@ -145,25 +151,26 @@ class PartJobTests(unittest.TestCase):
                 self.assertNotIn("./", self.section(part))
 
     def test_each_part_runs_one_job_per_project_of_its_own_configuration_and_a_failing_project_stops_no_other(self) -> None:
-        self.assertEqual(sorted(PARTS), sorted(name for name, job in self.jobs.items() if "config['projects']" in str(job.get("strategy", ""))),
-                         "every job that runs once per project is in the register")
-        for part in PARTS:
+        self.assertEqual(sorted(PARTS), sorted(name for name, job in self.jobs.items() if "needs.plan.outputs.plan" in str(job.get("strategy", ""))),
+                         "every job whose matrix the plan gives is in the register")
+        for part, entry in PARTS.items():
             with self.subTest(part=part):
-                self.assertEqual({"fail-fast": "false", "matrix": {"project": projects(part)}},
+                self.assertEqual({"fail-fast": "false", "matrix": {entry.matrix: matrix_source(part)}},
                                  {**self.jobs[part]["strategy"], "fail-fast": str(self.jobs[part]["strategy"]["fail-fast"])})
                 section = self.section(part)
-                self.assertEqual(1, section.count(".config["), "a job reads the plan's configuration only for its projects")
-                self.assertEqual(1, section.count(f".parts['{part}'].config['projects']"), "a job reads no other part's values")
+                self.assertEqual(int(entry.matrix == "project"), section.count(".config["), "a job reads the plan's configuration only for its projects")
+                self.assertEqual({part}, set(re.findall(r"\.parts\['([^']+)'\]", section)), "a job reads no other part's values")
                 self.assertNotRegex(section, r"run:.*\$\{\{", "no value is written into a command line")
 
     def test_each_project_s_job_carries_a_name_that_tells_the_projects_apart(self) -> None:
-        label = "${{ matrix.project['runner-label'] && format(', {0}', matrix.project['runner-label']) || '' }}"
         for part, entry in PARTS.items():
             with self.subTest(part=part):
+                runner_label = value("runner-label", entry.matrix)
+                label = f"${{{{ {runner_label} && format(', {{0}}', {runner_label}) || '' }}}}"
                 configuration = "${{ matrix.project['configuration'] && format(', configuration={0}', matrix.project['configuration']) || '' }}" if part == DOTNET_TEST else ""
                 properties = "${{ matrix.project['msbuild-properties'] && format(', MSBuild properties item {0}', strategy.job-index) || '' }}" if part == DOTNET_TEST else ""
                 self.assertEqual(f"{part} ({entry.name}{label if entry.runner_label else ''}{configuration}{properties})", self.jobs[part]["name"])
-                runner = f"${{{{ {value('runner-label')} || 'ubuntu-26.04' }}}}" if entry.runner_label else "ubuntu-26.04"
+                runner = f"${{{{ {runner_label} || 'ubuntu-26.04' }}}}" if entry.runner_label else "ubuntu-26.04"
                 self.assertEqual(runner, self.jobs[part]["runs-on"], "a part that takes runner-label runs there, any other on ubuntu-26.04")
 
     def test_project_part_jobs_rely_on_workflow_level_concurrency(self) -> None:
@@ -205,6 +212,13 @@ class PartJobTests(unittest.TestCase):
         self.assertIn("matrix.project['verify'] == true", language["if"], "combined python-verify projects run in the same job after one install")
         self.assertIn('test --root "$WORKING_DIRECTORY"', tests["run"])
         self.assertIn("steps.install.outcome == 'success'", tests["if"], "a failed installation skips the tests, a failed language step does not")
+
+    def test_dotnet_build_installs_the_sdk_of_its_group_and_builds_all_projects_of_the_group_in_one_step(self) -> None:
+        checkout, setup, _, cache, step = self.steps(DOTNET_BUILD)
+        self.assertRegex(setup["uses"], r"^actions/setup-dotnet@[0-9a-f]{40}$")
+        self.assertEqual({"dotnet-version": f"${{{{ {value('sdk-version', 'job')} }}}}"}, setup["with"])
+        self.assertEqual({"sdk-version": f"${{{{ {value('sdk-version', 'job')} }}}}", "projects": f"${{{{ toJSON({value('projects', 'job')}) }}}}"}, step["with"])
+        self.assertIn(DOTNET_BUILD, self.jobs["verdict"]["needs"], "the verdict takes the result of the entire matrix")
 
     def test_dotnet_test_installs_the_configured_sdk_and_builds_and_tests_the_configured_project_on_the_configured_runner(self) -> None:
         job = self.jobs[DOTNET_TEST]
@@ -305,6 +319,14 @@ class FixturePartPathsTests(unittest.TestCase):
     def test_a_folder_that_holds_a_required_path_covers_it(self) -> None:
         settings = {**self.parts[PYTHON_TEST], "paths": ["tests/", "actions/"]}
         self.assertEqual([], missing_paths(PYTHON_TEST, settings, self.jobs[PYTHON_TEST]))
+
+
+class DotnetBuildStepTests(unittest.TestCase):
+    def test_no_variable_of_the_step_reaches_a_build_in_which_msbuild_reads_it_as_a_property(self) -> None:
+        (step,) = read_workflow(REPOSITORY_ROOT / "actions" / "dotnet-build" / "action.yml")[1]["runs"]["steps"]
+        self.assertEqual("bash", step["shell"])
+        self.assertRegex(step["run"], r"^env -u ")
+        self.assertEqual(set(step["env"]), set(re.findall(r" -u ([A-Z_]+)", step["run"].partition(' "$PYTHON" ')[0])))
 
 
 class DotnetTestStepTests(unittest.TestCase):

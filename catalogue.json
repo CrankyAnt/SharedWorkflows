@@ -128,6 +128,19 @@
       "audience": "consumer"
     },
     {
+      "name": "dotnet-build",
+      "runs": "For each configured project runs `dotnet build <project>`, and no test and no program. Every build must exit zero, and a failed one stops no other. When set, configuration adds `--property:Configuration=<configuration>` and msbuild-properties adds `--property:<name>=<value>` for each property, each as one literal value. Without configuration the project or SDK supplies it (normally Debug). Each project builds with an installed .NET SDK that matches its sdk-version, also when the runner holds a newer one. A project fails when a global.json at or above it selects another SDK. Between two builds of one job, `git reset --hard` and `git clean -ffdx` return the checkout to its commit. The result feeds ci / verdict.",
+      "purpose": "Builds .NET projects and solutions that have no tests, such as a server or a tool that needs arguments, so that a change or a package update that breaks one fails the pipeline, with one job for the projects of one SDK version and runner.",
+      "configuration": "actions/pipeline/schema/v1/parts/dotnet-build.json",
+      "workflows": [],
+      "steps": ["actions/dotnet-build"],
+      "required_checks": [],
+      "needs": "The pipeline and parts.dotnet-build in .github/ci-config.yml. Each projects item names sdk-version and the project or solution to build. An item can set configuration to one MSBuild configuration and msbuild-properties to a map of property names to literal strings. An item with configuration cannot also set the Configuration property, in any casing. An item can set runner-label to a GitHub-hosted runner label. A project with a Windows target framework, such as net10.0-windows, states windows-2025. The projects of one job share its time limit of 10 minutes. The optional paths setting applies to the whole part. Include the project folders, project references, imports and linked sources. The schema fragment actions/pipeline/schema/v1/parts/dotnet-build.json states every setting.",
+      "applies": "A repository that runs the pipeline and has a .NET project that no dotnet-test item builds.",
+      "consumer_kit": null,
+      "audience": "consumer"
+    },
+    {
       "name": "dotnet-test",
       "runs": "From the repository root runs `dotnet build <project>`, then `dotnet test <project> --no-build --logger trx --results-directory <results>`. The build and test must pass, the TRX reports must be readable and count at least one executed test. With console-runner it runs `dotnet run --project <project> --no-build` instead. The build and program must exit zero and no test count is checked. When set, configuration adds `--configuration <configuration>` to both commands and msbuild-properties adds `--property:<name>=<value>` for each property to both. Without configuration no configuration argument is passed. A Configuration MSBuild property can choose it, otherwise the project or SDK supplies it (normally Debug). Without msbuild-properties no property arguments are passed.",
       "purpose": "A job of the pipeline per configured test project or solution that installs a .NET SDK version, builds it, runs its tests with dotnet test and fails when no test ran; for a project that is a console test program, a project without a test framework whose exit code is the result, the job builds it and runs it with dotnet run.",

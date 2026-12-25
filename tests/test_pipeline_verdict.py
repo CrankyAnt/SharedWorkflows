@@ -75,21 +75,23 @@ class VerdictTests(PipelineFixture):
 
     def test_the_verdict_counts_the_dotnet_matrix_result_when_the_same_project_runs_with_and_without_properties(self) -> None:
         self.schemas = SCHEMAS
-        self.commit({CONFIGURATION: """\
-            version: 1
-            parts:
-              dotnet-test:
-                projects:
-                  - {sdk-version: "10.0.x", project: Shop.Tests.csproj, configuration: Release}
-                  - {sdk-version: "10.0.x", project: Shop.Tests.csproj, configuration: Release, msbuild-properties: {FixtureVariant: "Fault Tests"}}
-            """})
-        planned = self.plan()
-        self.assertEqual(0, planned.status, planned.summary)
-        passed = self.verdict(needs(outputs=planned.outputs, repository_hygiene="success", dotnet_test="success"))
-        self.assertEqual(0, passed.status, passed.summary)
-        failed = self.verdict(needs(outputs=planned.outputs, repository_hygiene="success", dotnet_test="failure"))
-        self.assertEqual(1, failed.status)
-        self.assertIn("`dotnet-test` ended failure", failed.summary)
+        for part, job in (("dotnet-build", "dotnet_build"), ("dotnet-test", "dotnet_test")):
+            with self.subTest(part=part):
+                self.commit({CONFIGURATION: f"""\
+                    version: 1
+                    parts:
+                      {part}:
+                        projects:
+                          - {{sdk-version: "10.0.x", project: Shop.csproj, configuration: Release}}
+                          - {{sdk-version: "10.0.x", project: Shop.csproj, configuration: Release, msbuild-properties: {{FixtureVariant: "Fault Tests"}}}}
+                    """})
+                planned = self.plan()
+                self.assertEqual(0, planned.status, planned.summary)
+                passed = self.verdict(needs(outputs=planned.outputs, repository_hygiene="success", **{job: "success"}))
+                self.assertEqual(0, passed.status, passed.summary)
+                failed = self.verdict(needs(outputs=planned.outputs, repository_hygiene="success", **{job: "failure"}))
+                self.assertEqual(1, failed.status)
+                self.assertIn(f"`{part}` ended failure", failed.summary)
 
     def test_a_failed_or_skipped_plan_fails_the_verdict(self) -> None:
         for result in ("failure", "skipped", "cancelled"):

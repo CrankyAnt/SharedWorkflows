@@ -25,7 +25,7 @@ This repository calls its own shared workflows and shared steps by local path, `
 
 | Shared part | Caller | Check | Inputs |
 | --- | --- | --- | --- |
-| Pipeline | `ci.yml` | `ci / verdict` | none; the configuration file `.github/ci-config.yml` switches on the free job and the parts `python-verify`, `python-test`, `dotnet-test`, `dotnet-verify`, `node-test`, `powershell-test`, `fs25-verify` and `suite-selection` (with `suites: tests/suites.json`, `language-steps: [python]` and `pinned-tools: [gitleaks]`), alongside repository hygiene |
+| Pipeline | `ci.yml` | `ci / verdict` | none; the configuration file `.github/ci-config.yml` switches on the free job and the parts `python-verify`, `python-test`, `dotnet-build`, `dotnet-test`, `dotnet-verify`, `node-test`, `powershell-test`, `fs25-verify` and `suite-selection` (with `suites: tests/suites.json`, `language-steps: [python]` and `pinned-tools: [gitleaks]`), alongside repository hygiene |
 | Suite jobs | `pipeline.yml`, job `suite-selection-jobs`, and `automation.yml`, job `full-recording-jobs` | `ci / suite-selection-jobs / linux shard <n>` and `ci / suite-selection-jobs / windows shard <n>`; `automation / full-recording-jobs / <shared job>` (none required on its own) | none; the suite list `tests/suites.json` states the runners, the fetch depth and the setups, and the configuration file names the pinned tool `gitleaks` |
 | Python language step | `pipeline.yml`, job `suite-selection-jobs`, Linux shard 1 through `suite-jobs.yml`, and `python-verify` / `python-test` on `tests/fixtures/python_tests` | none | none |
 | Pipeline, the automation workflow | `automation-caller.yml` | none that a ruleset requires | the secret `PUBLICATION_CHECKS_APP_PRIVATE_KEY`; the configuration file switches on `dependabot-auto-merge`, `additions` and `full-recording` with `tests/suites.json`, and `issue-title` with a fixture category file |
@@ -40,6 +40,7 @@ This repository calls its own shared workflows and shared steps by local path, `
 - Suite selection: [Job layout](../maintaining.md#job-layout) and [Suite selection](../maintaining.md#suite-selection).
 - Python language step: [Python language step](../maintaining.md#python-language-step).
 - Python tests: [Python tests](../maintaining.md#python-tests), tested through `python-verify` and `python-test` in the pipeline on the fixture project.
+- .NET builds: [The .NET build part](../maintaining.md#the-net-build-part), tested through `dotnet-build` in the pipeline on `tests/fixtures/dotnet_build`.
 - .NET formatting verification: [The .NET formatting verification part](../maintaining.md#the-net-formatting-verification-part), tested through `dotnet-verify` in the pipeline on `tests/fixtures/dotnet_verify`.
 - FS25 verification runs on a fixture mod package. [FS25 mod package verification](../maintaining.md#fs25-mod-package-verification)
 - PowerShell tests: [PowerShell tests](../maintaining.md#powershell-tests), tested through `powershell-test` in the pipeline on standalone fixture scripts.

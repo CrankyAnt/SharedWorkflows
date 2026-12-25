@@ -192,12 +192,12 @@ class MeasurementPlanMetricsTests(MeasurementFixture):
         self.assertAlmostEqual(50.0, metrics["no_tests_median_seconds"], places=2)
         self.assertIn("50.0s", outcome.summary)
 
-    def test_only_a_skipped_powershell_test_job_counts_as_a_run_without_tests(self) -> None:
+    def test_a_run_counts_as_one_without_tests_when_no_test_part_runs_and_a_build_is_none(self) -> None:
         consumer = self.stand_in.repository(CONSUMER)
-        for date, run, finished in (("20", True, "10:02:30Z"), ("21", False, "10:00:50Z")):
+        for date, build, test, finished in (("20", False, True, "10:02:30Z"), ("21", True, False, "10:00:50Z")):
             consumer.add_run(
                 f"2026-03-{date}T10:00:00Z", verdict_completed_at=f"2026-03-{date}T{finished}",
-                plan={"version": 1, "parts": {"powershell-test": {"run": run}}},
+                plan={"version": 1, "parts": {"dotnet-build": {"run": build}, "powershell-test": {"run": test}}},
             )
 
         outcome = self.run_measurement("measure", "--own-repository", MANAGEMENT)
