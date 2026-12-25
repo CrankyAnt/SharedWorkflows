@@ -158,11 +158,11 @@ The GitHub App whose installation token the workflows that propose or push chang
 _Avoid_: Bot account, publication-checks App
 
 **Platform digest**:
-The SHA-256 (`platform:linux` or `platform:windows`) over the files of the recording step for one operating system (leaving the Windows-only ETW consumer files out of `platform:linux`), the modules the recording step loads without the selection code, and `.github/workflows/suite-jobs.yml`. A change to a platform digest reruns only the units of that operating system and changes only their reuse keys.
+The SHA-256 (`platform:linux` or `platform:windows`) over what runs or checks every entry file on one operating system: the files of the recording step and the modules it loads there, of the ETW consumer only the committed build, and that system's job in `.github/workflows/suite-jobs.yml` without the steps that belong to one tool or language step. A change to a platform digest reruns only the units of that operating system and changes only their reuse keys.
 _Avoid_: Shared digest, recording hash
 
 **Tool digest**:
-The SHA-256 (`tool:<name>`) over one pinned tool's entry in the pins file and, for tools installed by `install_tools.py`, the installer scripts. A change to a tool digest reruns only the units that state that tool and changes only their reuse keys.
+The SHA-256 (`tool:<name>`) over one tool that a suite job installs: its install steps in the suite jobs and, for a pinned tool, the version and, with a verified download, the SHA-256 sums of what is installed, never the installer's code. A change to a tool digest reruns only the units with a setup that names that tool and changes only their reuse keys.
 _Avoid_: Shared digest, pin hash
 
 **Language-step digest**:
