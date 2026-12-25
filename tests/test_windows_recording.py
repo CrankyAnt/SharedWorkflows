@@ -392,12 +392,6 @@ class LiveEtwNotADirectoryAndWriteTests(unittest.TestCase):
                                           entry_paths={"tests/notdir.py": []})])
         run_entries(fixture, ["tests/notdir.py"])
         check_complete(fixture)
-        # Temporary: a deliberately incomplete recording, to see it kept by the run.
-        events = fixture.output / "events.tsv"
-        [pid] = [json.loads(path.read_text(encoding="utf-8"))["pid"] for path in (fixture.output / "units").glob("*.json")]
-        events.write_text("".join(line for line in events.read_text(encoding="utf-8").splitlines(keepends=True)
-                                  if not line.startswith(f"{pid}\t") or "\tstart\t" not in line), encoding="utf-8", newline="\n")
-        check_complete(fixture)
         reads = fixture.reads_of("tests/notdir.py")
         self.assertIn({"path": "data/file.txt/child", "kind": "any"}, reads["existence_reads"])
 
