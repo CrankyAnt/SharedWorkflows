@@ -575,6 +575,7 @@ class PushLookupPlanTests(PipelineFixture):
         for part in ("custom", "dotnet-test", "node-test"):
             self.assertIs(False, outcome.plan["parts"][part]["run"], part)
             self.assertIs(True, outcome.plan["parts"][part]["reused"], part)
+        self.assertEqual(digests_b, outcome.plan["digests"], "a later landing reads the digests of this run from its plan")
         self.assertNotIn("fallbacks", outcome.plan)
 
         # Current digests differ from tested digests (e.g. a v1 rollback back to the previous default-branch record

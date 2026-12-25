@@ -200,7 +200,7 @@ class PipelineTests(unittest.TestCase):
             self.assertIn(light, plan_step_names, f"light hygiene check {light!r} runs in plan")
         ordered_names = [step_key(step) for step in plan["steps"]]
         self.assertLess(ordered_names.index("Take the shared CI digests"), ordered_names.index("Decide which checks the changed files can affect"))
-        self.assertLess(ordered_names.index("Look up the shared CI digests from the default-branch record"),
+        self.assertLess(ordered_names.index("Look up the shared CI digests of the default branch"),
                         ordered_names.index("Decide which checks the changed files can affect"))
         changes_step = next(step for step in plan["steps"] if step.get("id") == "changes")
         self.assertIn('--shared-lookup "$RUNNER_TEMP/shared-lookup.json"', changes_step["run"])

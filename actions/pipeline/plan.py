@@ -1012,6 +1012,15 @@ def moved_part_digests(path: str | None, *, lookup_case: str | None = None,
     return moved_digest_names(digests, previous), DIGEST_FALLBACK_SUFFIX
 
 
+def taken_digests(path: str | None) -> dict[str, str] | None:
+    """The shared CI digests that the run took, from ``shared-lookup.json``, or None when it is absent or unreadable."""
+    try:
+        raw = json.loads(Path(path).read_text(encoding="utf-8")) if path else None
+    except (OSError, ValueError):
+        return None
+    return parse_digests(raw.get("digests")) if isinstance(raw, dict) else None
+
+
 def shared_code(name: str, parts: dict) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """The digests and the shared files of what the job of part ``name`` runs under the configuration ``parts``."""
     digests, inputs = PART_DIGESTS.get(name, ()), PART_SHARED_INPUTS.get(name, ())
@@ -1550,6 +1559,8 @@ def make_plan(root: Path, versions: dict[int, SchemaVersion], base: str | None, 
         fallbacks[reason] = fallbacks.get(reason, 0) + count
     if fallbacks:
         result["fallbacks"] = dict(sorted(fallbacks.items()))
+    if (digests := taken_digests(shared_lookup)) is not None:
+        result["digests"] = digests
     if edited:
         result["wait-for-code"] = True
         result["timeouts"][WAIT_FOR_CODE_JOB] = JOB_TIMEOUT_MINUTES[WAIT_FOR_CODE_JOB]
@@ -1730,9 +1741,8 @@ def suite_selection_followups(needs: dict, selection_job: str = SUITE_SELECTION_
     windows = outputs.get("windows", "")
     if not (shards_ok and units_ok and reused_ok and isinstance(windows, str)):
         return [], [f"`{selection_job}` gave invalid selection output"]
-    identical = outputs.get("identical") == "true"
     jobs_planned = bool(shards) or bool(windows) or bool(units)
-    if not jobs_planned and "shards" not in outputs and "windows" not in outputs and not identical:
+    if not jobs_planned and "shards" not in outputs and "windows" not in outputs:
         if SUITE_SELECTION_JOBS in needs:
             return [], [f"`{selection_job}` gave no selection output"]
         return [], []
@@ -1751,8 +1761,6 @@ def suite_selection_followups(needs: dict, selection_job: str = SUITE_SELECTION_
         rows = [row]
         if failure:
             reasons.append(failure)
-    elif identical:
-        rows = [CheckOutcome(SUITE_SELECTION_JOBS, "taken over", "not run", "the tree equals a passed tested tree")]
     elif reused:
         count = len(reused)  # type: ignore[arg-type]
         rows = [CheckOutcome(SUITE_SELECTION_JOBS, "taken over", "not run", f"{count} passed unit{'' if count == 1 else 's'} taken over")]

@@ -208,6 +208,7 @@ class UnrecordedInputTests(UnrecordedFixture):
                                                         for entry in unit["entries"]]), encoding="utf-8")
         with redirect_stdout(io.StringIO()):
             self.assertEqual(suite_selection.main(["store", "--needs", str(needs), "--passed", str(passed), "--run-id", str(run),
+                                                   "--commit", self.base, "--tree", self.base,
                                                    "--output", str(record)]), 0)
 
     def test_the_reuse_key_holds_each_unrecorded_input_so_a_later_head_that_changes_one_reuses_no_earlier_pass(self) -> None:

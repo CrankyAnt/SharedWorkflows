@@ -93,7 +93,14 @@ class SelectionStepTests(unittest.TestCase):
         self.assertEqual("${{ github.event_name == 'repository_dispatch' && github.event.client_payload.sha || github.sha }}", lookup["env"]["SHA"])
         self.assertEqual("${{ github.run_attempt }}", lookup["env"]["RUN_ATTEMPT"])
         select = next(step for step in self.steps if step.get("id") == "select")
-        self.assertIn('--lookup "$RUNNER_TEMP/push-lookup.json"', select["run"])
+        # The record of the run that tested the landing goes from the lookup to the selection, and its digests' comparison
+        # starts from the last passed commit that the lookup names.
+        record = '"$RUNNER_TEMP/pull-request-record/record.json"'
+        self.assertIn(f"--pull-request-record {record}", lookup["run"])
+        self.assertIn(f'--lookup "$RUNNER_TEMP/push-lookup.json" --results {record} ', select["run"])
+        shared = next(step for step in self.steps if step.get("name") == "Look up the shared CI digests of the default branch")
+        self.assertIn('--lookup "$RUNNER_TEMP/push-lookup.json"', shared["run"])
+        self.assertEqual("${{ github.token }}", shared["env"]["GITHUB_TOKEN"])
 
     def test_plan_makes_read_only_cache_lookups_for_default_branch_and_pull_request_records_and_writes_tested_state(self) -> None:
         restores = [step for step in self.steps if str(step.get("uses", "")).startswith("actions/cache/")]
@@ -115,8 +122,8 @@ class SelectionStepTests(unittest.TestCase):
         self.assertTrue(upload_state["uses"].startswith("actions/upload-artifact@"))
         self.assertEqual("tested-state", upload_state["with"]["name"])
 
-    def test_the_plan_outputs_carry_the_units_the_reused_results_and_the_identical_tree(self) -> None:
-        for output in ("units", "reused", "reused-units", "identical"):
+    def test_the_plan_outputs_carry_the_units_and_the_reused_results(self) -> None:
+        for output in ("units", "reused", "reused-units"):
             with self.subTest(output=output):
                 self.assertEqual(f"${{{{ steps.select.outputs.{output} }}}}", self.outputs.get(output))
 
@@ -237,7 +244,7 @@ class StoreStepTests(unittest.TestCase):
         self.assertEqual("${{ steps.additions.outputs.found }}", store["env"]["ADDITIONS"])
         self.assertIn('if [ "$ADDITIONS" = true ]; then set -- --additions "$RUNNER_TEMP/suite-results/additions" --root .; else set --; fi',
                       store["run"])
-        self.assertIn('--run-id "$RUN_ID" "$@" --output', store["run"])
+        self.assertIn('--run-id "$RUN_ID" --commit "$COMMIT" --tree "$TREE" --digests "$DIGESTS" "$@" --output', store["run"])
         self.assertIn('--needs "$RUNNER_TEMP/needs.json" --selection-job plan ', store["run"], "the needs context that the verdict read")
 
     def test_a_record_that_the_cache_did_not_take_fails_a_storing_step(self) -> None:

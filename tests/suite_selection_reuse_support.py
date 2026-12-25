@@ -39,6 +39,14 @@ SUITES = {
     ],
 }
 
+
+def record_document(run_id: int, commit: str, tree: str, digests: dict[str, str] | None = None, passed: dict[str, int] | None = None,
+                    passed_on_tree: dict[str, int] | None = None) -> dict:
+    """A record of passed results, as ``store`` writes it."""
+    return {"version": 2, "run_id": run_id, "commit": commit, "tree": tree, "digests": digests, "passed": passed or {},
+            "passed_on_tree": passed_on_tree or {}}
+
+
 class FixtureRepository(unittest.TestCase):
     """Base test case providing a fresh initialized fixture Git repository copied per test method."""
 

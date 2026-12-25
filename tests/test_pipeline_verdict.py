@@ -268,15 +268,15 @@ class VerdictTests(PipelineFixture):
         self.assertEqual(1, failed.status)
         self.assertIn("`suite-selection-jobs` ended skipped", failed.summary)
 
-        identical_plan = plan_output(parts={
+        taken_plan = plan_output(parts={
             "repository-hygiene": {"run": True, "reason": "always runs", "config": {}},
-            "suite-selection": {"run": False, "reused": True, "reason": "the tree equals a passed tested tree", "config": {"suites": "tests/suites.json"}},
+            "suite-selection": {"run": False, "reused": True, "reason": "2 passed units taken over", "config": {"suites": "tests/suites.json"}},
         })
-        identical_ctx = needs(outputs={**identical_plan, "shards": "[]", "windows": "", "identical": "true"},
+        taken_context = needs(outputs={**taken_plan, "shards": "[]", "windows": ""},
                               repository_hygiene="success", suite_selection_jobs="skipped")
-        identical_out = self.verdict(identical_ctx)
-        self.assertEqual(0, identical_out.status, identical_out.stdout + identical_out.summary)
-        self.assertIn("| `suite-selection` | taken over | not run | the tree equals a passed tested tree |", identical_out.summary)
+        taken_over = self.verdict(taken_context)
+        self.assertEqual(0, taken_over.status, taken_over.stdout + taken_over.summary)
+        self.assertIn("| `suite-selection` | taken over | not run | 2 passed units taken over |", taken_over.summary)
 
     def test_an_unreadable_needs_context_is_an_error_of_its_own(self) -> None:
         path = self.directory / "needs.json"
@@ -327,8 +327,6 @@ class VerdictSummaryTests(PipelineFixture):
              "| `suite-selection-jobs` | ran | success | 1 Linux shard |"),
             ("skipped", {"shards": "[]", "windows": ""}, "skipped",
              "| `suite-selection-jobs` | skipped | not run | no suites selected |"),
-            ("taken-over-identical", {"shards": "[]", "windows": "", "identical": "true"}, "skipped",
-             "| `suite-selection-jobs` | taken over | not run | the tree equals a passed tested tree |"),
             ("taken-over-reused", {"shards": "[]", "windows": "", "reused": json.dumps({"tests/a.py": {"run_id": 7}})}, "skipped",
              "| `suite-selection-jobs` | taken over | not run | 1 passed unit taken over |"),
         ):

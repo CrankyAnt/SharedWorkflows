@@ -35,7 +35,6 @@ jobs:
       reused-units: ${{ steps.select.outputs.reused-units }}
       selection: ${{ steps.select.outcome }}
       shared-digests: ${{ steps.digest.outputs.shared-digests }}
-      identical: ${{ steps.select.outputs.identical }}
       # The outcome of each light hygiene check, so that the verdict names a failed one while the parts still run.
       light-branch: ${{ steps.branch.outcome }}
       light-references: ${{ steps.references.outcome }}
@@ -96,7 +95,7 @@ jobs:
           RUN_ID: ${{ github.run_id }}
           RUN_ATTEMPT: ${{ github.run_attempt }}
         run: |
-          PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" python3 "$SELECTION_PATH/suite_selection.py" lookup --root . --sha "$SHA" --before "$BEFORE" --workflow "$WORKFLOW" --branch "$BRANCH" --run-id "$RUN_ID" --run-attempt "$RUN_ATTEMPT" --output "$RUNNER_TEMP/push-lookup.json" --summary "$GITHUB_STEP_SUMMARY"
+          PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" python3 "$SELECTION_PATH/suite_selection.py" lookup --root . --sha "$SHA" --before "$BEFORE" --workflow "$WORKFLOW" --branch "$BRANCH" --run-id "$RUN_ID" --run-attempt "$RUN_ATTEMPT" --output "$RUNNER_TEMP/push-lookup.json" --pull-request-record "$RUNNER_TEMP/pull-request-record/record.json" --summary "$GITHUB_STEP_SUMMARY"
           printf 'lookup=%s\n' "$(jq -c . "$RUNNER_TEMP/push-lookup.json")" >> "$GITHUB_OUTPUT"
       - name: Take the shared CI digests
         id: digest
@@ -104,12 +103,16 @@ jobs:
         env:
           RECORDING: ${{ steps.recording.outputs.path }}
         run: PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" python3 "$RECORDING/recording.py" digest --github-output "$GITHUB_OUTPUT"
-      - name: Look up the shared CI digests from the default-branch record
+      - name: Look up the shared CI digests of the default branch
         if: ${{ !(github.event_name == 'pull_request' && github.event.action == 'edited') }}
         env:
           RESOURCE_PATH: ${{ steps.selection.outputs.path }}
           DIGESTS: ${{ steps.digest.outputs.shared-digests }}
-        run: PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" python3 "$RESOURCE_PATH/suite_selection.py" shared-lookup --root . --digests "$DIGESTS" --default-record "$RUNNER_TEMP/default-branch-record/record.json" --output "$RUNNER_TEMP/shared-lookup.json" --summary "$GITHUB_STEP_SUMMARY"
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set --
+          if [ -f "$RUNNER_TEMP/push-lookup.json" ]; then set -- --lookup "$RUNNER_TEMP/push-lookup.json"; fi
+          PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" python3 "$RESOURCE_PATH/suite_selection.py" shared-lookup --root . --digests "$DIGESTS" --default-record "$RUNNER_TEMP/default-branch-record/record.json" "$@" --output "$RUNNER_TEMP/shared-lookup.json" --summary "$GITHUB_STEP_SUMMARY"
       - name: Decide which checks the changed files can affect
         id: changes
         if: ${{ !cancelled() && steps.hygiene.outcome == 'success' && steps.checkout.outcome == 'success' && !(github.event_name == 'pull_request' && github.event.action == 'edited') }}
@@ -179,7 +182,7 @@ jobs:
           for step in $LANGUAGE_STEPS; do set -- "$@" --language-step "$step"; done
           for tool in $PINNED_TOOLS; do set -- "$@" --pinned-tool "$tool" --pins "$HYGIENE_PATH/pins.json"; done
           case "$EVENT" in
-            push|repository_dispatch) set -- "$@" --lookup "$RUNNER_TEMP/push-lookup.json" --default-record "$RUNNER_TEMP/default-branch-record/record.json" --run-attempt "$RUN_ATTEMPT" ;;
+            push|repository_dispatch) set -- "$@" --lookup "$RUNNER_TEMP/push-lookup.json" --results "$RUNNER_TEMP/pull-request-record/record.json" --default-record "$RUNNER_TEMP/default-branch-record/record.json" --run-attempt "$RUN_ATTEMPT" ;;
             pull_request) set -- "$@" --base "$BASE" --head "$HEAD" --compare merge-base --results "$RUNNER_TEMP/suite-results/record.json" --default-record "$RUNNER_TEMP/default-branch-record/record.json" --run-attempt "$RUN_ATTEMPT" ;;
             *) set -- "$@" --base "$BASE" --head "$HEAD" --compare direct --run-attempt "$RUN_ATTEMPT" ;;
           esac
@@ -1022,9 +1025,12 @@ jobs:
           RESOURCE_PATH: ${{ steps.selection.outputs.path }}
           RUN_ID: ${{ github.run_id }}
           ADDITIONS: ${{ steps.additions.outputs.found }}
+          COMMIT: ${{ needs.plan.outputs.commit }}
+          TREE: ${{ needs.plan.outputs.tree }}
+          DIGESTS: ${{ needs.plan.outputs.shared-digests }}
         run: |
           if [ "$ADDITIONS" = true ]; then set -- --additions "$RUNNER_TEMP/suite-results/additions" --root .; else set --; fi
-          PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" python3 "$RESOURCE_PATH/suite_selection.py" store --needs "$RUNNER_TEMP/needs.json" --selection-job plan --passed "$RUNNER_TEMP/suite-results/passed" --run-id "$RUN_ID" "$@" --output "$RUNNER_TEMP/suite-results/record.json" --github-output "$GITHUB_OUTPUT"
+          PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" python3 "$RESOURCE_PATH/suite_selection.py" store --needs "$RUNNER_TEMP/needs.json" --selection-job plan --passed "$RUNNER_TEMP/suite-results/passed" --run-id "$RUN_ID" --commit "$COMMIT" --tree "$TREE" --digests "$DIGESTS" "$@" --output "$RUNNER_TEMP/suite-results/record.json" --github-output "$GITHUB_OUTPUT"
       - name: Store the passed results in the pull request's cache
         id: cache-record
         if: ${{ !cancelled() && steps.store.outputs.stored == 'true' }}

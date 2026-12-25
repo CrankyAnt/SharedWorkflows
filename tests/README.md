@@ -62,10 +62,11 @@ A suite leaves `tests/suites.json` with its entry files, unless another suite na
 
 ## Suite-selection tests on shared CI files
 
-These entry files of the `suite-selection` suite divide the tests of the shared CI's digests, recording modules and unrecorded inputs by what they read:
+These entry files of the `suite-selection` suite divide the tests of the shared CI's digests, landings, recording modules and unrecorded inputs by what they read:
 
 - `tests/test_suite_selection_digest_scope.py` compares the files that `recording.py` and `promote_v1.py` count into each digest, on a committed copy of the real part folders. A change to a tool pin or a part folder runs it. A test of which files a digest covers goes here.
 - `tests/test_suite_selection_reuse.py` tests what moves a digest, on a small invented tree around the real digest program, beside the reuse keys, the default-branch record and the dispatch commits. It reads no pin and no part folder of the checkout.
+- `tests/test_suite_selection_landings.py` tests what a landing runs, takes over and stores, with pull requests and landings that go through `select`, `store`, `lookup` and `shared-lookup`. `tests/test_suite_selection_reuse_lookup.py` tests the two lookups themselves. Both use the stand-in for the GitHub API in `tests/suite_selection_lookup_support.py`.
 - `tests/test_suite_selection_recording_modules.py` runs the recording step's commands and compares the modules that they load with the set of `recording_modules.py`.
 - `tests/test_suite_selection_unrecorded.py` selects on changes to the suite list and holds the reuse key over every unrecorded input. `tests/test_suite_selection_unrecorded_workflow.py` selects on changes to the workflow of the suite jobs and to the recording step's files, in a repository laid out as this one and in a consumer. Both use `tests/suite_selection_unrecorded_support.py` and take about equally long.
 

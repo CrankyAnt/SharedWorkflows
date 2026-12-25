@@ -6,14 +6,14 @@ tested merge commit from its parents through ``git/commits/<merge>``. It decides
 the passed tested tree, its pull request was behind, the selection runs over the pull request's files, or over the
 push's own changed files. In every case it names the last passed commit from the default branch's own runs of the
 calling workflow and their verdict jobs, never from the default-branch record. The shared lookup reads the shared CI digests directly from the restored default-branch record without log scraping or a
-fixed walk limit. A missing, evicted or unreadable record or digest counts as changed and emits a counted fallback
-notice by reason. On an identical or behind merge, the digests that the pull request was tested under decide in place
-of the base branch's digests, and unreadable tested digests count as changed. The reuse key of a unit holds the
+fixed walk limit. On a landing it takes them from the plan of the last passed commit's run when the record is gone or
+belongs to another commit. A missing, evicted or unreadable record or digest counts as changed and emits a counted
+fallback notice by reason. The reuse key of a unit holds the
 content of its reads in the tested tree, its command, the versions its setups pin, the runner label of its job, the
 content of every unrecorded input that selects it (``unrecorded.py``) and the shared CI digests of its platform, tools
 and language steps.
-``store`` writes the record of the passed results of a pull-request run or, with ``--default-branch``, the structured
-default-branch record (version, run_id, commit, tree, digests, passed) for a passed default-branch run.
+``store`` writes the record of the passed results (``Record``) of a pull-request run or, with ``--default-branch``, of a
+passed default-branch run. A landing takes over passes from these two records alone (``landing_passes``).
 ``suite_selection.py`` runs the commands; ``docs/maintaining.md`` documents them.
 """
 
@@ -43,10 +43,15 @@ if TYPE_CHECKING:
 DIGEST_STEP = "Take the shared CI digests"  # the step of plan / suite-selection.yml that prints them
 HEX_DIGEST = re.compile(r"[0-9a-f]{64}")
 FULL_SHA = re.compile(r"[0-9a-f]{40}")
-DEFAULT_RECORD_VERSION = 1
+RECORD_VERSION = 2
 TESTED_STATE_VERSION = 1
 TESTED_STATE_ARTIFACT = "tested-state"
 TESTED_STATE_FILE = "tested-state.json"
+PULL_REQUEST_RECORD_ARTIFACT = "pull-request-record"
+PULL_REQUEST_RECORD_FILE = "record.json"
+PLAN_ARTIFACT = "ci-plan"
+PLAN_FILE = "ci-plan.json"
+UNLISTED_PREFIX = "unlisted:"  # starts the name under which a unit without a stored list stands in place of its key
 DISPATCH_TITLE = re.compile(r"dependabot-merged ([0-9a-f]{40})")  # the title that the fixed caller gives a dispatch run
 VERDICT_JOB = "verdict"
 VERDICT_RUN_CONCLUSIONS = ("success", "failure", "timed_out")  # a run with another conclusion reached no verdict
@@ -352,26 +357,37 @@ def write_tested_state(root: Path, pull_request: int, run_id: int, run_attempt: 
     return state
 
 
-def read_tested_state_artifact(api: Api, run_id: int, pull_request: int, head: str) -> tuple[dict | None, str | None, str]:
-    """Download and validate the ``tested-state`` artifact of ``run_id``.
-    Returns ``(state, fallback_reason, detail)``."""
-    listed = api.json(f"actions/runs/{run_id}/artifacts?name={TESTED_STATE_ARTIFACT}")
-    artifacts = listed.get("artifacts") if isinstance(listed, dict) else None
+def run_artifact(api: Api, run_id: int, name: str, file: str, *, expected: bool = True) -> tuple[object, str]:
+    """The JSON document ``file`` in the artifact ``name`` of a run, or None with why it has none: ``missing`` without
+    an active artifact, or ``unreadable: <error>``. An empty list is asked again when the run is ``expected`` to have
+    the artifact."""
+    answer, _ = ask(api, f"actions/runs/{run_id}/artifacts?name={name}", lambda answer: not expected or bool(listed(answer, "artifacts")))
+    artifacts = answer.get("artifacts") if isinstance(answer, dict) else None
     chosen = next(
         (item for item in (artifacts or []) if isinstance(item, dict)
-         and item.get("name") == TESTED_STATE_ARTIFACT
+         and item.get("name") == name
          and not item.get("expired")
          and isinstance(item.get("id"), int) and not isinstance(item.get("id"), bool)),
         None,
     )
     if chosen is None:
-        return None, "missing-pr-record", f"run {run_id} of pull request #{pull_request} has no active `{TESTED_STATE_ARTIFACT}` artifact"
+        return None, "missing"
     archive_bytes = api.bytes(f"actions/artifacts/{chosen['id']}/zip")
     try:
         with zipfile.ZipFile(io.BytesIO(archive_bytes)) as archive:
-            raw = json.loads(archive.read(TESTED_STATE_FILE).decode("utf-8"))
+            return json.loads(archive.read(file).decode("utf-8")), ""
     except (zipfile.BadZipFile, KeyError, UnicodeDecodeError, json.JSONDecodeError) as error:
-        return None, "unreadable-pr-record", f"the `{TESTED_STATE_ARTIFACT}` artifact of run {run_id} of pull request #{pull_request} cannot be read: {error}"
+        return None, f"unreadable: {error}"
+
+
+def read_tested_state_artifact(api: Api, run_id: int, pull_request: int, head: str) -> tuple[dict | None, str | None, str]:
+    """Download and validate the ``tested-state`` artifact of ``run_id``.
+    Returns ``(state, fallback_reason, detail)``."""
+    raw, problem = run_artifact(api, run_id, TESTED_STATE_ARTIFACT, TESTED_STATE_FILE, expected=False)
+    if problem == "missing":
+        return None, "missing-pr-record", f"run {run_id} of pull request #{pull_request} has no active `{TESTED_STATE_ARTIFACT}` artifact"
+    if problem:
+        return None, "unreadable-pr-record", f"the `{TESTED_STATE_ARTIFACT}` artifact of run {run_id} of pull request #{pull_request} is {problem}"
     if (not isinstance(raw, dict)
             or raw.get("version") != TESTED_STATE_VERSION or isinstance(raw.get("version"), bool)
             or raw.get("pull_request") != pull_request or isinstance(raw.get("pull_request"), bool)
@@ -406,6 +422,24 @@ def lookup(root: Path, api: Api, workflow: str, branch: str, sha: str, own_run: 
     if found.case == "behind" and not found.landing_base_passed and not fallbacks:
         found = replace(found, fallbacks={"unpassed-landing-base": f"the landing base {landing} has not passed; {last_passed_text(found)}"})
     return found
+
+
+def download_pull_request_record(api: Api, found: Lookup, output: Path) -> str:
+    """Write the record of the run that tested the landing's pull request to ``output``, and say what came of it. A
+    record that cannot be downloaded leaves no file, which ``select`` counts as a fallback."""
+    output.unlink(missing_ok=True)
+    if found.tested_run is None:
+        return "No run tested this landing's pull request, so no record is read."
+    where = f"the `{PULL_REQUEST_RECORD_ARTIFACT}` artifact of run {found.tested_run}"
+    try:
+        raw, problem = run_artifact(api, found.tested_run, PULL_REQUEST_RECORD_ARTIFACT, PULL_REQUEST_RECORD_FILE)
+    except ApiError as error:
+        return f"Could not read {where}: {error}."
+    if problem:
+        return f"Could not read {where}: it is {problem}."
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text(json.dumps(raw) + "\n", encoding="utf-8")
+    return f"Read {where}."
 
 
 def last_passed_text(found: Lookup) -> str:
@@ -493,8 +527,8 @@ def pull_request_case(root: Path, api: Api, workflow: str, sha: str, landing: st
 
 @dataclass(frozen=True)
 class SharedLookup:
-    """The shared CI digests that a run took, and those from the last passed default-branch record; ``previous`` is
-    None when that record or its digests are missing, evicted or unreadable."""
+    """The shared CI digests that a run took, and those of the default branch's last passed run; ``previous`` is None
+    when no record or plan gives them."""
 
     digests: dict[str, str]
     previous: dict[str, str] | None
@@ -541,22 +575,47 @@ def read_shared_lookup(path: Path) -> SharedLookup:
                         fallback if isinstance(fallback, str) and fallback else None)
 
 
-def shared_lookup(digests: dict[str, str], default_record: Path | None) -> SharedLookup:
+def shared_lookup(digests: dict[str, str], default_record: Path | None, found: Lookup | None = None,
+                  api: Api | None = None) -> SharedLookup:
     """Compare ``digests`` with the shared CI digests stored in the restored default-branch record, with no log
-    scraping and no fixed walk limit. A missing, evicted or unreadable record or digest returns ``previous=None``
-    and records a fallback reason so selection runs more."""
-    rec, fb, detail = read_default_record(default_record)
-    if rec is None:
-        return SharedLookup(digests, None, detail, run=None, commit=None, fallback=fb,
-                            log=(f"No digests to compare with: {detail}.",))
-    if rec.digests is None:
-        why = f"the default-branch record of run {rec.run_id} on {rec.commit} holds no readable shared CI digests"
-        return SharedLookup(digests, None, why, run=rec.run_id, commit=rec.commit, fallback="unreadable-default-branch-digests",
-                            log=(f"No digests to compare with: {why}.",))
-    compared = "equal" if rec.digests == digests else "differ from"
-    why = f"the shared CI digests {compared} those of run {rec.run_id}, the last passed default-branch record on {rec.commit}"
-    return SharedLookup(digests, rec.digests, why, run=rec.run_id, commit=rec.commit, fallback=None,
-                        log=(f"Read default-branch record of run {rec.run_id} on {rec.commit}.",))
+    scraping and no fixed walk limit. On a landing (``found``) they must be those of the last passed commit: when the
+    record is gone or belongs to another commit, ``api`` reads them from the plan of that commit's run. Without
+    readable digests ``previous`` is None with a fallback reason, so selection runs more."""
+    record, fallback, detail = read_default_record(default_record)
+    passed = found.last_passed if found is not None else None
+    if record is not None and record.digests is None:
+        fallback, detail = "unreadable-default-branch-digests", f"the default-branch record of run {record.run_id} on {record.commit} holds no readable shared CI digests"
+    elif record is not None and passed is not None and record.commit != passed.commit:
+        fallback, detail = "unreadable-default-branch-digests", f"the default-branch record of run {record.run_id} is of {record.commit} and not of the last passed commit {passed.commit}"
+    if fallback is None:
+        assert record is not None
+        compared = "equal" if record.digests == digests else "differ from"
+        why = f"the shared CI digests {compared} those of run {record.run_id}, the last passed default-branch record on {record.commit}"
+        return SharedLookup(digests, record.digests, why, run=record.run_id, commit=record.commit, fallback=None,
+                            log=(f"Read default-branch record of run {record.run_id} on {record.commit}.",))
+    if passed is not None and api is not None:
+        previous, problem = plan_digests(api, passed.run)
+        if previous is not None:
+            compared = "equal" if previous == digests else "differ from"
+            why = f"the shared CI digests {compared} those in the plan of run {passed.run}, which passed the last passed commit {passed.commit}"
+            return SharedLookup(digests, previous, why, run=passed.run, commit=passed.commit,
+                                log=(f"Read the digests from the plan of run {passed.run}, because {detail}.",))
+        detail += f", and {problem}"
+    return SharedLookup(digests, None, detail, run=record.run_id if record is not None else None,
+                        commit=record.commit if record is not None else None, fallback=fallback,
+                        log=(f"No digests to compare with: {detail}.",))
+
+
+def plan_digests(api: Api, run_id: int) -> tuple[dict[str, str] | None, str]:
+    """The shared CI digests in the plan document of a run, or None with why."""
+    try:
+        plan, problem = run_artifact(api, run_id, PLAN_ARTIFACT, PLAN_FILE)
+    except ApiError as error:
+        return None, f"the plan of run {run_id} could not be read: {error}"
+    if problem:
+        return None, f"the `{PLAN_ARTIFACT}` artifact of run {run_id} is {problem}"
+    digests = parse_digests(plan.get("digests")) if isinstance(plan, dict) else None
+    return digests, "" if digests is not None else f"the plan of run {run_id} holds no readable shared CI digests"
 
 
 def uses_tested_digests(found: Lookup | None) -> bool:
@@ -564,53 +623,22 @@ def uses_tested_digests(found: Lookup | None) -> bool:
     return found is not None and found.case in ("identical", "behind")
 
 
-def tested_digests(found: Lookup | None) -> dict[str, str] | None:
-    """The shared CI digests that the passed pull-request run of an identical or behind merge took."""
-    return found.tested_digests if uses_tested_digests(found) else None
-
-
-def tested_reason(found: Lookup, digests: dict[str, str]) -> str:
-    if found.tested_digests is None:
-        who = f"run {found.tested_run} of pull request #{found.pull_request}" if found.tested_run is not None else f"pull request #{found.pull_request}"
-        return f"the shared CI digests of {who} could not be read"
-    if found.tested_digests == digests:
-        return f"the tested tree took the same shared CI digests in run {found.tested_run} of pull request #{found.pull_request}"
-    return f"the shared CI digests differ from those of run {found.tested_run} of pull request #{found.pull_request}"
-
-
-def shared_markdown(found: SharedLookup, push: Lookup | None = None) -> str:
-    if push is not None and uses_tested_digests(push):
-        if push.tested_digests is None:
-            text = "Every suite runs: " + tested_reason(push, found.digests)
-        else:
-            moved = found.moved_digests(push.tested_digests, use_given=True)
-            if not moved:
-                prefix = "No suite runs: " if push.case == "identical" else "The selection runs as usual: "
-            else:
-                prefix = f"Moved digests ({', '.join(f'`{name}`' for name in sorted(moved))}): "
-            text = prefix + tested_reason(push, found.digests)
-            text += f", which decides in place of the base branch, where {found.reason}"
+def shared_markdown(found: SharedLookup) -> str:
+    moved = found.moved_digests()
+    if moved is None:
+        prefix = "Every suite is selected: "
+    elif moved:
+        prefix = f"Moved digests ({', '.join(f'`{name}`' for name in sorted(moved))}): "
     else:
-        moved = found.moved_digests()
-        if moved is None:
-            prefix = "Every suite runs: "
-        elif moved:
-            prefix = f"Moved digests ({', '.join(f'`{name}`' for name in sorted(moved))}): "
-        else:
-            prefix = "The selection runs as usual: "
-        text = prefix + found.reason
-    return f"## Shared CI digests\n\n{text}.\n"
+        prefix = "The selection runs as usual: "
+    return f"## Shared CI digests\n\n{prefix}{found.reason}.\n"
 
 
 def lookup_markdown(found: Lookup) -> str:
-    if found.case == "behind" and not found.landing_base_passed:
-        prefix = "Everything the newer base can affect runs: "
-    else:
-        text = {"identical": "No suite runs: ", "behind": "Only units that both sides affect run: ",
-                "pull-request": "The selection runs over the pull request's files: ", "own": "The selection runs over the push's own changed files: "}
-        prefix = text[found.case]
     text = last_passed_text(found)
-    return f"## Push lookup\n\n{prefix}{found.reason}.\n\n{text[0].upper()}{text[1:]}.\n"
+    selects = ("Every suite runs" if found.last_passed is None
+               else "The suites are selected over every change since the last passed commit")
+    return f"## Push lookup\n\n{selects}: {text}.\n\n{found.reason[:1].upper()}{found.reason[1:]}.\n"
 
 
 # --- the reuse key --------------------------------------------------------------------------------------------
@@ -628,6 +656,13 @@ def tree_entries(root: Path, revision: str = "HEAD") -> dict[str, str]:
             mode, _, object_id = meta.split(" ")
             entries[path] = f"{mode} {object_id}"
     return entries
+
+
+def tree_id(root: Path, revision: str) -> str:
+    found = git(root, "rev-parse", f"{revision}^{{tree}}")
+    if found.returncode != 0:
+        raise RecordError(f"the tree of {revision} could not be read: {found.stderr.strip()}")
+    return found.stdout.strip()
 
 
 def membership_names(membership: str, files: frozenset[str], matches) -> list[str]:
@@ -706,15 +741,17 @@ def unit_key(reads: dict, context: str) -> str:
 
 
 @dataclass(frozen=True)
-class DefaultBranchRecord:
-    """Structured record written by a passed default-branch run in the default branch's cache scope."""
+class Record:
+    """The passed results of a pull request or of the default branch, as one run wrote them. Each pass names the run
+    that earned it, also when a later run took it over."""
 
     version: int
     run_id: int
-    commit: str
+    commit: str  # the tested commit: the merge commit of a pull request, or the commit on the default branch
     tree: str
     digests: dict[str, str] | None
-    passed: dict[str, int]
+    passed: dict[str, int]  # by reuse key
+    passed_on_tree: dict[str, int]  # by name: passes of checks without a key, valid only for this tree and these digests
 
     def document(self) -> dict:
         return {
@@ -724,59 +761,80 @@ class DefaultBranchRecord:
             "tree": self.tree,
             "digests": self.digests,
             "passed": dict(sorted(self.passed.items())),
+            "passed_on_tree": dict(sorted(self.passed_on_tree.items())),
         }
 
+    def passes(self, tree: str, digests: dict[str, str] | None) -> dict[str, int]:
+        """The passes that hold for a landing with ``tree`` and the shared CI ``digests``, by key or name."""
+        exact = tree == self.tree and digests is not None and digests == self.digests
+        return self.passed | (self.passed_on_tree if exact else {})
 
-def read_default_record(path: Path | None) -> tuple[DefaultBranchRecord | None, str | None, str]:
-    """Read and validate a default-branch record; returns ``(record, fallback_reason, detail)``.
-    Never raises on a missing, evicted or unreadable record so callers always fall back to running more."""
+
+def is_run_map(value: object) -> bool:
+    return (isinstance(value, dict)
+            and all(isinstance(k, str) and k and isinstance(v, int) and not isinstance(v, bool) for k, v in value.items()))
+
+
+def read_record(path: Path) -> Record:
+    """Read and validate the record of a pull request or of the default branch."""
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        raise RecordError(f"{path} cannot be read: {error}") from error
+    if not isinstance(raw, dict):
+        raise RecordError(f"{path} must be a JSON object")
+    version, run_id, commit, tree = (raw.get(name) for name in ("version", "run_id", "commit", "tree"))
+    passed, passed_on_tree = raw.get("passed"), raw.get("passed_on_tree")
+    if (version != RECORD_VERSION or isinstance(version, bool)
+            or not isinstance(run_id, int) or isinstance(run_id, bool)
+            or not isinstance(commit, str) or not FULL_SHA.fullmatch(commit)
+            or not isinstance(tree, str) or not FULL_SHA.fullmatch(tree)
+            or not is_run_map(passed) or not all(HEX_DIGEST.fullmatch(key) for key in passed)
+            or not is_run_map(passed_on_tree) or any(HEX_DIGEST.fullmatch(name) for name in passed_on_tree)):
+        raise RecordError(f"{path} has an invalid structure")
+    digests = parse_digests(raw.get("digests")) if raw.get("digests") is not None else None
+    return Record(version, run_id, commit, tree, digests, dict(passed), dict(passed_on_tree))
+
+
+def read_default_record(path: Path | None) -> tuple[Record | None, str | None, str]:
+    """The default-branch record as ``(record, fallback_reason, detail)``. Never raises on a missing, evicted or
+    unreadable record so callers always fall back to running more."""
     if path is None or not path.is_file():
         where = f" {path}" if path is not None else ""
         return None, "missing-default-branch-record", f"the default-branch record{where} is missing or evicted"
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as error:
-        return None, "unreadable-default-branch-record", f"the default-branch record {path} cannot be read: {error}"
-    if not isinstance(raw, dict):
-        return None, "unreadable-default-branch-record", f"the default-branch record {path} must be a JSON object"
-    version = raw.get("version")
-    run_id = raw.get("run_id")
-    commit = raw.get("commit")
-    tree = raw.get("tree")
-    passed = raw.get("passed")
-    if (version != DEFAULT_RECORD_VERSION or isinstance(version, bool)
-            or not isinstance(run_id, int) or isinstance(run_id, bool)
-            or not isinstance(commit, str) or not FULL_SHA.fullmatch(commit)
-            or not isinstance(tree, str) or not FULL_SHA.fullmatch(tree)
-            or not isinstance(passed, dict)
-            or not all(isinstance(k, str) and k and isinstance(v, int) and not isinstance(v, bool) for k, v in passed.items())):
-        return None, "unreadable-default-branch-record", f"the default-branch record {path} has an invalid structure"
-    digests = parse_digests(raw.get("digests")) if raw.get("digests") is not None else None
-    return DefaultBranchRecord(version, run_id, commit, tree, digests, dict(passed)), None, ""
-
-
-def read_record(path: Path | None) -> dict[str, int]:
-    """The passed results of a record: unit key to the run it passed in; a missing file holds none."""
-    if path is None or not path.is_file():
-        return {}
-    try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as error:
-        raise RecordError(f"the result record {path} cannot be read: {error}") from error
-    passed = raw.get("passed") if isinstance(raw, dict) else None
-    if not isinstance(passed, dict) or not all(isinstance(key, str) and isinstance(run, int) and not isinstance(run, bool) for key, run in passed.items()):
-        raise RecordError(f"the result record {path} must hold passed, an object from unit key to run id")
-    return passed
-
-
-def read_pr_record_safe(path: Path | None) -> tuple[dict[str, int], str | None, str]:
-    """Read a pull-request result record without failing selection when it is unreadable."""
-    if path is None or not path.is_file():
-        return {}, None, ""
-    try:
         return read_record(path), None, ""
     except RecordError as error:
-        return {}, "unreadable-pr-results", str(error)
+        return None, "unreadable-default-branch-record", f"the default-branch record {error}"
+
+
+def read_pr_record_safe(path: Path, found: Lookup | None = None) -> tuple[Record | None, str | None, str]:
+    """The pull request's record as ``(record, fallback_reason, detail)``. A pull-request run restores it from its cache
+    and may be the first one, without a record. A landing (``found``) reads the record of the run that tested it, which
+    must be there and name that run and its commit."""
+    if not path.is_file():
+        if found is None or found.tested_run is None:
+            return None, None, ""
+        return None, "missing-pr-results", f"run {found.tested_run} of pull request #{found.pull_request} left no record of its passed results"
+    try:
+        record = read_record(path)
+    except RecordError as error:
+        return None, "unreadable-pr-results", f"the pull request's record {error}"
+    if found is not None and (record.run_id, record.commit) != (found.tested_run, found.tested_merge):
+        return None, "unreadable-pr-results", f"the pull request's record is of run {record.run_id} on {record.commit} and not of the run that tested the landing"
+    return record, None, ""
+
+
+def landing_passes(default: Record | None, pull_request: Record | None, blocked: set[str], tree: str,
+                   digests: dict[str, str] | None) -> dict[str, int]:
+    """The passes that a landing with ``tree`` and the shared CI ``digests`` may take over, by key or name, each with the
+    newest run that a record names for it. ``blocked`` holds the keys and names of the units that no pass of the pull
+    request may stand for."""
+    passes = default.passes(tree, digests) if default is not None else {}
+    for key, run in (pull_request.passes(tree, digests) if pull_request is not None else {}).items():
+        if key not in blocked:
+            passes[key] = max(run, passes.get(key, run))
+    return passes
 
 
 def has_failing_job(needs: dict) -> bool:
@@ -852,49 +910,51 @@ def reused_unit_outputs(needs: dict, selection_job: str) -> dict:
     return reused_units if isinstance(reused_units, dict) else {}
 
 
-def store(needs: dict, passed: set[tuple[str, str]], run_id: int, selection_job: str = "select", *,
-          with_additions: set[tuple[str, str]] = frozenset(), applied: dict[str, str] | None = None) -> dict[str, int] | None:
-    """The record of a run: the results ``select`` reused, and every unit that ran and passed with all its entry
-    files. ``selection_job`` names the job of the needs context that ran ``select``. Accepts a failed ``plan`` job
-    whose ``plan`` output is non-empty and whose ``selection`` output is ``success``; returns None when the selection
-    is not accepted, so that nothing is stored. A job that failed or was cancelled, such as a shard that reached its
-    time limit, costs the record only the units whose passes no job reports.
+def store(needs: dict, passed: set[tuple[str, str]], run_id: int, commit: str, tree: str, digests: dict[str, str] | None,
+          selection_job: str = "select", *, with_additions: set[tuple[str, str]] = frozenset(),
+          applied: dict[str, str] | None = None) -> Record | None:
+    """The record of a run that tested ``commit``: the results ``select`` took over, and every unit that ran and passed
+    with all its entry files. ``selection_job`` names the job of the needs context that ran ``select``. Accepts a failed
+    ``plan`` job whose ``plan`` output is non-empty and whose ``selection`` output is ``success``; returns None when the
+    selection is not accepted, so that nothing is stored. A job that failed or was cancelled, such as a shard that
+    reached its time limit, costs the record only the units whose passes no job reports. A unit without a stored list
+    passes only for this run's tree.
 
     In a run whose checks reported additions, ``with_additions`` holds the passed entry files that the additions name,
     and ``applied`` maps the key of each running or reused unit to its key under the suite list with every addition of
     the run applied. Every running unit all of whose entry files passed, with or without additions, is then also stored
-    under that key, and a unit with additions or without a stored list only under it: the applied lists cover all that
-    it read, and its own key does not. Every reused unit whose key is in ``applied`` is stored under its applied key as
-    well, keeping the run id it originally passed in."""
+    under that key, and a unit with additions only under it: the applied lists cover all that it read, and its own key
+    does not. Every reused unit whose key is in ``applied`` is stored under its applied key as well, keeping the run id
+    it originally passed in."""
     units, reused = selection_outputs(needs, selection_job)
     if units is None or reused is None:
         return None
-    record = {key: run for key, run in reused.items() if isinstance(run, int) and not isinstance(run, bool)}
+    passes = {key: run for key, run in reused.items() if isinstance(run, int) and not isinstance(run, bool)}
     if applied is not None:
-        for key, run in list(record.items()):
+        for key, run in list(passes.items()):
             if key in applied:
-                record[applied[key]] = run
+                passes[applied[key]] = run
     for key, unit in units.items():
         if not isinstance(unit, dict) or not unit.get("entries"):
             continue
         pairs = [(unit.get("suite"), entry) for entry in unit["entries"]]
-        if not unit.get("unlisted") and HEX_DIGEST.fullmatch(key) and all(pair in passed for pair in pairs):
-            record[key] = run_id
+        if all(pair in passed for pair in pairs):
+            passes[key] = run_id
         if applied is not None and key in applied and all(pair in passed or pair in with_additions for pair in pairs):
-            record[applied[key]] = run_id
-    return record
+            passes[applied[key]] = run_id
+    return Record(RECORD_VERSION, run_id, commit, tree, digests,
+                  {key: run for key, run in passes.items() if HEX_DIGEST.fullmatch(key)},
+                  {key: run for key, run in passes.items() if key.startswith(UNLISTED_PREFIX)})
 
 
 def store_default_branch(needs: dict, passed: set[tuple[str, str]], run_id: int, commit: str, tree: str,
-                         digests: dict[str, str] | None, selection_job: str = "plan") -> DefaultBranchRecord | None:
-    """Build the default-branch record for a passed default-branch run, or None when any job failed or was cancelled."""
+                         digests: dict[str, str] | None, selection_job: str = "plan") -> Record | None:
+    """The default-branch record of a passed default-branch run, or None when any job failed or was cancelled."""
     selection = needs.get(selection_job)
     if not isinstance(selection, dict) or selection.get("result") != "success" or has_failing_job(needs):
         return None
-    passed_map = store(needs, passed, run_id, selection_job)
-    if passed_map is None:
-        passed_map = {}
-    return DefaultBranchRecord(DEFAULT_RECORD_VERSION, run_id, commit, tree, digests, passed_map)
+    return (store(needs, passed, run_id, commit, tree, digests, selection_job)
+            or Record(RECORD_VERSION, run_id, commit, tree, digests, {}, {}))
 
 
 def environment_api() -> Api:

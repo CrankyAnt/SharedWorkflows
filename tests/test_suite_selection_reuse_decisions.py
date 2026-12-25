@@ -54,6 +54,7 @@ class ReuseTests(FixtureRepository):
         github_output.unlink(missing_ok=True)
         with redirect_stdout(io.StringIO()):
             code = suite_selection.main(["store", "--needs", str(needs), "--passed", str(directory), "--run-id", str(run),
+                                         "--commit", git(self.root, "rev-parse", "HEAD"), "--tree", git(self.root, "rev-parse", "HEAD^{tree}"),
                                          *(["--selection-job", job] if job != "select" else []),
                                          *(["--additions", str(additions), "--root", str(self.root)] if additions is not None else []),
                                          "--output", str(self.record), "--github-output", str(github_output)])
@@ -239,7 +240,7 @@ class ReuseTests(FixtureRepository):
         needs.write_text(json.dumps({"select": {"result": "success", "outputs": outputs}}), encoding="utf-8")
         with redirect_stdout(io.StringIO()):
             suite_selection.main(["store", "--needs", str(needs), "--selection-job", "suite-selection", "--passed", str(self.root.parent / "passed-9020"),
-                                  "--run-id", "9021", "--output", str(self.record)])
+                                  "--run-id", "9021", "--commit", self.base, "--tree", self.base, "--output", str(self.record)])
         self.assertFalse(self.record.exists(), "a needs context without the named job stores nothing")
 
     def test_only_passed_units_are_stored_and_a_failed_selection_stores_nothing(self) -> None:
@@ -425,9 +426,10 @@ class ReuseTests(FixtureRepository):
         self.assertIn("brand-new", self.runs(outputs))
         self.assertIn("brand-new", [unit["suite"] for unit in json.loads(outputs["units"]).values()],
                       "a new suite without paths is emitted in units so store --additions can key it")
-        # Without additions, a pass of an unlisted suite is never stored under its sentinel key.
+        # Without additions, a pass of an unlisted suite has no key: it holds for the tested tree alone.
         self.assertTrue(self.store(outputs, [("brand-new", "tests/test_new.py")], 9040))
-        self.assertEqual({}, json.loads(self.record.read_text(encoding="utf-8"))["passed"])
+        stored = json.loads(self.record.read_text(encoding="utf-8"))
+        self.assertEqual(({}, {"unlisted:brand-new": 9040}), (stored["passed"], stored["passed_on_tree"]))
         self.record.unlink()
 
         reads = self.NO_READS | {"paths": ["tests/test_new.py", "src/feature.py"]}

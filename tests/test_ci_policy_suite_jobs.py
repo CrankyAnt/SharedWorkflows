@@ -415,7 +415,7 @@ class PipelinePartTests(unittest.TestCase):
             "Restore the default-branch record",
             "Look up the tested tree of the pushed commit's pull request",
             "Take the shared CI digests",
-            "Look up the shared CI digests from the default-branch record",
+            "Look up the shared CI digests of the default branch",
             "Restore the passed results of the pull request",
             SELECT_STEP,
             "Record the tested state of the pull request",
@@ -441,7 +441,6 @@ class PipelinePartTests(unittest.TestCase):
             "reused": "${{ steps.select.outputs.reused }}",
             "selection": "${{ steps.select.outcome }}",
             "shared-digests": "${{ steps.digest.outputs.shared-digests }}",
-            "identical": "${{ steps.select.outputs.identical }}",
             "jobs": "${{ steps.select.outputs.jobs }}",
         }
         for key, value in expected_outputs.items():

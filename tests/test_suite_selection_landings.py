@@ -1,0 +1,373 @@
+"""What a landing runs and takes over, through select, store, lookup and shared-lookup on fixture repositories with recorded runs."""
+
+from __future__ import annotations
+
+import io
+import json
+import unittest
+from collections.abc import Collection
+from contextlib import redirect_stdout
+from pathlib import Path
+from typing import NamedTuple
+
+from tests.suite_selection_fixtures import git
+from tests.suite_selection_lookup_support import LookupFixture
+from tests.suite_selection_reuse_support import SUITES, suite_selection
+
+WORKFLOW_RUNS = "actions/workflows/validate.yml/runs"
+UNLISTED_SUITES = SUITES | {"suites": [
+    *SUITES["suites"],
+    {"name": "no-list", "entries": ["tests/test_no_list.py"], "command": ["python3", "-m", "unittest"], "setups": ["python"]},
+    {"name": "part-listed", "entries": ["tests/test_new.py"], "paths": ["tests/**"], "entry_selection": True, "entry_paths": {},
+     "command": ["python3", "-m", "unittest"], "setups": ["python"]},
+]}
+
+
+class PullRequest(NamedTuple):
+    number: int
+    head: str
+    base: str
+    merge: str
+    run: int
+    ran: list[str]
+
+
+class Landing(NamedTuple):
+    commit: str
+    run: int
+    ran: list[str]  # the entry files that ran
+    reused: dict[str, int]
+    fallbacks: dict[str, int]
+    outputs: dict[str, str]
+
+
+class LandingFixture(LookupFixture):
+    """Pull requests and landings whose runs go through the commands of the pipeline, with every record they store."""
+
+    DIGESTS = {"language:python": "3" * 64, "platform:linux": "a" * 64, "platform:windows": "1" * 64, "tool:node": "2" * 64}
+    LINUX_MOVED = DIGESTS | {"platform:linux": "b" * 64}
+    EVERY = ["tests/test_both.py", "tests/test_main.py", "tests/test_one.py", "tests/test_pr.py", "tests/test_two.py", "tests/test_win.py"]
+    READ_FEATURE = ["tests/test_both.py", "tests/test_one.py", "tests/test_pr.py", "tests/test_win.py"]
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.default_record = self.root.parent / "default-record.json"
+        self.numbers = iter(range(1, 100))
+        self.run_ids = iter(range(5000, 9000))
+        self.branch: list[dict] = []  # the runs on main, newest first
+        self.earned: set[tuple[str, int]] = set()  # each unit that passed in a run which executed it
+
+    def command(self, *arguments: str) -> None:
+        with self.github(), redirect_stdout(io.StringIO()):
+            self.assertEqual(0, suite_selection.main(list(arguments)))
+
+    def run_and_store(self, outputs: dict[str, str], run: int, digests: dict[str, str], failing: Collection[str], record: Path, *extra: str) -> list[str]:
+        """Run the selected units of a run on the checkout, where ``failing`` entry files fail, and store the result."""
+        units = json.loads(outputs["units"])
+        self.earned |= {(key, run) for key, unit in units.items() if not set(failing) & set(unit["entries"])}
+        ran = sorted(entry for unit in units.values() for entry in unit["entries"])
+        failed = sorted(set(failing) & set(ran))
+        needs, passed = self.root.parent / "needs.json", self.root.parent / f"passed-{run}"
+        needs.write_text(json.dumps({"plan": {"result": "success", "outputs": outputs},
+                                     "suite-selection-jobs": {"result": "failure" if failed else "success", "outputs": {}}}), encoding="utf-8")
+        passed.mkdir()
+        (passed / "passed.json").write_text(json.dumps([{"suite": unit["suite"], "entry": entry} for unit in units.values()
+                                                        for entry in unit["entries"] if entry not in failed]), encoding="utf-8")
+        self.command("store", "--needs", str(needs), "--selection-job", "plan", "--passed", str(passed), "--run-id", str(run),
+                     "--commit", git(self.root, "rev-parse", "HEAD"), "--tree", git(self.root, "rev-parse", "HEAD^{tree}"),
+                     "--digests", json.dumps(digests), "--output", str(record), *extra)
+        return ran
+
+    def shared_lookup(self, digests: dict[str, str], *extra: str) -> str:
+        path = self.root.parent / "shared.json"
+        self.command("shared-lookup", "--root", str(self.root), "--digests", json.dumps(digests), "--default-record", str(self.default_record),
+                     "--output", str(path), *extra)
+        return str(path)
+
+    def pull_request(self, base: str, files: dict[str, str], digests: dict[str, str] = DIGESTS, cached: Path | None = None) -> PullRequest:
+        """A pull request with ``files`` whose run on its merge into ``base`` passed and uploaded its record. ``cached`` is
+        the record that an earlier push left in the pull request's cache."""
+        number, run = next(self.numbers), next(self.run_ids)
+        git(self.root, "checkout", "-q", "-B", f"topic-{number}", base)
+        head = self.commit(f"change {number}", files)
+        git(self.root, "checkout", "-q", "--detach", base)
+        git(self.root, "merge", "-q", "--no-ff", "-m", f"Merge {head} into {base}", head)
+        merge = git(self.root, "rev-parse", "HEAD")
+        outputs, _, _ = self.select("--base", base, "--head", head, "--compare", "merge-base", "--event", "pull_request",
+                                    "--results", str(cached or self.root.parent / "no-record.json"),
+                                    "--default-record", str(self.default_record), "--shared-lookup", self.shared_lookup(digests))
+        record, state = self.record_of(run), self.root.parent / "tested-state.json"
+        ran = self.run_and_store(outputs, run, digests, (), record)
+        self.command("tested-state", "--root", str(self.root), "--pull-request", str(number), "--run-id", str(run),
+                     "--digests", json.dumps(digests), "--output", str(state))
+        self.api.json(f"{WORKFLOW_RUNS}?head_sha={head}&event=pull_request&status=success&per_page=20",
+                      {"total_count": 1, "workflow_runs": [{"id": run, "head_sha": head, "event": "pull_request", "conclusion": "success"}]})
+        self.api.json(f"git/commits/{merge}", {"sha": merge, "tree": {"sha": git(self.root, "rev-parse", "HEAD^{tree}")},
+                                               "parents": [{"sha": base}, {"sha": head}]})
+        self.api.artifact(run, 10 * run, "tested-state", {"tested-state.json": state.read_bytes()})
+        self.api.artifact(run, 10 * run + 1, "pull-request-record", {"record.json": record.read_bytes()})
+        return PullRequest(number, head, base, merge, run, ran)
+
+    def record_of(self, run: int) -> Path:
+        return self.root.parent / f"record-{run}.json"
+
+    def land(self, onto: str, change: PullRequest | dict[str, str], digests: dict[str, str] = DIGESTS, failing: Collection[str] = (),
+             finished: bool = True, attempt: int = 1) -> Landing:
+        """Land a pull request, or files as a direct push, on ``onto`` and run the default branch's run of that commit."""
+        run = next(self.run_ids)
+        git(self.root, "checkout", "-q", "-B", "main", onto)
+        if isinstance(change, PullRequest):
+            git(self.root, "merge", "-q", "--squash", change.head)
+            landed = self.commit(f"change (#{change.number})")
+            pulls = [{"number": change.number, "merge_commit_sha": landed, "head": {"sha": change.head}}]
+        else:
+            landed, pulls = self.commit("direct push", change), []
+        self.api.json(f"commits/{landed}/pulls", pulls)
+        self.branch_runs({"id": run, "event": "push", "head_sha": landed, "status": "in_progress", "conclusion": None}, *self.branch)
+        lookup, record, decisions = (self.root.parent / name for name in ("lookup.json", "pull-request-record.json", "decisions.json"))
+        self.lookup(landed, onto, attempt, "--pull-request-record", str(record), own_run=run)
+        shared = self.shared_lookup(digests, "--lookup", str(lookup))
+        outputs, _, _ = self.select("--lookup", str(lookup), "--results", str(record), "--default-record", str(self.default_record),
+                                    "--run-attempt", str(attempt), "--shared-lookup", shared, "--unit-decisions", str(decisions))
+        if finished:
+            ran = self.run_and_store(outputs, run, digests, failing, self.default_record, "--default-branch")
+            verdict = "failure" if set(failing) & set(ran) else "success"
+            self.branch.insert(0, self.branch_run(run, landed, verdict))
+        else:
+            ran = sorted(entry for unit in json.loads(outputs["units"]).values() for entry in unit["entries"])
+            self.branch.insert(0, self.branch_run(run, landed, None, status="in_progress", conclusion=None))
+        self.api.artifact(run, 10 * run, "ci-plan", {"ci-plan.json": json.dumps({"digests": digests}).encode()})
+        return Landing(landed, run, ran, json.loads(outputs["reused"]), json.loads(decisions.read_text(encoding="utf-8"))["fallbacks"], outputs)
+
+    def default_passes(self) -> dict:
+        return json.loads(self.default_record.read_text(encoding="utf-8"))
+
+    def expire_plan(self, run: int) -> None:
+        self.api.json(f"actions/runs/{run}/artifacts?name=ci-plan", {"total_count": 0, "artifacts": []})
+
+    def without_digests(self, run: int) -> None:
+        """Leave the next landing no digests to compare with, so that it selects every unit: neither in the
+        default-branch record nor in the plan of ``run``."""
+        self.default_record.write_text(json.dumps(self.default_passes() | {"digests": None}), encoding="utf-8")
+        self.expire_plan(run)
+
+    def passed_base(self) -> Landing:
+        """The first landing on main, which passes every unit."""
+        return self.land(self.base, {"README.md": "first\n"})
+
+
+class LandingTests(LandingFixture):
+    FEATURE = {"src/feature.py": "feature v2\n"}
+    MOVED = {"src/moved.py": "moved v2\n"}
+    FAILED = "tests/test_main.py"
+
+    def test_a_landing_without_a_last_passed_commit_runs_every_unit(self) -> None:
+        change = self.pull_request(self.base, self.FEATURE)
+        self.assertEqual(self.EVERY, change.ran, "the first pull request passes every unit")
+        self.assertEqual(self.EVERY, self.land(self.base, change).ran)
+
+    def test_a_landing_on_a_base_that_has_not_passed_runs_what_its_pull_request_did_not(self) -> None:
+        for base in ("red", "unfinished"):
+            with self.subTest(landing_base=base):
+                self.setUp()
+                first = self.passed_base()
+                broken = self.land(first.commit, self.MOVED, failing=[self.FAILED], finished=base == "red")
+                change = self.pull_request(broken.commit, self.FEATURE)
+                self.assertEqual(self.READ_FEATURE, change.ran)
+                landing = self.land(broken.commit, change)
+                self.assertEqual([self.FAILED], landing.ran, "its tree equals the tested tree, but its pull request did not run what failed")
+
+    def test_the_landings_after_a_red_one_run_what_failed_until_a_run_passes_it(self) -> None:
+        for between in ("red", "unfinished"):
+            with self.subTest(landing_in_between=between):
+                self.setUp()
+                first = self.passed_base()
+                broken = self.land(first.commit, self.MOVED, failing=[self.FAILED])
+                second = self.land(broken.commit, {"README.md": "second\n"}, failing=[self.FAILED], finished=between == "red")
+                third = self.land(second.commit, {"README.md": "third\n"})
+                self.assertIn(self.FAILED, third.ran)
+                self.assertEqual([], self.land(third.commit, {"README.md": "after the green run\n"}).ran)
+
+    def test_a_landing_takes_over_what_its_own_pull_request_passed_on_a_red_base(self) -> None:
+        first = self.passed_base()
+        broken = self.land(first.commit, self.MOVED, failing=[self.FAILED])
+        repair = self.pull_request(broken.commit, {"src/moved.py": "moved v3\n"})
+        self.assertIn(self.FAILED, repair.ran)
+        self.assertEqual([], self.land(broken.commit, repair).ran)
+
+    def test_a_unit_that_the_newer_base_can_affect_takes_over_no_pass_of_the_pull_request_until_that_base_passed(self) -> None:
+        both, moved = "tests/test_both.py", ["tests/test_both.py", self.FAILED]
+        for tree, files, passed, unpassed in (("the tested tree", self.FEATURE | self.MOVED, [], moved), ("another tree", self.FEATURE, [both], moved)):
+            for base, expected in (("passed", passed), ("red", unpassed), ("unfinished", unpassed)):
+                with self.subTest(landing_base=base, lands=tree):
+                    self.setUp()
+                    first = self.passed_base()
+                    change = self.pull_request(first.commit, files)
+                    newer = self.land(first.commit, self.MOVED, failing=[self.FAILED] if base == "red" else (), finished=base != "unfinished")
+                    self.assertEqual(expected, self.land(newer.commit, change).ran)
+
+    def test_a_landing_on_a_passed_base_with_the_tested_tree_runs_a_unit_only_after_a_digest_moved(self) -> None:
+        linux = [entry for entry in self.EVERY if entry != "tests/test_win.py"]
+        for label, landed_under, expected in (("unmoved", self.DIGESTS, []), ("moved", self.LINUX_MOVED, linux)):
+            with self.subTest(digests=label):
+                self.setUp()
+                first = self.passed_base()
+                landing = self.land(first.commit, self.pull_request(first.commit, self.FEATURE), landed_under)
+                self.assertEqual((expected, {}), (landing.ran, landing.fallbacks))
+
+    def test_a_pull_request_that_ran_under_the_moved_digests_spares_the_landing_that_run(self) -> None:
+        first = self.passed_base()
+        change = self.pull_request(first.commit, self.FEATURE, self.LINUX_MOVED)
+        self.assertEqual(self.EVERY, change.ran)
+        self.assertEqual([], self.land(first.commit, change, self.LINUX_MOVED).ran)
+
+    def test_a_landing_uses_what_the_newer_base_passed_after_the_pull_request_ran(self) -> None:
+        first = self.passed_base()
+        change = self.pull_request(first.commit, self.FEATURE)
+        newer = self.land(first.commit, {"README.md": "under the moved digest\n"}, self.LINUX_MOVED)
+        landing = self.land(newer.commit, change, self.LINUX_MOVED)
+        self.assertEqual([entry for entry in self.READ_FEATURE if entry != "tests/test_win.py"], landing.ran,
+                         "the other units passed under the moved digest on the newer base")
+        self.assertEqual({newer.run, change.run, landing.run}, set(self.default_passes()["passed"].values()))
+
+    def test_of_two_passes_with_the_same_inputs_a_landing_takes_over_the_newest(self) -> None:
+        change = self.pull_request(self.base, {"README.md": "read by no suite\n"})
+        newer = self.land(self.base, {"src/other.py": "other v2\n"})
+        self.without_digests(newer.run)
+        self.assertEqual(self.EVERY, change.ran)
+        landing = self.land(newer.commit, change)
+        self.assertEqual(([], {newer.run}), (landing.ran, set(landing.reused.values())))
+
+    def test_every_pass_in_the_default_branch_record_names_a_run_that_executed_the_unit(self) -> None:
+        first = self.passed_base()
+        change = self.pull_request(first.commit, self.FEATURE)
+        landing = self.land(first.commit, change)
+        passes = self.default_passes()["passed"]
+        self.assertEqual([], landing.ran)
+        self.assertEqual({first.run: 2, change.run: 4}, {run: list(passes.values()).count(run) for run in set(passes.values())},
+                         "a pass that is taken over stays with the run that earned it")
+        self.assertLessEqual(set(passes.items()), self.earned)
+
+        # With the record gone, the units that no run proves again are absent, whatever tree passed.
+        change = self.pull_request(landing.commit, {"src/other.py": "other v2\n"})
+        self.default_record.unlink()
+        landing = self.land(landing.commit, change)
+        self.assertEqual([], landing.ran)
+        self.assertEqual([change.run], list(self.default_passes()["passed"].values()))
+
+    def test_a_landing_whose_pull_request_record_cannot_be_read_runs_what_it_would_have_taken_over(self) -> None:
+        def missing(change: PullRequest) -> None:
+            self.api.json(f"actions/runs/{change.run}/artifacts?name=pull-request-record", {"total_count": 0, "artifacts": []})
+
+        def serve(change: PullRequest, content: dict | bytes) -> None:
+            self.api.artifact(change.run, 10 * change.run + 1, "pull-request-record",
+                              content if isinstance(content, bytes) else {"record.json": json.dumps(content).encode()})
+
+        def record(change: PullRequest) -> dict:
+            return json.loads(self.record_of(change.run).read_text(encoding="utf-8"))
+
+        for label, damage, fallback in (
+                ("missing", missing, "missing-pr-results"),
+                ("no archive", lambda change: serve(change, b"no archive"), "missing-pr-results"),
+                ("a record of an older version", lambda change: serve(change, {"passed": record(change)["passed"]}), "unreadable-pr-results"),
+                ("a record of another run", lambda change: serve(change, record(change) | {"run_id": 1}), "unreadable-pr-results")):
+            with self.subTest(record=label):
+                self.setUp()
+                first = self.passed_base()
+                change = self.pull_request(first.commit, self.FEATURE)
+                damage(change)
+                landing = self.land(first.commit, change)
+                self.assertEqual((self.READ_FEATURE, {fallback: 1}), (landing.ran, landing.fallbacks))
+
+    def test_a_late_or_failed_answer_for_the_record_or_the_plan_is_asked_again(self) -> None:
+        for artifact in ("pull-request-record", "ci-plan"):
+            for label, answer in (("empty", {"total_count": 0, "artifacts": []}), ("failed", None)):
+                with self.subTest(artifact=artifact, answer=label):
+                    self.setUp()
+                    first = self.passed_base()
+                    change = self.pull_request(first.commit, self.FEATURE)
+                    if artifact == "ci-plan":
+                        self.default_record.unlink()
+                    run = change.run if artifact == "pull-request-record" else first.run
+                    self.api.first_answer(f"actions/runs/{run}/artifacts?name={artifact}", answer)
+                    landing = self.land(first.commit, change)
+                    self.assertEqual(([], {} if artifact == "pull-request-record" else {"missing-default-branch-record": 1}), (landing.ran, landing.fallbacks))
+
+    def test_without_the_default_branch_record_the_plan_of_the_last_passed_commit_gives_the_digests(self) -> None:
+        gone = {"missing-default-branch-record": 1}
+        for label, landed_under, plan, expected in (
+                ("the same digests", self.DIGESTS, True, []),
+                ("a moved digest", self.DIGESTS | {"tool:node": "f" * 64}, True, ["tests/test_two.py"]),
+                ("an expired plan", self.DIGESTS, False, [self.FAILED, "tests/test_two.py"])):
+            with self.subTest(plan=label):
+                self.setUp()
+                first = self.passed_base()
+                change = self.pull_request(first.commit, self.FEATURE)
+                self.default_record.unlink()
+                if not plan:
+                    self.expire_plan(first.run)
+                landing = self.land(first.commit, change, landed_under)
+                self.assertEqual((expected, gone), (landing.ran, landing.fallbacks))
+
+    def test_the_digests_of_a_record_of_another_commit_do_not_stand_for_the_last_passed_commit(self) -> None:
+        first = self.land(self.base, {"README.md": "first\n"}, self.LINUX_MOVED)
+        kept = self.default_record.read_text(encoding="utf-8")
+        second = self.land(first.commit, self.MOVED)
+        self.default_record.write_text(kept, encoding="utf-8")
+        landing = self.land(second.commit, {"README.md": "third\n"}, self.LINUX_MOVED)
+        self.assertEqual(["tests/test_both.py", self.FAILED], landing.ran, "no run passed the second landing's change under these digests")
+        self.assertEqual({first.run}, set(landing.reused.values()) - {second.run})
+
+    def test_a_re_run_takes_over_nothing_and_selects_since_the_last_passed_commit(self) -> None:
+        first = self.passed_base()
+        broken = self.land(first.commit, self.MOVED, failing=[self.FAILED])
+        landing = self.land(broken.commit, self.pull_request(broken.commit, self.FEATURE), attempt=2)
+        self.assertEqual(sorted([self.FAILED, *self.READ_FEATURE]), landing.ran)
+        self.without_digests(landing.run)
+        self.assertEqual(self.EVERY, self.land(landing.commit, {"README.md": "again\n"}, attempt=2).ran)
+
+
+class UnlistedLandingTests(LandingFixture):
+    """Units without a stored list, whose inputs are unknown: a suite without paths and an entry file without a list."""
+
+    UNLISTED = ["tests/test_new.py", "tests/test_no_list.py"]
+    NAMES = ["unlisted:no-list", "unlisted:part-listed:tests/test_new.py"]
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.base = self.commit("units without a stored list", {
+            "suites.json": json.dumps(UNLISTED_SUITES, indent=2) + "\n", **{entry: entry + "\n" for entry in self.UNLISTED}})
+
+    def test_only_a_landing_with_exactly_the_tested_tree_and_digests_takes_over_a_unit_without_a_stored_list(self) -> None:
+        for label, newer_files, landed_under, expected in (
+                ("the tested tree and digests", None, self.DIGESTS, []),
+                ("another tree", {"docs.md": "read by no listed suite\n"}, self.DIGESTS, self.UNLISTED),
+                ("a moved digest", None, self.DIGESTS | {"tool:node": "f" * 64}, [*self.UNLISTED, "tests/test_two.py"])):
+            with self.subTest(lands=label):
+                self.setUp()
+                onto = self.passed_base()
+                change = self.pull_request(onto.commit, {"README.md": "read by no listed suite\n"})
+                self.assertEqual(self.UNLISTED, change.ran)
+                if newer_files is not None:
+                    onto = self.land(onto.commit, newer_files)
+                landing = self.land(onto.commit, change, landed_under)
+                self.assertEqual(expected, landing.ran)
+                stored = self.default_passes()["passed_on_tree"]
+                self.assertEqual(dict.fromkeys(self.NAMES, landing.run if expected else change.run), stored)
+                self.assertLessEqual(set(stored.items()), self.earned)
+
+    def test_a_later_push_of_the_pull_request_runs_a_unit_without_a_stored_list_again(self) -> None:
+        first = self.passed_base()
+        pushed = self.pull_request(first.commit, {"README.md": "read by no listed suite\n"})
+        again = self.pull_request(first.commit, {"README.md": "read by no listed suite\n"}, cached=self.record_of(pushed.run))
+        self.assertEqual(self.UNLISTED, again.ran)
+
+    def test_on_a_newer_base_that_has_not_passed_the_tested_tree_does_not_spare_a_unit_without_a_stored_list(self) -> None:
+        first = self.passed_base()
+        change = self.pull_request(first.commit, {"README.md": "read by no listed suite\n", "docs.md": "docs\n"})
+        newer = self.land(first.commit, {"docs.md": "docs\n"}, failing=["tests/test_no_list.py"])
+        self.assertEqual(self.UNLISTED, self.land(newer.commit, change).ran)
+
+
+if __name__ == "__main__":
+    unittest.main()

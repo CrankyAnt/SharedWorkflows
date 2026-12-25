@@ -82,7 +82,7 @@ class DefaultBranchRecordTests(FixtureRepository):
                                     "--default-record", str(self.default_record), *self.LABELS)
         self.assertTrue(self.store_default(outputs, self.ALL_PASSED, 7001, self.base, self.DIGESTS))
         stored = json.loads(self.default_record.read_text(encoding="utf-8"))
-        self.assertEqual(1, stored["version"])
+        self.assertEqual(2, stored["version"])
         self.assertEqual(7001, stored["run_id"])
         self.assertEqual(self.base, stored["commit"])
         self.assertEqual(git(self.root, "rev-parse", f"{self.base}^{{tree}}"), stored["tree"])
@@ -134,7 +134,7 @@ class DefaultBranchRecordTests(FixtureRepository):
                 with redirect_stdout(io.StringIO()):
                     code = suite_selection.main([
                         "store", "--needs", str(needs), "--selection-job", "plan", "--passed", str(directory),
-                        "--run-id", "7005", "--output", str(self.pr_record), "--github-output", str(github_output),
+                        "--run-id", "7005", "--commit", self.base, "--tree", self.base, "--output", str(self.pr_record), "--github-output", str(github_output),
                     ])
                 self.assertEqual(0, code)
                 self.assertEqual("stored=false\n" if expected is None else "stored=true\n", github_output.read_text(encoding="utf-8"))

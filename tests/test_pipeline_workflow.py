@@ -120,7 +120,7 @@ class PipelineInvocationTests(unittest.TestCase):
         hygiene_steps = {step["name"]: step for step in workflow["jobs"]["repository-hygiene"]["steps"] if "name" in step}
         for name in ("Record the checked-out commit and tree", "Restore the default-branch record",
                      "Decide which checks the changed files can affect", "Take the shared CI digests",
-                     "Look up the shared CI digests from the default-branch record", "Restore the passed results of the pull request",
+                     "Look up the shared CI digests of the default branch", "Restore the passed results of the pull request",
                      "Select the suites the changed files touch", "Record the tested state of the pull request",
                      "Upload the tested state of the pull request", "Check the pull request branch", "Consumer checks",
                      "Check the references to repositories of the owner",

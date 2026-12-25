@@ -14,6 +14,7 @@ from unittest import mock
 
 from tests import temporary_support
 from tests.suite_selection_fixtures import TemplateRepoTests, fixture_repository, force_add, git, write
+from tests.suite_selection_reuse_support import record_document
 
 TOOL = Path(__file__).resolve().parents[1] / "actions/suite-selection"
 sys.path.insert(0, str(TOOL))
@@ -141,7 +142,8 @@ class NewEntryFileTests(TemplateRepoTests):
         return json.loads(values["units"]), json.loads(values["reused"])
 
     def passed(self, units: dict, record: Path, run: int) -> None:
-        record.write_text(json.dumps({"passed": {key: run for key in units}}), encoding="utf-8")
+        commit = git(self.root, "rev-parse", "HEAD")
+        record.write_text(json.dumps(record_document(run, commit, commit, passed={key: run for key in units})), encoding="utf-8")
 
     def test_a_passed_result_of_a_suite_selected_as_a_whole_is_reused_only_with_unchanged_entry_files(self) -> None:
         record = Path(self.temporary.name) / "record.json"
