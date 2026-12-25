@@ -250,7 +250,7 @@ What a pull-request run keeps of what it tested: its head, the base it was merge
 _Avoid_: PR record, checkout log
 
 **Default-branch record**:
-What a passed run on the default branch keeps of its passed units, the commit and tree it tested and the digests it ran under; pull requests may take over passes from it and never write it.
+What runs on the default branch keep of their passed units and parts and the digests they ran under, with the **last passed commit** and its tree; pull requests may take over passes from it and never write it.
 _Avoid_: Main cache, base record
 
 **Dispatch run**:
@@ -258,12 +258,16 @@ A run on the default branch that a `repository_dispatch` event starts and that s
 _Avoid_: Repository dispatch, triggered run
 
 **Push lookup**:
-The step of a push run or a dispatch run that reads the structured tested-state record of the pull-request run that tested the commit it runs on (without reading job logs or walking a fixed commit limit), checks the default-branch record on a `behind` merge to verify whether the landing base has passed, counts any fallback by reason, and names its case, `identical`, `behind`, `pull-request` or `own`, from which the suite selection and the pipeline plan select.
+The step of a push run or a dispatch run that reads the structured tested-state record of the pull-request run that tested the commit it runs on (without reading job logs or walking a fixed commit limit), finds the **last passed commit**, counts any fallback by reason, and names its case, `identical`, `behind`, `pull-request` or `own`, from which the suite selection and the pipeline plan select.
 _Avoid_: PR lookup, merge lookup
 
 **Landing base**:
 The commit that a push lands on: the push's previous head, or the commit's first parent when the push has no previous head or the run is a dispatch run.
 _Avoid_: Push base, before commit
+
+**Last passed commit**:
+The newest commit on the default branch, at or before the **landing base** of a run, whose own run gave a green **verdict**; the run selects its checks over every change since it.
+_Avoid_: Last green commit, passed base
 
 **Suite selection**:
 The shared step that decides, from a change and the suite list, which units run and which reuse a passed result.
@@ -274,12 +278,16 @@ What the suite selection runs, skips or reuses as one: a suite, or an entry file
 _Avoid_: Job, test case
 
 **Reuse**:
-Taking a unit's passed result instead of running the unit again, when everything that result depends on equals the run that passed.
+Taking the passed result of a unit or a pipeline part instead of running it again, when everything that result depends on equals the run that passed.
 _Avoid_: Cache hit, skip
 
 **Fallback**:
 Selecting more than a change needs because selection lacks what it needs to decide, such as running a check with unknown inputs on every change; each fallback is counted by its reason.
 _Avoid_: Run-all, safety net
+
+**Avoidable work**:
+A run of a unit or a pipeline part that a passed result with the same inputs of its own could have replaced, or that started only through unknown inputs or a second run of the same event. A **full recording** and a manual re-run are none.
+_Avoid_: Waste, redundant run, unnecessary run
 
 **Accepted risk**:
 A named case in which a green verdict can be wrong, accepted because preventing it costs more than it guards against. The accepted risks are the only exceptions to a trustworthy verdict.
@@ -316,11 +324,11 @@ The time from trigger to verdict of a run outside the planned estimate of the sh
 _Avoid_: Overhead, runner overhead
 
 **Shard**:
-A share of the selected Linux entry files, with the setups they need, sized so that its estimated time stays under a bound; one shard job runs it.
+A share of the selected entry files of one platform, with the setups they need, sized so that its estimated time stays under that platform's bound; one shard job runs it.
 _Avoid_: Partition, batch, chunk
 
 **Shard job**:
-A job that runs entry files in a validation run or a full recording: on Linux the job of one shard, on Windows the one job that runs every Windows entry file.
+The job that runs the entry files of one **shard**, in a validation run or a full recording.
 _Avoid_: Runner, worker, test job
 
 **Speed factor**:
