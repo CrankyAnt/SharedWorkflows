@@ -5,8 +5,9 @@ runner label of its job, the content of every unrecorded input that selects it (
 digests of its platform, tools and language steps. A key cannot tell an added ignore pattern from a removed one, so a
 record holds the ignore rules that its passes ran under beside them.
 ``store`` writes the record of the passed results (``Record``) of a pull-request run or, with ``--default-branch``, of a
-passed default-branch run, and ``store-recording`` adds the passes of a full recording to the latter. A landing takes
-over passes from these two records alone (``landing_passes``).
+passed default-branch run, and ``store-recording`` adds the passes of a full recording to the latter. ``reused_passes``
+is the one rule for what a run takes over from these two records, for the units of the suite selection and for the
+pipeline's parts.
 ``landing_lookup.py`` asks GitHub which commit, run and digests count for a landing. ``suite_selection.py`` runs the
 commands; ``docs/maintaining.md`` documents them.
 """
@@ -16,10 +17,10 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 from ignore_change import IgnoreState, parse_state
 from landing_lookup import FULL_SHA, HEX_DIGEST, Lookup, RecordError, parse_digests
@@ -259,16 +260,35 @@ def read_pr_record_safe(path: Path, found: Lookup | None = None) -> tuple[Record
     return record, None, ""
 
 
-def landing_passes(default: Record | None, pull_request: Record | None, blocked: set[str], tree: str,
-                   digests: dict[str, str] | None) -> dict[str, int]:
-    """The passes that a landing with ``tree`` and the shared CI ``digests`` may take over, by key or name, each with the
-    newest run that a record names for it. ``blocked`` holds the keys and names of the units that no pass of the pull
-    request may stand for."""
-    passes = default.passes(tree, digests) if default is not None else {}
-    for key, run in (pull_request.passes(tree, digests) if pull_request is not None else {}).items():
-        if key not in blocked:
-            passes[key] = max(run, passes.get(key, run))
-    return passes
+class ReusedPasses(NamedTuple):
+    """The passes that a run uses instead of running their checks, by key or name, each with the run that earned it."""
+
+    taken_over: dict[str, int]  # of selected checks, which therefore do not run
+    carried: dict[str, int]  # of checks that a landing does not select, for the new default-branch record
+
+
+def reused_passes(root: Path, found: Lookup | None, selected: Collection[str], every: Collection[str], default: Record | None,
+                  pull_request: Record | None, affected: Callable[[str, str], Collection[str]], digests: dict[str, str] | None,
+                  *, re_run: bool) -> ReusedPasses:
+    """What the ``selected`` checks take over from the two records and, on a landing (``found``), what the rest of
+    ``every`` check carries on, each check by its key or name. A re-run and a landing without a last passed commit take
+    over nothing. On a landing the newest run that a record names for a pass counts. While the landing base has not
+    passed, no pass of the pull request stands for a check that the newer base can affect: ``affected`` gives the checks
+    that the changes between two commits can affect."""
+    if found is None:
+        passes = (default.passed if default is not None else {}) | (pull_request.passed if pull_request is not None else {})
+    else:
+        tree = tree_id(root, found.head)
+        passes = default.passes(tree, digests) if default is not None else {}
+        if pull_request is not None:
+            newer_base = not found.landing_base_passed and found.tested_base != found.landing_base
+            blocked = affected(found.tested_base, found.landing_base) if newer_base else ()
+            for key, run in pull_request.passes(tree, digests).items():
+                if key not in blocked:
+                    passes[key] = max(run, passes.get(key, run))
+    takes_over = not re_run and (found is None or found.last_passed is not None)
+    return ReusedPasses({key: passes[key] for key in selected if takes_over and key in passes},
+                        {key: passes[key] for key in every if found is not None and key in passes and key not in selected})
 
 
 def has_failing_job(needs: dict) -> bool:

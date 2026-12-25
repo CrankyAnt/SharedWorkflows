@@ -2,6 +2,7 @@
 """Plan the pipeline from a repository's configuration file, and give its verdict.
 
     python3 plan.py plan    [--root DIR] [--schemas DIR] [--shared-workflow FILE] [--base SHA --head SHA [--compare merge-base|direct]]
+                            [--lookup FILE] [--shared-lookup FILE] [--results FILE --default-record FILE --run-attempt N]
                             [--workflow NAME] [--event NAME] [--pull-request NUMBER] [--run-id ID] [--github-output FILE] [--summary FILE]
                             [--default-branch NAME --workflow-ref REF]
     python3 plan.py verdict --needs FILE [--summary FILE]
@@ -22,7 +23,10 @@ the one before.
 
 A part that always runs, runs. Any other part runs when the configuration file states it under ``parts`` and, where its
 configuration names ``paths``, a changed path matches them, its own configuration differs from the base, or the changed
-files are unknown. The plan is one JSON document, the output ``plan``: per part ``run``, ``reason`` and ``config``, and
+files are unknown. A landing is compared with its last passed commit. A selected part or PowerShell script takes over a
+pass with the same reuse key (``part_key``) from the records ``--results`` and ``--default-record``, by the rule that the
+suites follow (``reuse.reused_passes``). The plan is one JSON document, the output ``plan``: per part ``run``, ``reason``
+and ``config``, for a pass that was taken over ``reused`` and in ``reused-run`` the run that earned it, and
 for a stated part with the setting ``setups`` the tool and the version of each setup it names, in the listed order, the
 parts switched off and the local workflows registered compared with the base, and whether that comparison was made.
 On a pull request with ``--default-branch`` and ``--workflow-ref`` it also reports a base whose own run on the default
@@ -55,11 +59,14 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from time import monotonic, sleep
-from types import ModuleType
+from typing import TYPE_CHECKING, NamedTuple
 
 PART_FOLDER = Path(__file__).resolve().parent
-sys.path.insert(0, str(PART_FOLDER.parent / "repository-hygiene"))
+sys.path[:0] = [str(PART_FOLDER.parent / "repository-hygiene"), str(PART_FOLDER.parent / "suite-selection")]
 from dependabot_coverage import YamlError, parse_yaml  # noqa: E402
+
+if TYPE_CHECKING:
+    from landing_lookup import Lookup, SharedLookup
 
 CONFIGURATION = ".github/ci-config.yml"
 SCHEMAS = PART_FOLDER / "schema"
@@ -685,74 +692,48 @@ def registered_workflows(configuration: dict | None) -> list[str]:
     return [entry["workflow"] for entry in entries if isinstance(entry, dict) and isinstance(entry.get("workflow"), str)] if isinstance(entries, list) else []
 
 
-LOOKUP_CASES = ("identical", "behind", "pull-request", "own")
-HEX_DIGEST = re.compile(r"[0-9a-f]{64}")
-
-
-def parse_digests(value: object) -> dict[str, str] | None:
-    """Validate a shared CI digests mapping (non-empty dict of non-empty name to 64-hex SHA-256); None when invalid."""
-    if (not isinstance(value, dict) or not value
-            or not all(isinstance(k, str) and k and isinstance(v, str) and HEX_DIGEST.fullmatch(v) for k, v in value.items())):
-        return None
-    return {k: value[k] for k in sorted(value)}
-
-
-def moved_digest_names(current: dict[str, str], other: dict[str, str]) -> set[str]:
-    """Digest names whose value differs between ``current`` and ``other``; a name absent on either side counts as moved."""
-    return {name for name in set(current) | set(other) if current.get(name) != other.get(name)}
-
-
 @dataclass(frozen=True)
 class ResolvedChange:
-    """The resolved change range, changed paths and push-lookup context of a run."""
-    start: str | None
-    changed: list[str] | None
-    identical_reason: str | None = None
-    tested_base: str | None = None
-    lookup_case: str | None = None
-    tested_digests: object = None
+    """The commits and paths over which a run decides."""
+    base: str | None  # the commit whose configuration file the plan compares with: on a landing the landing base
+    start: str | None  # the commit from which the parts are selected: on a landing the last passed commit
+    changed: list[str] | None  # the paths that differ between ``start`` and the head
+    landing: Lookup | None = None
 
 
-def read_push_lookup(path: str | None) -> dict | None:
+def read_landing(path: str) -> Lookup | None:
     """The push lookup document written by ``suite_selection.py lookup``, or None when absent or unreadable."""
+    import landing_lookup
+
+    try:
+        return landing_lookup.read_lookup(Path(path))
+    except landing_lookup.RecordError:
+        return None
+
+
+def read_shared(path: str | None) -> SharedLookup | None:
+    """The shared lookup document written by ``suite_selection.py shared-lookup``, or None when absent or unreadable."""
     if not path:
         return None
+    import landing_lookup
+
     try:
-        raw = json.loads(Path(path).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        return landing_lookup.read_shared_lookup(Path(path))
+    except landing_lookup.RecordError:
         return None
-    if not isinstance(raw, dict) or raw.get("case") not in LOOKUP_CASES or not isinstance(raw.get("head"), str) or not raw["head"]:
-        return None
-    if raw["case"] == "behind" and not (isinstance(raw.get("tested_base"), str) and isinstance(raw.get("landing_base"), str)):
-        return None
-    return raw
 
 
-def resolve_change(root: Path, base: str | None, head: str | None, compare: str,
-                   lookup: str | None) -> ResolvedChange:
-    """Resolve the comparison range, changed paths and push-lookup metadata for the run's change."""
+def resolve_change(root: Path, base: str | None, head: str | None, compare: str, lookup: str | None) -> ResolvedChange:
     if lookup is not None:
-        found = read_push_lookup(lookup)
-        if found is None:
-            return ResolvedChange(None, None)
-        case, target, landing = found["case"], found["head"], found.get("landing_base")
-        start = comparison_start(root, landing, target, "direct")
-        if case == "identical":
-            changed = changed_files(root, start, target) if start else None
-            pull = found.get("pull_request")
-            reason = f"the tree equals the tested tree that passed on pull request #{pull}" if isinstance(pull, int) else "the tree equals a passed tested tree"
-            return ResolvedChange(start, changed, identical_reason=reason, lookup_case=case, tested_digests=found.get("tested_digests"))
-        if case == "behind":
-            tested_base = comparison_start(root, found.get("tested_base"), landing, "direct")
-            pr_changed = changed_files(root, start, target) if start else None
-            base_changed = changed_files(root, tested_base, landing) if tested_base and landing else None
-            changed = sorted({*pr_changed, *base_changed}) if pr_changed is not None and base_changed is not None else None
-            return ResolvedChange(start, changed, tested_base=tested_base, lookup_case=case, tested_digests=found.get("tested_digests"))
-        changed = changed_files(root, start, target) if start else None
-        return ResolvedChange(start, changed, lookup_case=case)
+        landing = read_landing(lookup)
+        if landing is None:
+            return ResolvedChange(None, None, None)
+        start = comparison_start(root, landing.last_passed.commit if landing.last_passed else None, landing.head, "direct")
+        return ResolvedChange(comparison_start(root, landing.landing_base, landing.head, "direct"), start,
+                              changed_files(root, start, landing.head) if start else None, landing)
     start = comparison_start(root, base, head, compare)
     changed = changed_files(root, start, head) if start and head else None
-    return ResolvedChange(start, changed)
+    return ResolvedChange(start if changed is not None else None, start, changed)
 
 
 # --- the plan -------------------------------------------------------------------------------------------------------
@@ -769,28 +750,24 @@ def declared_input_patterns(name: str, config: dict) -> list[str]:
     patterns: list[str] = []
     script = config.get("script")
     if isinstance(script, str) and script:
-        patterns.append(script)
+        patterns.append(normalize_path(script))
     projects = config.get("projects")
     if isinstance(projects, list):
         for project in projects:
             if not isinstance(project, dict):
                 continue
-            proj = project.get("project")
-            if isinstance(proj, str) and proj:
-                normalized = proj.rstrip("/")
-                if normalized:
-                    patterns.extend((normalized, normalized + "/"))
-            wd = project.get("working-directory")
-            cleaned_wd = wd.strip("/") if isinstance(wd, str) else ""
-            if cleaned_wd and cleaned_wd != ".":
-                patterns.append(cleaned_wd + "/")
+            if file := normalize_path(project.get("project")):
+                patterns.extend((file, file + "/"))
+            folder = normalize_path(project.get("working-directory"))
+            prefix = folder + "/" if folder else ""
+            if folder:
+                patterns.append(prefix)
             elif name == NODE_TEST:
                 patterns.extend(("package.json", "package-lock.json", ".nvmrc"))
             install = project.get("install")
             if isinstance(install, str) and install:
-                prefix = "" if not cleaned_wd or cleaned_wd == "." else cleaned_wd + "/"
                 if install.endswith(".txt"):
-                    patterns.append(prefix + install.lstrip("./"))
+                    patterns.append(prefix + normalize_path(install))
                 else:
                     patterns.extend(prefix + manifest for manifest in ("pyproject.toml", "setup.py", "setup.cfg"))
     return list(dict.fromkeys(patterns))
@@ -821,7 +798,7 @@ def implied_inputs(name: str, project: dict) -> set[tuple[str, str]]:
     """The files that the tools of part ``name`` look for by themselves for ``project``, whether they exist or not:
     each as its folder and its name in lower case."""
     file = project.get("project")
-    folder = normalize_working_directory(file.rpartition("/")[0] if isinstance(file, str) else project.get("working-directory"))
+    folder = normalize_path(file.rpartition("/")[0] if isinstance(file, str) else project.get("working-directory"))
     found = {(ancestor, implied) for ancestor in directory_ancestors(folder) for implied in IMPLIED_INPUT_NAMES.get(name, ())}
     if isinstance(file, str) and file.lower().endswith((".sln", ".slnx")):
         solution = file.rpartition("/")[2].lower().rpartition(".")[0]
@@ -830,7 +807,14 @@ def implied_inputs(name: str, project: dict) -> set[tuple[str, str]]:
 
 
 def part_inputs(name: str, config: dict, paths: Iterable[str]) -> list[str]:
-    """Those of ``paths`` that are inputs of the part: they match its ``paths``, or its projects declare or imply them."""
+    """Those of ``paths`` that are inputs of the part: they match its ``paths``, or its configuration declares or implies them."""
+    if name == DOTNET_VERIFY:
+        return dotnet_verify_inputs(paths, normalize_path(config.get("working-directory", ".")))
+    if name == FS25_VERIFY:
+        directory = config.get("working-directory", ".")
+        prefix = "" if directory == "." else f"{directory}/"
+        package = {prefix + file for file in config["files"]}
+        return [path for path in paths if path in package]
     expressions = [pattern_expression(pattern) for pattern in (*config.get("paths", ()), *declared_input_patterns(name, config))]
     implied = set().union(*(implied_inputs(name, project) for project in config.get("projects", ())))
     found = []
@@ -867,7 +851,6 @@ def unmatched_paths(parts: dict, workflow_parts: list[str], tracked: set[str] | 
 # The plan's own fallbacks to running more, by the reason of a part's decision: the counted reason that the plan adds
 # to the fallbacks of the suite selection, as the suite selection counts its own (``reuse.fallback_notice``).
 DIGEST_FALLBACK_SUFFIX = "digest could not be compared"
-TESTED_DIGEST_FALLBACK_SUFFIX = "digest could not be compared with the tested digests"
 CHANGED_FILES_UNKNOWN = "the changed files are unknown"
 DOTNET_VERIFY_EXTENSIONS = (".cs", ".csx", ".config", ".csproj", ".props", ".slnx", ".targets", ".axaml", ".xaml", ".xml")
 DOTNET_VERIFY_CONFIG_NAMES = frozenset({".csharpierrc", ".csharpierrc.json", ".csharpierrc.yaml", ".csharpierrc.yml", ".editorconfig"})
@@ -875,7 +858,6 @@ DOTNET_VERIFY_SCOPE_NAMES = DOTNET_VERIFY_CONFIG_NAMES | frozenset({".csharpieri
 DOTNET_VERIFY_CUSTOM_FORMATTER_SUFFIX = "configures a custom formatter"
 DOTNET_VERIFY_UNREADABLE_CONFIG_SUFFIX = "could not be read"
 PLAN_FALLBACKS = {
-    TESTED_DIGEST_FALLBACK_SUFFIX: "unreadable-tested-digests",
     DIGEST_FALLBACK_SUFFIX: "unreadable-shared-digests",
     CHANGED_FILES_UNKNOWN: "changed-files-unknown",
     DOTNET_VERIFY_CUSTOM_FORMATTER_SUFFIX: "dotnet-verify-custom-formatter",
@@ -883,8 +865,8 @@ PLAN_FALLBACKS = {
 }
 
 
-def normalize_working_directory(value: object) -> str:
-    """Repository-relative directory as a POSIX path without leading/trailing slashes, or '' for repository root."""
+def normalize_path(value: object) -> str:
+    """Repository-relative path without ``.`` segments and without leading or trailing slashes, or '' for the root."""
     if not isinstance(value, str):
         return ""
     segments = [segment for segment in value.split("/") if segment and segment != "."]
@@ -904,20 +886,19 @@ def path_in_directory(path: str, directory: str) -> bool:
     return bool(path) if not directory else path.startswith(directory + "/")
 
 
-def dotnet_verify_input_match(changed: list[str], directory: str) -> str | None:
-    """The first changed path that can affect ``dotnet-verify`` under ``directory``, or None."""
+def dotnet_verify_inputs(paths: Iterable[str], directory: str) -> list[str]:
+    """Those of ``paths`` that can affect ``dotnet-verify`` under ``directory``."""
     ancestors = set(directory_ancestors(directory))
+    found = []
     tool_manifests = {".config/dotnet-tools.json" if not anc else f"{anc}/.config/dotnet-tools.json" for anc in ancestors}
-    for path in changed:
+    for path in paths:
         parent, _, name = path.rpartition("/")
         lower = name.lower()
-        if path_in_directory(path, directory) and lower.endswith(DOTNET_VERIFY_EXTENSIONS):
-            return path
-        if path in tool_manifests or (parent in ancestors and lower in ("nuget.config", "global.json")):
-            return path
-        if name in DOTNET_VERIFY_SCOPE_NAMES and (path_in_directory(path, directory) or parent in ancestors):
-            return path
-    return None
+        if (path_in_directory(path, directory) and lower.endswith(DOTNET_VERIFY_EXTENSIONS)
+                or path in tool_manifests or (parent in ancestors and lower in ("nuget.config", "global.json"))
+                or name in DOTNET_VERIFY_SCOPE_NAMES and (path_in_directory(path, directory) or parent in ancestors)):
+            found.append(path)
+    return found
 
 
 def csharpierrc_has_custom_formatter(path: Path) -> bool:
@@ -991,40 +972,6 @@ def dotnet_verify_config_fallback(root: Path | None, directory: str, tracked: se
     return None
 
 
-def moved_part_digests(path: str | None, *, lookup_case: str | None = None,
-                       tested_digests: object = None) -> tuple[set[str] | None, str]:
-    """The digest names that moved compared with ``tested_digests`` on ``identical``/``behind`` pushes or with
-    ``previous`` in ``shared-lookup.json`` otherwise, paired with the fallback suffix to use when the comparison fails.
-    A digest present on either side and missing on the other counts as moved. Returns an empty set when ``path`` is None."""
-    if not path:
-        return set(), DIGEST_FALLBACK_SUFFIX
-    try:
-        raw = json.loads(Path(path).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None, DIGEST_FALLBACK_SUFFIX
-    digests = parse_digests(raw.get("digests")) if isinstance(raw, dict) else None
-    if digests is None:
-        return None, DIGEST_FALLBACK_SUFFIX
-    if lookup_case in ("identical", "behind"):
-        tested = parse_digests(tested_digests)
-        if tested is None:
-            return None, TESTED_DIGEST_FALLBACK_SUFFIX
-        return moved_digest_names(digests, tested), TESTED_DIGEST_FALLBACK_SUFFIX
-    previous = parse_digests(raw.get("previous"))
-    if previous is None:
-        return None, DIGEST_FALLBACK_SUFFIX
-    return moved_digest_names(digests, previous), DIGEST_FALLBACK_SUFFIX
-
-
-def taken_digests(path: str | None) -> dict[str, str] | None:
-    """The shared CI digests that the run took, from ``shared-lookup.json``, or None when it is absent or unreadable."""
-    try:
-        raw = json.loads(Path(path).read_text(encoding="utf-8")) if path else None
-    except (OSError, ValueError):
-        return None
-    return parse_digests(raw.get("digests")) if isinstance(raw, dict) else None
-
-
 def shared_code(name: str, parts: dict) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """The digests and the shared files of what the job of part ``name`` runs under the configuration ``parts``."""
     digests, inputs = PART_DIGESTS.get(name, ()), PART_SHARED_INPUTS.get(name, ())
@@ -1036,58 +983,150 @@ def shared_code(name: str, parts: dict) -> tuple[tuple[str, ...], tuple[str, ...
     return digests, inputs
 
 
-def decide(name: str, version: SchemaVersion, parts: dict, base_parts: dict, changed: list[str] | None,
-           identical_reason: str | None = None, tested_base_parts: dict | None = None,
-           moved_digests: set[str] | None = None,
-           digest_fallback_suffix: str = DIGEST_FALLBACK_SUFFIX,
-           *, root: Path | None = None, tracked: set[str] | None = None) -> tuple[bool, str, bool]:
-    """Whether a part runs, with the reason and whether a passed result was taken over."""
-    if name in version.always:
-        return True, "always runs", False
-    if name not in parts:
-        return False, "switched off", False
-    part_digests, shared_inputs = shared_code(name, parts)
-    if part_digests:
-        if moved_digests is None:
-            return True, f"`{part_digests[0]}` {digest_fallback_suffix}", False
-        moved = next((digest for digest in part_digests if digest in moved_digests), None)
-        if moved is not None:
-            return True, f"`{moved}` digest moved", False
-    if identical_reason is not None:
-        return False, identical_reason, True
-    config = parts[name]
-    if name == DOTNET_VERIFY:
-        if changed is None:
-            return True, CHANGED_FILES_UNKNOWN, False
-        if base_parts.get(name) != parts[name] or (tested_base_parts is not None and tested_base_parts.get(name) != parts[name]):
-            return True, "its configuration changed", False
-        directory = normalize_working_directory(config.get("working-directory", "."))
-        matched = dotnet_verify_input_match(changed, directory) or shared_input_changed(shared_inputs, changed)
-        if matched:
-            return True, f"{matched} changed", False
-        fallback = dotnet_verify_config_fallback(root, directory, tracked)
-        if fallback:
-            return True, fallback, False
-        return False, "no CSharpier input changed", False
-    package_files = config["files"] if name == FS25_VERIFY else None
-    patterns = config.get("paths")
-    if patterns is None and package_files is None:
-        return (True, INPUTS_UNKNOWN_REASON, False) if supports_paths(name, version) else (True, "switched on", False)
-    if changed is None:
-        return True, CHANGED_FILES_UNKNOWN, False
-    if base_parts.get(name) != parts[name] or (tested_base_parts is not None and tested_base_parts.get(name) != parts[name]):
-        return True, "its configuration changed", False
-    if package_files is not None:
-        directory = config.get("working-directory", ".")
-        prefix = "" if directory == "." else f"{directory}/"
-        checkout_paths = {prefix + entry for entry in package_files}
-        matched = next((path for path in changed if path in checkout_paths), None)
-        unchanged = "no declared package file changed"
-    else:
-        matched = next(iter(part_inputs(name, config, changed)), None)
-        unchanged = "no changed path matches its paths"
-    matched = matched or shared_input_changed(shared_inputs, changed)
-    return (True, f"{matched} changed", False) if matched else (False, unchanged, False)
+NO_LAST_PASSED_COMMIT = "no last passed commit was found"
+UNAFFECTED_REASONS = {DOTNET_VERIFY: "no CSharpier input changed", FS25_VERIFY: "no declared package file changed",
+                      POWERSHELL_TEST: "no changed path matches its inputs"}
+
+
+@dataclass(frozen=True)
+class PartCheck:
+    """What the plan selects and takes over as one, under a reuse key of its own: a part, or one script of ``powershell-test``."""
+    part: str
+    script: str | None
+    config: dict  # of the part, or of the script alone
+    digests: tuple[str, ...]
+    shared_inputs: tuple[str, ...]
+
+    def stated_in(self, parts: dict) -> object:
+        """The configuration of this check among the parts that some commit states."""
+        config = parts.get(self.part)
+        return config if self.script is None else script_entries(config).get(self.script)
+
+
+class PartChange(NamedTuple):
+    """What changed between two commits: the paths, None when they are unknown, and the parts that each commit states."""
+    paths: list[str] | None
+    before: dict
+    after: dict
+
+
+def part_checks(name: str, parts: dict) -> list[PartCheck]:
+    """The checks of a stated part, in configuration order."""
+    configs = script_entries(parts[name]) if name == POWERSHELL_TEST else {None: parts[name]}
+    return [PartCheck(name, script, config, *shared_code(name, parts)) for script, config in configs.items()]
+
+
+def check_inputs(check: PartCheck, root: Path, paths: Iterable[str]) -> list[str]:
+    """Those of ``paths`` that are inputs of the check. The selection asks this of the changed paths and the reuse key of
+    the tracked ones."""
+    if check.script is None:
+        return part_inputs(check.part, check.config, paths)
+    try:
+        target = (root / check.script).resolve().relative_to(root.resolve()).as_posix()
+    except (OSError, RuntimeError, ValueError):
+        target = check.script
+    expressions = [pattern_expression(pattern) for pattern in check.config.get("paths", ())]
+    return [path for path in paths if path in (check.script, target) or check.script.startswith(path + "/")
+            or any(expression.fullmatch(path) for expression in expressions)]
+
+
+def unknown_inputs(check: PartCheck, root: Path, tracked: set[str] | None) -> str | None:
+    """Why the configuration does not declare all inputs of the check, so that its input is the whole tree, or None."""
+    if check.part == DOTNET_VERIFY:
+        return dotnet_verify_config_fallback(root, normalize_path(check.config.get("working-directory", ".")), tracked)
+    return None if check.part == FS25_VERIFY or "paths" in check.config else INPUTS_UNKNOWN_REASON
+
+
+def affecting_change(check: PartCheck, change: PartChange, root: Path, tracked: set[str] | None) -> str | None:
+    """Why the change can affect the check, or None when it cannot."""
+    unknown = unknown_inputs(check, root, tracked)
+    if unknown == INPUTS_UNKNOWN_REASON:
+        return unknown
+    if change.paths is None:
+        return CHANGED_FILES_UNKNOWN
+    if check.stated_in(change.before) != check.stated_in(change.after):
+        return "its configuration changed"
+    matched = next(iter(check_inputs(check, root, change.paths)), None) or shared_input_changed(check.shared_inputs, change.paths)
+    return f"{matched} changed" if matched else unknown
+
+
+def run_reason(check: PartCheck, change: PartChange, landing: Lookup | None, moved: frozenset[str] | None, root: Path,
+               tracked: set[str] | None) -> str | None:
+    """Why the check is selected, or None when it is not. ``moved`` holds the shared CI digests that differ from those of
+    the default branch's last passed run, None when they cannot be compared."""
+    if landing is not None and landing.last_passed is None:
+        return NO_LAST_PASSED_COMMIT
+    if check.digests and moved is None:
+        return f"`{check.digests[0]}` {DIGEST_FALLBACK_SUFFIX}"
+    digest = next((digest for digest in check.digests if digest in (moved or ())), None)
+    return f"`{digest}` digest moved" if digest is not None else affecting_change(check, change, root, tracked)
+
+
+def part_key(check: PartCheck, digests: dict[str, str], unknown: bool, files: dict[str, str], tree: str) -> str | None:
+    """The reuse key of a check: its configuration without ``paths``, the content of its inputs in the tested tree and the
+    shared CI digests of what its job runs, which hold the runner label unless the configuration states one. The input of
+    a check with ``unknown`` inputs is the whole tree. None when a digest is missing, since the key would not cover it."""
+    import reuse
+
+    if not check.digests or not set(check.digests) <= set(digests):
+        return None
+    return reuse.content_digest({
+        "part": check.part,
+        "configuration": {name: value for name, value in check.config.items() if name != "paths"},
+        "inputs": {"tree": tree} if unknown else {"files": [[path, files[path]] for path in sorted(files)]},
+        "digests": {name: digests[name] for name in check.digests},
+    })
+
+
+@dataclass
+class PartPasses:
+    """The passes of the parts for the record that the run stores, by reuse key."""
+    keys: dict[str, list[str]] = field(default_factory=dict)  # per running check the jobs that must all pass for its pass
+    reused: dict[str, int] = field(default_factory=dict)  # each pass taken over or carried on, with the run that earned it
+    # Each reason why a record could not be read, with the detail of its notice, or None when the shared lookup gave that notice.
+    fallbacks: dict[str, str | None] = field(default_factory=dict)
+
+
+class RecordOptions(NamedTuple):
+    """The records from which the parts take over passes."""
+    results: str | None  # the pull request's
+    default: str
+    run_attempt: int
+
+
+def take_over_passes(root: Path, decided: list[tuple[PartCheck, dict]], records: RecordOptions, change: ResolvedChange,
+                     lookup_unreadable: bool, digests: dict[str, str], tracked: set[str] | None) -> tuple[PartPasses, dict[str, tuple[PartCheck, dict]]]:
+    """Switch off each selected check whose pass a record holds, and return those passes with every check by its key."""
+    import reuse
+
+    entries, tree = reuse.tree_entries(root), reuse.tree_id(root, "HEAD")
+    keyed: dict[str, tuple[PartCheck, dict]] = {}
+    for check, decision in decided:
+        inputs = {path: entries[path] for path in check_inputs(check, root, entries)}
+        key = part_key(check, digests, unknown_inputs(check, root, tracked) is not None, inputs, tree)
+        if key is not None:
+            keyed[key] = check, decision
+
+    def affected(base: str, head: str) -> set[str]:
+        newer = PartChange(changed_files(root, base, head), stated_parts(base_configuration(root, base)), stated_parts(base_configuration(root, head)))
+        return {key for key, (check, _) in keyed.items() if affecting_change(check, newer, root, tracked) is not None}
+
+    passes = PartPasses()
+    default, reason, detail = reuse.read_default_record(Path(records.default))
+    if reason is not None:
+        passes.fallbacks[reason] = detail
+    pull_request = None
+    if records.results is not None:
+        pull_request, reason, detail = reuse.read_pr_record_safe(Path(records.results), change.landing)
+        if reason is not None:
+            passes.fallbacks[reason] = detail
+    selected = [key for key, (_, decision) in keyed.items() if decision["run"]]
+    reused = reuse.reused_passes(root, change.landing, selected, keyed, default, pull_request, affected, digests,
+                                 re_run=records.run_attempt > 1 or lookup_unreadable)
+    for key, run in reused.taken_over.items():
+        keyed[key][1].update({"run": False, "reason": f"takes over the pass of run {run}", "reused": True, "reused-run": run})
+    passes.reused = reused.taken_over | reused.carried
+    return passes, keyed
 
 
 def own_fallbacks(decisions: dict) -> list[tuple[str, str]]:
@@ -1120,54 +1159,15 @@ def script_entries(config: object) -> dict[str, dict]:
     return {entry["script"]: entry for entry in scripts if isinstance(entry, dict) and isinstance(entry.get("script"), str)}
 
 
-def powershell_script_reason(root: Path, script: str, entry: dict, before: dict, tested_before: dict | None,
-                             changed: list[str]) -> tuple[bool, str]:
-    """Decide a script whose inputs and change are known."""
-    if before.get(script) != entry or (tested_before is not None and tested_before.get(script) != entry):
-        return True, "its configuration changed"
-    try:
-        target = (root / script).resolve().relative_to(root.resolve()).as_posix()
-    except (OSError, RuntimeError, ValueError):
-        target = script
-    matched = next((path for path in changed if path in (script, target) or script.startswith(path + "/")), None)
-    matched = matched or first_match(entry["paths"], changed) or shared_input_changed(PART_SHARED_INPUTS[POWERSHELL_TEST], changed)
-    return (True, f"{matched} changed") if matched else (False, "no changed path matches its inputs")
-
-
-def plan_powershell_scripts(root: Path, change: ResolvedChange, part: dict, base_part: object, tested_base_part: object,
-                            edited: bool) -> list[dict]:
-    """Keep each script's decision and give the job only the selected paths."""
-    entries = script_entries(part["config"])
-    if not entries:
-        return []
-    before = script_entries(base_part)
-    tested_before = script_entries(tested_base_part) if change.tested_base is not None else None
-    force_reason = part["reason"] if part["run"] and part["reason"] != "switched on" else None
-    departures = []
-    decisions = {}
-    for script, entry in entries.items():
-        if "paths" not in entry:
-            departures.append({"part": POWERSHELL_TEST, "script": script, "reason": INPUTS_UNKNOWN_REASON})
-        if edited:
-            run, reason = False, part["reason"]
-        elif force_reason:
-            run, reason = True, force_reason
-        elif change.changed is None:
-            run, reason = True, CHANGED_FILES_UNKNOWN
-        elif "paths" not in entry:
-            run, reason = True, INPUTS_UNKNOWN_REASON
-        elif change.identical_reason is not None:
-            run, reason = False, change.identical_reason
-        else:
-            run, reason = powershell_script_reason(root, script, entry, before, tested_before, change.changed)
-        decisions[script] = {"run": run, "reason": reason}
-    selected = [script for script, decision in decisions.items() if decision["run"]]
-    part.update(run=bool(selected), scripts=decisions)
-    part["selected-scripts"] = selected
-    if selected or not part.get("reused") and not edited:
-        part["reason"] = f"selected {len(selected)} of {len(entries)} scripts"
-        part.pop("reused", None)
-    return departures
+def summarize_scripts(part: dict) -> None:
+    """Give ``powershell-test`` the decision that follows from those of its scripts, and its job only the selected paths."""
+    scripts = part["scripts"]
+    selected = [script for script, decision in scripts.items() if decision["run"]]
+    reused = sum(decision.get("reused", False) for decision in scripts.values())
+    part.update({"run": bool(selected), "reason": f"selected {len(selected)} of {len(scripts)} scripts" + (f"; passes taken over: {reused}" if reused else ""),
+                 "selected-scripts": selected})
+    if reused and not selected:
+        part["reused"] = True
 
 
 def read_hygiene_fallbacks(path: str | None) -> dict[str, int]:
@@ -1225,22 +1225,26 @@ def fold_python_projects(verify_projects: list[dict], test_projects: list[dict])
     return folded, remaining
 
 
-def combine_python_projects(decisions: dict) -> None:
-    """Fold matching python-verify projects into python-test so each Python project installs once per run."""
+def combine_python_projects(decisions: dict) -> list[str]:
+    """Fold matching python-verify projects into python-test so each Python project installs once per run. Returns the jobs
+    that together run the projects of python-verify."""
     verify, test = decisions.get(PYTHON_VERIFY), decisions.get(PYTHON_TEST)
     if not (verify and verify.get("run") and test and test.get("run")):
-        return
+        return [PYTHON_VERIFY]
     verify_projects = verify.get("config", {}).get("projects")
     test_projects = test.get("config", {}).get("projects")
     if not isinstance(verify_projects, list) or not isinstance(test_projects, list):
-        return
+        return [PYTHON_VERIFY]
     folded, remaining = fold_python_projects(verify_projects, test_projects)
-    if len(remaining) != len(verify_projects):
-        test["config"] = {**test["config"], "projects": folded}
-        verify["config"] = {**verify["config"], "projects": remaining}
-        if not remaining:
-            verify["run"] = False
-            verify["reason"] = "combined into python-test"
+    if len(remaining) == len(verify_projects):
+        return [PYTHON_VERIFY]
+    test["config"] = {**test["config"], "projects": folded}
+    verify["config"] = {**verify["config"], "projects": remaining}
+    if remaining:
+        return [PYTHON_VERIFY, PYTHON_TEST]
+    verify["run"] = False
+    verify["reason"] = "combined into python-test"
+    return [PYTHON_TEST]
 
 
 def github_get(api_url: str, repository: str, token: str | None, path: str, timeout: float = API_TIMEOUT) -> object:
@@ -1418,20 +1422,10 @@ def read_code_result(api_url: str, repository: str, token: str | None, path: str
     return None, "", None
 
 
-def load_landing_lookup() -> ModuleType:
-    """The module of the suite selection that asks GitHub about runs, loaded only by a run that asks."""
-    sys.path.insert(0, str(PART_FOLDER.parent / "suite-selection"))
-    try:
-        import landing_lookup
-
-        return landing_lookup
-    finally:
-        sys.path.pop(0)
-
-
 def red_base_text(workflow_ref: str, branch: str, base: str) -> str | None:
     """What a pull request says about its red base, or None when the base is not known to be red."""
-    landing_lookup = load_landing_lookup()
+    import landing_lookup
+
     found = landing_lookup.base_verdict(landing_lookup.environment_api(), Path(workflow_ref.split("@", 1)[0]).name, branch, base)
     if found is None or found.passed:
         return None
@@ -1442,7 +1436,8 @@ def red_base_text(workflow_ref: str, branch: str, base: str) -> str | None:
 def verify_legacy_code_run(api_url: str, repository: str, token: str | None,
                            run_id: int, pull_request: int, head: str) -> str:
     """Runs from before the plan name carried the PR number can prove it with their tested state."""
-    landing_lookup = load_landing_lookup()
+    import landing_lookup
+
     try:
         state, _, detail = landing_lookup.read_tested_state_artifact(landing_lookup.Api(api_url, repository, token), run_id, pull_request, head)
         if state is not None and state.get("run_id") != run_id:
@@ -1477,23 +1472,28 @@ def job_timeouts(version: SchemaVersion, workflow: str) -> dict[str, int]:
 def make_plan(root: Path, versions: dict[int, SchemaVersion], base: str | None, head: str | None, compare: str,
               workflow: str = PIPELINE, lookup: str | None = None, unit_decisions: str | None = None,
               event: str = "", event_action: str = "",
-              iso_week: int | None = None, shared_lookup: str | None = None, hygiene_fallbacks: str | None = None) -> dict:
+              iso_week: int | None = None, shared_lookup: str | None = None, hygiene_fallbacks: str | None = None,
+              records: RecordOptions | None = None) -> tuple[dict, PartPasses | None]:
+    """The plan document, and with ``records`` the passes of the parts for the record that the run stores."""
     path = root / CONFIGURATION
     if not path.is_file():
         raise PlanError(f"{CONFIGURATION} does not exist. The smallest valid file is the line `version: {max(versions)}`.")
     configuration, version = checked_configuration(path.read_text(encoding="utf-8"), versions)
     change = resolve_change(root, base, head, compare, lookup)
-    before = base_configuration(root, change.start) if change.changed is not None else None
-    tested_before = base_configuration(root, change.tested_base) if change.changed is not None and change.tested_base is not None else None
+    before = base_configuration(root, change.base)
     parts, base_parts = stated_parts(configuration), stated_parts(before)
-    tested_base_parts = stated_parts(tested_before) if change.tested_base is not None else None
+    since = PartChange(change.changed, base_parts if change.start == change.base else stated_parts(base_configuration(root, change.start)), parts)
     workflow_parts = version.parts_of(workflow)
-    moved_digests, digest_fallback_suffix = moved_part_digests(shared_lookup, lookup_case=change.lookup_case, tested_digests=change.tested_digests)
+    shared = read_shared(shared_lookup)
+    moved = frozenset() if not shared_lookup else shared.moved_digests() if shared is not None else None
     departures: list[dict] = [
         {"part": name, "reason": INPUTS_UNKNOWN_REASON}
         for name in workflow_parts
         if name in parts and supports_paths(name, version) and parts[name].get("paths") is None
     ]
+    if POWERSHELL_TEST in workflow_parts:
+        departures += [{"part": POWERSHELL_TEST, "script": script, "reason": INPUTS_UNKNOWN_REASON}
+                       for script, entry in script_entries(parts.get(POWERSHELL_TEST)).items() if "paths" not in entry]
     edited = event == "pull_request" and event_action == "edited" and workflow == PIPELINE
     needs_tracked = (
         any(isinstance(parts.get(name, {}).get("paths"), list) for name in workflow_parts)
@@ -1502,6 +1502,7 @@ def make_plan(root: Path, versions: dict[int, SchemaVersion], base: str | None, 
     tracked = tracked_files(root) if needs_tracked else None
     unmatched = unmatched_paths(parts, workflow_parts, tracked)
     decisions = {}
+    passes = PartPasses() if records is not None and not edited else None
     if edited:
         for name in workflow_parts:
             if name == HYGIENE_JOB:
@@ -1512,18 +1513,37 @@ def make_plan(root: Path, versions: dict[int, SchemaVersion], base: str | None, 
                 entry = {"run": False, "reason": "edited pull request", "config": parts.get(name, {})}
             if name in parts and "setups" in version.schema["properties"]["parts"]["properties"][name].get("properties", {}):
                 entry["setups"] = [version.setups[setup] for setup in parts[name].get("setups", [])]
+            if name == POWERSHELL_TEST and name in parts:
+                entry["scripts"] = {script: {"run": False, "reason": entry["reason"]} for script in script_entries(parts[name])}
+                entry["selected-scripts"] = []
             decisions[name] = entry
     else:
+        decided: list[tuple[PartCheck, dict]] = []
         for name in workflow_parts:
-            run, reason, reused = decide(name, version, parts, base_parts, change.changed, change.identical_reason, tested_base_parts,
-                                         moved_digests, digest_fallback_suffix, root=root, tracked=tracked)
-            entry = {"run": run, "reason": reason, "config": parts.get(name, {})}
-            if reused:
-                entry["reused"] = True
+            entry = {"run": name in version.always, "reason": "always runs" if name in version.always else "switched off", "config": parts.get(name, {})}
+            if name in parts and name not in version.always:
+                if supports_paths(name, version) or name in UNAFFECTED_REASONS:
+                    for check in part_checks(name, parts):
+                        reason = run_reason(check, since, change.landing, moved, root, tracked)
+                        decision = entry if check.script is None else entry.setdefault("scripts", {}).setdefault(check.script, {})
+                        decision.update(run=reason is not None, reason=reason or UNAFFECTED_REASONS.get(name, "no changed path matches its paths"))
+                        decided.append((check, decision))
+                else:
+                    entry.update(run=True, reason="switched on")
             if name in parts and "setups" in version.schema["properties"]["parts"]["properties"][name].get("properties", {}):
                 entry["setups"] = [version.setups[setup] for setup in parts[name].get("setups", [])]
             decisions[name] = entry
-        combine_python_projects(decisions)
+        keyed: dict[str, tuple[PartCheck, dict]] = {}
+        if records is not None and shared is not None:
+            passes, keyed = take_over_passes(root, decided, records, change, lookup is not None and change.landing is None, shared.digests, tracked)
+            if shared.fallback in passes.fallbacks:
+                passes.fallbacks[shared.fallback] = None
+        running = {key: check.part for key, (check, decision) in keyed.items() if decision["run"]}
+        verify_jobs = combine_python_projects(decisions)
+        if passes is not None:
+            passes.keys = {key: verify_jobs if part == PYTHON_VERIFY else [part] for key, part in running.items()}
+        if "scripts" in decisions.get(POWERSHELL_TEST, {}):
+            summarize_scripts(decisions[POWERSHELL_TEST])
         if workflow == AUTOMATION and event == "schedule" and FULL_RECORDING_JOB in decisions and decisions[FULL_RECORDING_JOB]["run"]:
             week = datetime.now(timezone.utc).isocalendar().week if iso_week is None else iso_week
             if week % 2 != 0:
@@ -1539,9 +1559,6 @@ def make_plan(root: Path, versions: dict[int, SchemaVersion], base: str | None, 
                 suite_entry["reused"] = True
             else:
                 suite_entry.pop("reused", None)
-    if POWERSHELL_TEST in decisions:
-        departures += plan_powershell_scripts(root, change, decisions[POWERSHELL_TEST], base_parts.get(POWERSHELL_TEST),
-                                              tested_base_parts.get(POWERSHELL_TEST) if tested_base_parts is not None else None, edited)
     if HYGIENE_JOB in decisions:
         # Hygiene needs no job of its own when no other job follows the plan; an edited pull request has the wait beside it.
         others = edited or any(entry["run"] for name, entry in decisions.items() if name != HYGIENE_JOB)
@@ -1553,7 +1570,7 @@ def make_plan(root: Path, versions: dict[int, SchemaVersion], base: str | None, 
         "timeouts": job_timeouts(version, workflow),
         "departures": departures,
         "unmatched-paths": unmatched,
-        "compared": change.changed is not None,
+        "compared": change.base is not None,
         "switched-off": sorted(name for name in base_parts if name not in parts and name not in version.always),
         "local-workflows-added": [workflow for workflow in registered_workflows(configuration) if workflow not in known],
     }
@@ -1575,21 +1592,23 @@ def make_plan(root: Path, versions: dict[int, SchemaVersion], base: str | None, 
         if isinstance(selected_units.get("fallbacks"), dict):
             fallbacks.update({name: count for name, count in selected_units["fallbacks"].items()
                               if isinstance(name, str) and isinstance(count, int) and count > 0})
-    elif (found := read_push_lookup(lookup)) is not None:
-        # Without a suite selection, which counts the lookup's fallbacks with its own, the plan counts them.
-        fallbacks.update(dict.fromkeys(found.get("fallbacks") or {}, 1))
+    else:
+        # Without a suite selection, which counts the fallbacks of the lookup and the records with its own, the plan counts them.
+        fallbacks.update(dict.fromkeys(change.landing.fallbacks if change.landing is not None else (), 1))
+        if passes is not None and passes.keys:
+            fallbacks.update(dict.fromkeys(passes.fallbacks, 1))
     for reason, _ in own_fallbacks(decisions):
         fallbacks[reason] = fallbacks.get(reason, 0) + 1
     for reason, count in read_hygiene_fallbacks(hygiene_fallbacks).items():
         fallbacks[reason] = fallbacks.get(reason, 0) + count
     if fallbacks:
         result["fallbacks"] = dict(sorted(fallbacks.items()))
-    if (digests := taken_digests(shared_lookup)) is not None:
-        result["digests"] = digests
+    if shared is not None:
+        result["digests"] = shared.digests
     if edited:
         result["wait-for-code"] = True
         result["timeouts"][WAIT_FOR_CODE_JOB] = JOB_TIMEOUT_MINUTES[WAIT_FOR_CODE_JOB]
-    return result
+    return result, passes
 
 
 def comparison_lines(plan: dict) -> list[str]:
@@ -1604,23 +1623,24 @@ def comparison_lines(plan: dict) -> list[str]:
     return lines[:-1]
 
 
+def run_status(decision: dict) -> str:
+    return "yes" if decision.get("run") else "no (taken over)" if decision.get("reused") is True else "no"
+
+
 def plan_markdown(plan: dict) -> str:
     lines = ["## Pipeline plan", "", f"`{CONFIGURATION}` matches schema version {plan['version']}.", "", "| Part | Runs | Reason |", "| --- | --- | --- |"]
     for name, part in plan["parts"].items():
-        status = "yes" if part["run"] else ("no (taken over)" if part.get("reused") is True else "no")
-        lines.append(f"| `{name}` | {status} | {part['reason']} |")
+        lines.append(f"| `{name}` | {run_status(part)} | {part['reason']} |")
     scripts = plan["parts"].get(POWERSHELL_TEST, {}).get("scripts", {})
     if scripts:
         lines += ["", "### PowerShell scripts", "", "| Script | Runs | Reason |", "| --- | --- | --- |"]
         for script, decision in scripts.items():
-            status = "yes" if decision["run"] else "no"
-            lines.append(f"| `{script}` | {status} | {decision['reason']} |")
+            lines.append(f"| `{script}` | {run_status(decision)} | {decision['reason']} |")
     units = plan.get("units")
     if isinstance(units, dict) and units:
         lines += ["", "### Units", "", "| Unit | Runs | Reason |", "| --- | --- | --- |"]
         for unit_name, unit in units.items():
-            status = "yes" if unit.get("run") else ("no (taken over)" if unit.get("reused") is True else "no")
-            lines.append(f"| `{unit_name}` | {status} | {unit.get('reason', '')} |")
+            lines.append(f"| `{unit_name}` | {run_status(unit)} | {unit.get('reason', '')} |")
     departures = plan.get("departures")
     if isinstance(departures, list) and departures:
         lines += ["", "### Departures", ""]
@@ -1650,10 +1670,11 @@ def append(path: str | None, text: str) -> None:
 def run_plan(options: argparse.Namespace) -> int:
     try:
         versions = schema_versions(Path(options.schemas))
-        plan = make_plan(Path(options.root), versions, options.base, options.head, options.compare,
-                         options.shared_workflow, options.lookup, options.unit_decisions,
-                         options.event, options.event_action, options.iso_week,
-                         options.shared_lookup, options.hygiene_fallbacks)
+        records = RecordOptions(options.results, options.default_record, options.run_attempt) if options.default_record else None
+        plan, passes = make_plan(Path(options.root), versions, options.base, options.head, options.compare,
+                                 options.shared_workflow, options.lookup, options.unit_decisions,
+                                 options.event, options.event_action, options.iso_week,
+                                 options.shared_lookup, options.hygiene_fallbacks, records)
     except (PlanError, SchemaError) as error:
         lines = str(error).splitlines()
         print(f"The plan failed: {CONFIGURATION} cannot be used.")
@@ -1669,10 +1690,19 @@ def run_plan(options: argparse.Namespace) -> int:
         print(f"departure: {departure['part']}{script} ({departure['reason']})")
     for reason, detail in own_fallbacks(plan["parts"]):
         print(fallback_notice(reason, detail))
+    if passes is not None and passes.keys and "units" not in plan:
+        for reason, detail in passes.fallbacks.items():
+            if detail is not None:
+                print(fallback_notice(reason, detail))
     for part_name, patterns in plan.get("unmatched-paths", {}).items():
         for pattern in patterns:
             print(f"unmatched path pattern: {part_name}: {pattern}")
     append(options.github_output, f"plan={json.dumps(plan, separators=(',', ':'))}\n")
+    reads_record = any(plan["parts"].get(name, {}).get("config") for name in (*PART_DIGESTS, SUITE_SELECTION_JOB))
+    append(options.github_output, f"reads-record={json.dumps(reads_record)}\n")
+    if passes is not None:
+        append(options.github_output, f"part-keys={json.dumps(passes.keys, separators=(',', ':'))}\n"
+                                      f"reused-parts={json.dumps(passes.reused, separators=(',', ':'))}\n")
     if options.output:
         destination = Path(options.output)
         destination.parent.mkdir(parents=True, exist_ok=True)
@@ -1837,11 +1867,15 @@ def with_planned_hygiene(needs: dict, plan: dict) -> dict:
 
 
 def passed_checks(needs: dict, run: int) -> dict[str, int]:
-    """The checks without a reuse key that passed in ``run`` or took over a pass, by name with the run that earned it. A
-    check that ran nothing because no change could affect it proved nothing on this tree, so it is left out. The suite
-    jobs do not report their language steps apart, so a step counts as passed only when all of them passed."""
+    """The parts, by reuse key, and the checks without a key, by name, that passed in ``run`` or whose pass the run took
+    over or carries on, each with the run that earned it. A part passed when every job that ran for its key passed. A check
+    without a key that ran nothing because no change could affect it proved nothing on this tree, so it is left out. The
+    suite jobs do not report their language steps apart, so a step counts as passed only when all of them passed."""
     plan_outputs = job_outputs(needs, PLAN_JOB)
-    passed = {}
+    keys, _ = decode_json_output(plan_outputs, "part-keys", dict)
+    reused, _ = decode_json_output(plan_outputs, "reused-parts", dict)
+    passed = (reused or {}) | {key: run for key, jobs in (keys or {}).items()
+                               if all((needs.get(job) or {}).get("result") == "success" for job in jobs)}
     for prefix, output in (("hygiene", "hygiene-taken-over"), ("language", "language-steps-taken-over")):
         taken_over, _ = decode_json_output(plan_outputs, output, dict)
         passed.update({f"{prefix}:{name}": earned for name, earned in (taken_over or {}).items()})
@@ -2071,6 +2105,9 @@ def parser() -> argparse.ArgumentParser:
     planning.add_argument("--compare", choices=("merge-base", "direct"), default="direct", help="compare the head with its merge base with the base, or with the base itself")
     planning.add_argument("--lookup", help="the push lookup JSON file written by suite_selection.py lookup")
     planning.add_argument("--shared-lookup", help="the shared lookup JSON file written by suite_selection.py shared-lookup")
+    planning.add_argument("--results", help="the pull request's record of passed results; on a landing that of the run that tested it")
+    planning.add_argument("--default-record", help="the default-branch record of passed results; without it no part takes over a pass")
+    planning.add_argument("--run-attempt", type=int, default=1, help="the attempt of the run; a re-run takes over no pass")
     planning.add_argument("--unit-decisions", help="the per-unit decisions JSON file written by suite_selection.py select")
     planning.add_argument("--hygiene-fallbacks", help="the hygiene fallbacks JSON file written by hygiene.py changes --fallbacks")
     planning.add_argument("--workflow", default="pipeline", help="the name of the running workflow, for the concurrency groups")
@@ -2088,7 +2125,7 @@ def parser() -> argparse.ArgumentParser:
     deciding.add_argument("--needs", required=True, help="a file with toJSON(needs) of the verdict job")
     deciding.add_argument("--summary", help="the file that receives the Markdown summary")
     deciding.add_argument("--github-output", help="the file that receives the verdict's classification of text-check failures")
-    passing = commands.add_parser("passed-checks", help="write the checks without a reuse key that passed, for the record of passed results")
+    passing = commands.add_parser("passed-checks", help="write the parts and the checks without a reuse key that passed, for the record of passed results")
     passing.add_argument("--needs", required=True, help="a file with toJSON(needs) of the verdict job")
     passing.add_argument("--run-id", type=int, required=True, help="the id of the run")
     passing.add_argument("--output", required=True, help="the file that receives a JSON object from each check to the run that earned its pass")

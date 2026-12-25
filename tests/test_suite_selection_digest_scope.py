@@ -191,21 +191,13 @@ class SharedDigestScopeTests(unittest.TestCase):
                          "      - uses: $/actions/node-test\n", digests.part_job_text(workflow, "node-test"))
         self.assertEqual("name: Pipeline\n  python-test:\n    needs: plan\n", digests.part_job_text(workflow, "python-test"))
 
-    def test_hygiene_check_digests_and_shared_digest_helpers_stay_in_step_across_part_folders(self) -> None:
+    def test_the_hygiene_checks_and_their_digests_stay_in_step(self) -> None:
         actions = self.repo / "actions"
-        with isolated_imports((actions / "repository-hygiene", actions / "pipeline", actions / "suite-selection")) as load:
+        with isolated_imports((actions / "repository-hygiene", actions / "suite-selection")) as load:
             hygiene_mod = load(actions / "repository-hygiene" / "hygiene.py", "hygiene")
-            plan_mod = load(actions / "pipeline" / "plan.py", "plan")
-            lookup_mod = load(actions / "suite-selection" / "landing_lookup.py", "landing_lookup")
         check_keys = sorted(hygiene_mod.CHECK_DIGESTS)
         checks = sorted(c for c in hygiene_mod.CHECKS if c != "workflows")
         digest_names = sorted({name for names in hygiene_mod.CHECK_DIGESTS.values() for name in names})
-        good = {"a": "0" * 64, "b": "1" * 64}
-        other = {"a": "0" * 64, "c": "2" * 64}
-        for sample in (good, {}, None, "bad", {"": "0" * 64}, {"a": "not-hex"}):
-            self.assertEqual(lookup_mod.parse_digests(sample), plan_mod.parse_digests(sample), sample)
-        self.assertEqual(lookup_mod.moved_digest_names(good, other), {"b", "c"})
-        self.assertEqual(plan_mod.moved_digest_names(good, other), {"b", "c"})
         self.assertEqual(checks, check_keys)
         self.assertEqual(sorted(name for name in self.scopes() if name.startswith("hygiene:")), digest_names)
 

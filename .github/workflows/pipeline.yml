@@ -17,6 +17,9 @@ jobs:
       pull-requests: read
     outputs:
       plan: ${{ steps.plan.outputs.plan }}
+      part-keys: ${{ steps.plan.outputs.part-keys }}
+      reused-parts: ${{ steps.plan.outputs.reused-parts }}
+      reads-record: ${{ steps.plan.outputs.reads-record }}
       commit: ${{ steps.tested-ref.outputs.commit }}
       tree: ${{ steps.tested-ref.outputs.tree }}
       push-lookup: ${{ steps.lookup.outputs.lookup }}
@@ -173,7 +176,7 @@ jobs:
             exit "$status"
           fi
       - name: Restore the passed results of the pull request
-        if: ${{ github.event_name == 'pull_request' && github.event.action != 'edited' && github.run_attempt == 1 && fromJSON(steps.initial-plan.outputs.plan).parts['suite-selection'].config.suites != '' }}
+        if: ${{ github.event_name == 'pull_request' && github.event.action != 'edited' && github.run_attempt == 1 && steps.initial-plan.outputs.reads-record == 'true' }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/suite-results/record.json
@@ -219,15 +222,17 @@ jobs:
           EVENT_ACTION: ${{ github.event.action }}
           PULL_REQUEST: ${{ github.event.pull_request.number }}
           RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
         run: |
           set --
           if [ -f "$RUNNER_TEMP/push-lookup.json" ]; then
-            set -- --lookup "$RUNNER_TEMP/push-lookup.json"
+            set -- --lookup "$RUNNER_TEMP/push-lookup.json" --results "$RUNNER_TEMP/pull-request-record/record.json"
           else
             # A dependabot-merged run is a push of the dispatched commit: its base is that commit's first parent.
             if [ "$EVENT" = repository_dispatch ]; then BASE="$(git rev-parse --verify --quiet "$HEAD^" || true)"; fi
-            set -- --base "$BASE" --head "$HEAD" --compare "$COMPARE"
+            set -- --base "$BASE" --head "$HEAD" --compare "$COMPARE" --results "$RUNNER_TEMP/suite-results/record.json"
           fi
+          set -- "$@" --default-record "$RUNNER_TEMP/default-branch-record/record.json" --run-attempt "$RUN_ATTEMPT"
           if [ -f "$RUNNER_TEMP/unit-decisions.json" ]; then
             set -- "$@" --unit-decisions "$RUNNER_TEMP/unit-decisions.json"
           fi
@@ -887,7 +892,7 @@ jobs:
           PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" python3 "$RESOURCE_PATH/suite_selection.py" store --needs "$RUNNER_TEMP/needs.json" --selection-job plan --passed "$RUNNER_TEMP/suite-results/passed" --checks "$RUNNER_TEMP/passed-checks.json" --run-id "$RUN_ID" --commit "$COMMIT" --tree "$TREE" --digests "$DIGESTS" "$@" --output "$RUNNER_TEMP/suite-results/record.json" --github-output "$GITHUB_OUTPUT"
       - name: Store the passed results in the pull request's cache
         id: cache-record
-        if: ${{ !cancelled() && steps.store.outputs.stored == 'true' && needs.plan.outputs.units != '' }}
+        if: ${{ !cancelled() && steps.store.outputs.stored == 'true' && needs.plan.outputs.reads-record == 'true' }}
         continue-on-error: true
         timeout-minutes: 1
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

@@ -49,13 +49,13 @@ TEXT_ONLY = "Record that only the pull request text checks failed"
 FAILURE_REPORT = "Report that the passed results could not be stored"
 
 
-def storing_steps_that_run(steps: list[dict], record: str, *, verdict: str = "success", suite_jobs: str = "success", units: str = "given",
+def storing_steps_that_run(steps: list[dict], record: str, *, verdict: str = "success", suite_jobs: str = "success", reads_record: str = "true",
                            additions: str = "", failing: str = "") -> list[str]:
     """The ids, or names, of the steps after the decision that run in a run that was not cancelled, whose ``RECORD`` is
     ``record`` and whose step ``failing`` fails."""
     decision = next(index for index, step in enumerate(steps) if step.get("id") == "verdict")
     values = {f"steps.{step['id']}.outcome": "skipped" for step in steps if "id" in step}
-    values |= {"env.RECORD": record, "needs.suite-selection-jobs.result": suite_jobs, "needs.plan.outputs.units": units, "steps.verdict.outcome": verdict,
+    values |= {"env.RECORD": record, "needs.suite-selection-jobs.result": suite_jobs, "needs.plan.outputs.reads-record": reads_record, "steps.verdict.outcome": verdict,
                "steps.additions.outputs.found": additions, "steps.store.outputs.stored": "", "steps.store-default.outputs.stored": ""}
     ran = []
     for step in steps[decision + 1:]:
@@ -121,6 +121,17 @@ class SelectionStepTests(unittest.TestCase):
         self.assertIn("edited", upload_state["if"])
         self.assertTrue(upload_state["uses"].startswith("actions/upload-artifact@"))
         self.assertEqual("tested-state", upload_state["with"]["name"])
+
+    def test_the_plan_of_the_parts_reads_both_records_and_hands_on_its_keys_and_passes(self) -> None:
+        plan = next(step for step in self.steps if step.get("id") == "plan")
+        self.assertIn('--lookup "$RUNNER_TEMP/push-lookup.json" --results "$RUNNER_TEMP/pull-request-record/record.json"', plan["run"])
+        self.assertIn('--compare "$COMPARE" --results "$RUNNER_TEMP/suite-results/record.json"', plan["run"])
+        self.assertIn('--default-record "$RUNNER_TEMP/default-branch-record/record.json" --run-attempt "$RUN_ATTEMPT"', plan["run"])
+        self.assertEqual("${{ github.run_attempt }}", plan["env"]["RUN_ATTEMPT"])
+        restore = next(step for step in self.steps if step.get("name") == "Restore the passed results of the pull request")
+        self.assertIn("github.run_attempt == 1 && steps.initial-plan.outputs.reads-record == 'true'", restore["if"])
+        for output in ("part-keys", "reused-parts", "reads-record"):
+            self.assertEqual(f"${{{{ steps.plan.outputs.{output} }}}}", self.outputs.get(output))
 
     def test_the_plan_outputs_carry_the_units_and_the_reused_results(self) -> None:
         for output in ("units", "reused", "reused-units", "ignore-rules"):
@@ -188,7 +199,7 @@ class StoreStepTests(unittest.TestCase):
             ("pull request with additions", "pull-request", {"verdict": "failure", "suite_jobs": "failure", "additions": "true"},
              [*fetch, "entry-times", "tested-tree", *written]),
             ("pull request that took every unit over", "pull-request", {"suite_jobs": "skipped"}, ["selection", *written]),
-            ("pull request without a selection", "pull-request", {"suite_jobs": "skipped", "units": ""}, ["selection", "store", "upload-record"]),
+            ("pull request without suites and parts", "pull-request", {"suite_jobs": "skipped", "reads_record": "false"}, ["selection", "store", "upload-record"]),
             ("pull request without a decision", "pull-request", {"verdict": "skipped"}, []),
             ("green default branch", "default-branch", {}, ["selection", "passed", *default]),
             ("green default branch without suite jobs", "default-branch", {"suite_jobs": "skipped"}, ["selection", *default]),

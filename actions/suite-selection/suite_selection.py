@@ -100,7 +100,7 @@ from suite_list import (  # noqa: E402, F401
 
 if TYPE_CHECKING:
     from landing_lookup import Lookup, SharedLookup
-    from reuse import Record
+    from reuse import Record, ReusedPasses
     from unrecorded import Cause, EntryFile, Parts
 
 SELECTION_JOB = "select"
@@ -1035,20 +1035,11 @@ def _unit_payload(unit: KeyedUnit) -> dict:
     return payload
 
 
-class ReusedPasses(NamedTuple):
-    """The passes that a run uses instead of running their units, by key or name, each with the run that earned it."""
-
-    taken_over: dict[str, int]  # of selected units, which therefore do not run
-    carried: dict[str, int]  # of units that a landing does not select, for the new default-branch record
-    ignore_rules: dict  # the ignore rules of the tested tree and of the runs that earned these passes, for ``store``
-
-
-def reused_passes(root: Path, found: Lookup | None, units: list[KeyedUnit], every_unit: list[KeyedUnit], default: Record | None,
-                  pull_request: Record | None, between: Callable[[str, str], tuple[list[str] | None, Selection]],
-                  digests: dict[str, str] | None, *, previous: str | None, re_run: bool) -> ReusedPasses:
-    """What the selected ``units`` take over from the two records and, on a landing (``found``), what the rest of
-    ``every_unit`` carries on. A re-run and a landing without a last passed commit take over nothing. While the
-    landing base has not passed, no pass of the pull request stands for a unit that the newer base can affect. A pass
+def reused_units(root: Path, found: Lookup | None, units: list[KeyedUnit], every_unit: list[KeyedUnit], default: Record | None,
+                 pull_request: Record | None, between: Callable[[str, str], tuple[list[str] | None, Selection]],
+                 digests: dict[str, str] | None, *, previous: str | None, re_run: bool) -> tuple[ReusedPasses, dict]:
+    """What the selected ``units`` take over and the rest of ``every_unit`` carries on, as ``reuse.reused_passes``
+    decides, with the ignore rules of the tested tree and of the runs that earned these passes, for ``store``. A pass
     counts only when going from the ignore rules that it ran under to those of the tested tree affects nothing, judged as
     the selection judges a change from ``previous``, the commit that it compares with."""
     import reuse
@@ -1062,21 +1053,15 @@ def reused_passes(root: Path, found: Lookup | None, units: list[KeyedUnit], ever
         ran_under |= record.ran_under if record is not None else {}
     default, pull_request = (record.admitted(lambda state: affecting_change(state, tested, tracked) is None) if record is not None else None
                              for record in (default, pull_request))
-    if found is None:
-        passes = (default.passed if default is not None else {}) | (pull_request.passed if pull_request is not None else {})
-    else:
-        blocked = set()
-        if pull_request is not None and not found.landing_base_passed and found.tested_base != found.landing_base:
-            affected = {(decision.suite, entry) for decision in between(found.tested_base, found.landing_base)[1].decisions
-                        for entry in decision.entries if decision.run}
-            blocked = {unit.key for unit in [*units, *every_unit] if any((unit.decision.suite, entry) in affected for entry in unit.entries)}
-        passes = reuse.landing_passes(default, pull_request, blocked, reuse.tree_id(root, found.head), digests)
-    takes_over = not re_run and (found is None or found.last_passed is not None)
-    selected = {unit.key for unit in units}
-    taken_over = {unit.key: passes[unit.key] for unit in units if takes_over and unit.key in passes}
-    carried = {unit.key: passes[unit.key] for unit in every_unit if unit.key in passes and unit.key not in selected}
-    kept = {run: ran_under[run] for run in {*taken_over.values(), *carried.values()} if run in ran_under}
-    return ReusedPasses(taken_over, carried, {"tested": tested.document(), "taken_over": reuse.ignore_rules_document(kept)})
+
+    def affected(base: str, head: str) -> set[str]:
+        entries = {(decision.suite, entry) for decision in between(base, head)[1].decisions for entry in decision.entries if decision.run}
+        return {unit.key for unit in [*units, *every_unit] if any((unit.decision.suite, entry) in entries for entry in unit.entries)}
+
+    reused = reuse.reused_passes(root, found, [unit.key for unit in units], [unit.key for unit in every_unit], default, pull_request,
+                                 affected, digests, re_run=re_run)
+    kept = {run: ran_under[run] for run in {*reused.taken_over.values(), *reused.carried.values()} if run in ran_under}
+    return reused, {"tested": tested.document(), "taken_over": reuse.ignore_rules_document(kept)}
 
 
 def apply_reuse(selection: Selection, units: list[KeyedUnit], reused: dict[str, int]) -> tuple[Selection, dict]:
@@ -1367,8 +1352,8 @@ def run_select(options: argparse.Namespace) -> int:
         if options.json_output is not None and steps_taken_over:
             with options.json_output.open("a", encoding="utf-8") as handle:
                 handle.write(f"language-steps-taken-over={json.dumps(steps_taken_over, separators=(',', ':'))}\n")
-    running = reused_units = None
-    reused = ReusedPasses({}, {}, {})
+    running = payloads = None
+    reused, rules = reuse.ReusedPasses({}, {}), {}
     if options.results is not None or options.default_record is not None:
         with record_errors():
             digests_map = shared_lookup.digests if shared_lookup is not None else None
@@ -1385,10 +1370,10 @@ def run_select(options: argparse.Namespace) -> int:
                     count_fallback(pr_fb, pr_detail)
             units = keyed(selection)
             every_unit = keyed(every_suite(suite_list, "")) if found is not None else []
-            reused = reused_passes(root, found, units, every_unit, default_rec, pr_record, between, digests_map,
-                                   previous=previous, re_run=options.run_attempt > 1)
+            reused, rules = reused_units(root, found, units, every_unit, default_rec, pr_record, between, digests_map,
+                                         previous=previous, re_run=options.run_attempt > 1)
             selection, running = apply_reuse(selection, units, reused.taken_over)
-            reused_units = {unit.key: _unit_payload(unit) for unit in units if unit.key in reused.taken_over}
+            payloads = {unit.key: _unit_payload(unit) for unit in units if unit.key in reused.taken_over}
     planned = None
     if options.json_output is not None or options.summary is not None or options.unit_decisions is not None:
         planned = plan_shards(selection, suite_list, steps, tool_versions(suite_list, root))
@@ -1403,8 +1388,8 @@ def run_select(options: argparse.Namespace) -> int:
         with options.json_output.open("a", encoding="utf-8") as handle:
             handle.write(f"units={json.dumps(running, separators=(',', ':'))}\n")
             handle.write(f"reused={json.dumps(reused.taken_over | reused.carried, separators=(',', ':'))}\n")
-            handle.write(f"reused-units={json.dumps(reused_units or {}, separators=(',', ':'))}\n")
-            handle.write(f"ignore-rules={json.dumps(reused.ignore_rules, separators=(',', ':'))}\n")
+            handle.write(f"reused-units={json.dumps(payloads or {}, separators=(',', ':'))}\n")
+            handle.write(f"ignore-rules={json.dumps(rules, separators=(',', ':'))}\n")
     if options.summary is not None:
         with options.summary.open("a", encoding="utf-8") as handle:
             if found is not None:

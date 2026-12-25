@@ -373,8 +373,7 @@ class PushLookupTests(LookupFixture):
 
 
 class SharedLookupTests(SharedLookupFixture):
-    """In a consumer, shared CI digests come from the default-branch record with no log scraping and no commit-walk
-    bound. Missing, evicted or unreadable records or digests fail closed and emit counted fallback notices."""
+    """In a consumer, shared CI digests come from the default-branch record. Missing, evicted or unreadable records or digests fail closed and emit counted fallback notices."""
 
     def test_the_digest_of_the_default_branch_record_decides_whether_every_suite_runs(self) -> None:
         self.write_default_record()
@@ -481,9 +480,8 @@ class SharedLookupTests(SharedLookupFixture):
                 self.assertEqual({"python": expected}, json.loads(outputs["language-steps"]))
                 self.assertEqual(fallbacks, json.loads(decisions.read_text(encoding="utf-8"))["fallbacks"])
 
-    def test_the_shared_lookup_has_no_commit_walk_limit_and_makes_no_api_calls(self) -> None:
+    def test_the_default_branch_record_gives_the_digests_without_an_api_call_however_old_its_commit_is(self) -> None:
         self.write_default_record(commit=self.base, digests=self.DIGESTS)
-        # 25 commits later (more than the old 20-commit walk limit), the default-branch record still resolves directly.
         for index in range(25):
             self.commit(f"commit {index}")
         tip = git(self.root, "rev-parse", "HEAD")

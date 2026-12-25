@@ -137,6 +137,7 @@ class PipelineStepShellTests(unittest.TestCase):
         values = {"runner": {"os": "Linux", "temp": str(self.runner_temp)}, "steps": {}, "matrix": {"project": {}}, **context}
         github = values.setdefault("github", {})
         github.setdefault("event", {})
+        github.setdefault("run_attempt", 1)
 
         def resolve(text: str) -> str:
             def value(found: re.Match[str]) -> str:

@@ -148,7 +148,7 @@ class PlanStepRunTests(PipelineFixture):
         outputs = self.directory / "plan-output"
         outputs.unlink(missing_ok=True)
         environment = {**os.environ, "RESOURCE_PATH": str(REPOSITORY_ROOT / "actions" / "pipeline"), "BASE": base, "HEAD": head, "COMPARE": "direct",
-                       "WORKFLOW": "CI", "EVENT": event, "PULL_REQUEST": "", "RUN_ID": "7", "RUNNER_TEMP": str(self.directory),
+                       "WORKFLOW": "CI", "EVENT": event, "PULL_REQUEST": "", "RUN_ID": "7", "RUN_ATTEMPT": "1", "RUNNER_TEMP": str(self.directory),
                        "GITHUB_OUTPUT": str(outputs), "GITHUB_STEP_SUMMARY": str(self.directory / "plan-summary.md")}
         ran = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", step["run"]], cwd=self.repository, env=environment, capture_output=True, text=True)
         self.assertEqual(0, ran.returncode, ran.stdout + ran.stderr)
