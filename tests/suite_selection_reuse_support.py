@@ -18,6 +18,7 @@ TOOL = SHARED_FOLDER / "suite-selection"
 if str(TOOL) not in sys.path:
     sys.path.insert(0, str(TOOL))
 
+import landing_lookup  # noqa: E402, F401
 import reuse  # noqa: E402, F401
 import suite_selection  # noqa: E402
 

@@ -22,7 +22,8 @@ the file format, the rules and the commands.
         --commit <commit> --tree <tree> [--digests <digests JSON>] [--default-branch] --output <record file>
     python suite_selection.py check-dispatch --root <repository> --sha <client_payload.sha> --branch <default branch>
 
-``lookup``, ``shared-lookup``, ``store`` and the reuse of passed results live in ``reuse.py``.
+``lookup``, ``tested-state`` and ``shared-lookup`` live in ``landing_lookup.py``, ``store`` and the reuse of passed results in
+``reuse.py``.
 """
 
 from __future__ import annotations
@@ -96,6 +97,8 @@ from suite_list import (  # noqa: E402, F401
 )
 
 if TYPE_CHECKING:
+    from landing_lookup import Lookup
+    from reuse import Record
     from unrecorded import Cause, EntryFile, Parts
 
 SELECTION_JOB = "select"
@@ -842,13 +845,12 @@ def windows_json(selection: Selection, suite_list: SuiteList, full: bool = False
 # --- the push lookup and the reuse of passed results ------------------------------------------------------
 
 
-def landing_language_steps(options: argparse.Namespace, found, moved: frozenset[str] | None,
+def landing_language_steps(names: list[str], found, moved: frozenset[str] | None,
                            between: Callable[[str, str], tuple[list[str] | None, Selection]]) -> dict[str, str]:
     """``run`` or ``skip`` for each language step on a landing. A step has no record of its passes, so the case of the
     landing decides: none runs on the tested tree; behind its base, a step runs when both sides select it, or while the
     landing base has not passed when the newer base does; otherwise the landing's own changes decide. ``moved`` holds the
     moved shared CI digests, or None when they are unknown."""
-    names = options.language_step
     if not names:
         return {}
     ranges = [(found.landing_base or "", found.head)]
@@ -1018,10 +1020,39 @@ def _unit_payload(unit: KeyedUnit) -> dict:
     return payload
 
 
-def apply_reuse(selection: Selection, units: list[KeyedUnit], passes: dict[str, int]) -> tuple[Selection, dict, dict]:
-    """The selection without the units that ``passes`` holds, the running units by key with what ``store`` needs to key
-    them under applied additions, and the reused keys with the run each passed in."""
-    reused = {unit.key: passes[unit.key] for unit in units if unit.key in passes}
+class ReusedPasses(NamedTuple):
+    """The passes that a run uses instead of running their units, by key or name, each with the run that earned it."""
+
+    taken_over: dict[str, int]  # of selected units, which therefore do not run
+    carried: dict[str, int]  # of units that a landing does not select, for the new default-branch record
+
+
+def reused_passes(root: Path, found: Lookup | None, units: list[KeyedUnit], every_unit: list[KeyedUnit], default: Record | None,
+                  pull_request: Record | None, between: Callable[[str, str], tuple[list[str] | None, Selection]],
+                  digests: dict[str, str] | None, *, re_run: bool) -> ReusedPasses:
+    """What the selected ``units`` take over from the two records and, on a landing (``found``), what the rest of
+    ``every_unit`` carries on. A re-run and a landing without a last passed commit take over nothing. While the
+    landing base has not passed, no pass of the pull request stands for a unit that the newer base can affect."""
+    import reuse
+
+    if found is None:
+        passes = (default.passed if default is not None else {}) | (pull_request.passed if pull_request is not None else {})
+    else:
+        blocked = set()
+        if pull_request is not None and not found.landing_base_passed and found.tested_base != found.landing_base:
+            affected = {(decision.suite, entry) for decision in between(found.tested_base, found.landing_base)[1].decisions
+                        for entry in decision.entries if decision.run}
+            blocked = {unit.key for unit in [*units, *every_unit] if any((unit.decision.suite, entry) in affected for entry in unit.entries)}
+        passes = reuse.landing_passes(default, pull_request, blocked, reuse.tree_id(root, found.head), digests)
+    takes_over = not re_run and (found is None or found.last_passed is not None)
+    selected = {unit.key for unit in units}
+    return ReusedPasses({unit.key: passes[unit.key] for unit in units if takes_over and unit.key in passes},
+                        {unit.key: passes[unit.key] for unit in every_unit if unit.key in passes and unit.key not in selected})
+
+
+def apply_reuse(selection: Selection, units: list[KeyedUnit], reused: dict[str, int]) -> tuple[Selection, dict]:
+    """The selection without the units whose passes ``reused`` holds, and the running units by key with what ``store``
+    needs to key them under applied additions."""
     running = {unit.key: _unit_payload(unit) for unit in units if unit.key not in reused}
     dropped: dict[str, list[tuple[str, int]]] = {}
     for key, decision, entries, *_ in units:
@@ -1040,7 +1071,7 @@ def apply_reuse(selection: Selection, units: list[KeyedUnit], passes: dict[str, 
                                                  entries=remaining, per_entry=True))
         else:
             decisions.append(Decision(decision.suite, False, f"reuses the passed result of run {runs}", per_entry=decision.per_entry))
-    return dataclasses.replace(selection, decisions=tuple(decisions)), running, reused
+    return dataclasses.replace(selection, decisions=tuple(decisions)), running
 
 
 def _pairs(values: list[str], option: str) -> dict[str, str]:
@@ -1205,12 +1236,12 @@ def parse_arguments(argv: list[str]) -> argparse.Namespace:
 
 @contextlib.contextmanager
 def record_errors():
-    """The module ``reuse``, with a lookup, a record or a tree that cannot be read raised as an error of the selection."""
-    import reuse
+    """A lookup, a record or a tree that cannot be read, raised as an error of the selection."""
+    import landing_lookup
 
     try:
-        yield reuse
-    except reuse.RecordError as error:
+        yield
+    except landing_lookup.RecordError as error:
         raise SuiteListError(str(error)) from error
 
 
@@ -1234,23 +1265,24 @@ def run_select(options: argparse.Namespace) -> int:
             raise SuiteListError(message)
     if options.full:
         return write_selection(options, suite_list, every_suite(suite_list, FULL_REASON), [], full=True)
+    import landing_lookup
+    import reuse
+
     found = None
     fallbacks: dict[str, int] = {}
 
     def count_fallback(reason: str, detail: str | None = None, *, emit: bool = True) -> None:
-        import reuse as _reuse
-
         fallbacks[reason] = fallbacks.get(reason, 0) + 1
         if emit and detail is not None:
-            print(_reuse.fallback_notice(reason, detail))
+            print(reuse.fallback_notice(reason, detail))
 
     @functools.cache
     def between(base: str, head: str) -> tuple[list[str] | None, Selection]:
         return selection_between(options, root, tracked, suite_list, base, head)
 
     if options.lookup is not None:
-        with record_errors() as reuse:
-            found = reuse.read_lookup(options.lookup)
+        with record_errors():
+            found = landing_lookup.read_lookup(options.lookup)
         for reason in found.fallbacks:
             count_fallback(reason, emit=False)
         if found.last_passed is None:
@@ -1269,8 +1301,8 @@ def run_select(options: argparse.Namespace) -> int:
         count_fallback("changed-files-unknown", selection.undetermined)
     shared_lookup = None
     if options.shared_lookup is not None:
-        with record_errors() as reuse:
-            shared_lookup = reuse.read_shared_lookup(options.shared_lookup)
+        with record_errors():
+            shared_lookup = landing_lookup.read_shared_lookup(options.shared_lookup)
         if shared_lookup.fallback:
             count_fallback(shared_lookup.fallback, emit=False)
         moved = shared_lookup.moved_digests()
@@ -1282,13 +1314,13 @@ def run_select(options: argparse.Namespace) -> int:
     steps = None
     if found is not None:
         language_moved = shared_lookup.moved_digests() if shared_lookup is not None else frozenset()
-        if shared_lookup is not None and reuse.uses_tested_digests(found):
+        if shared_lookup is not None and landing_lookup.uses_tested_digests(found):
             language_moved = shared_lookup.moved_digests(found.tested_digests, use_given=True)
             if language_moved is None and options.language_step:
                 count_fallback("unreadable-tested-digests", f"the shared CI digests of run {found.tested_run} of pull request #{found.pull_request} could not be read")
-        steps = landing_language_steps(options, found, language_moved, between)
-    running = reused = reused_units = None
-    taken_over = 0
+        steps = landing_language_steps(options.language_step, found, language_moved, between)
+    running = reused_units = None
+    reused = ReusedPasses({}, {})
     if options.results is not None or options.default_record is not None:
         labels, versions = _pairs(options.runner_label, "--runner-label"), _pairs(options.setup_version, "--setup-version")
         if suite_list.setups is not None or suite_list.jobs:
@@ -1300,7 +1332,7 @@ def run_select(options: argparse.Namespace) -> int:
                         for setup in suite_list.setups or ()} | versions
         # A pinned tool counts with what its pin holds: a passed result with another version or asset is not reused.
         versions = {tool.name: tool.pin for tool in suite_list.pinned} | versions
-        with record_errors() as reuse:
+        with record_errors():
             tree = reuse.Tree(reuse.tree_entries(root), matches)
             ignore_content = tree.ignore_content(ignore_rules(root, "HEAD", tree.files))
             parts = tested_parts(options, root, tree.files, suite_list)
@@ -1319,24 +1351,11 @@ def run_select(options: argparse.Namespace) -> int:
             def keyed(chosen: Selection) -> list[KeyedUnit]:
                 return reuse_units(chosen, suite_list, tree, versions, labels, digests_map, ignore_content=ignore_content, parts=parts)
 
-            units, takes_over = keyed(selection), options.run_attempt <= 1
-            if found is None:
-                passes = (default_rec.passed if default_rec is not None else {}) | (pr_record.passed if pr_record is not None else {})
-            else:
-                every_unit = keyed(every_suite(suite_list, ""))
-                blocked = set()
-                if pr_record is not None and not found.landing_base_passed and found.tested_base != found.landing_base:
-                    affected = {(decision.suite, entry) for decision in between(found.tested_base, found.landing_base)[1].decisions
-                                for entry in decision.entries if decision.run}
-                    blocked = {unit.key for unit in [*units, *every_unit] if any((unit.decision.suite, entry) in affected for entry in unit.entries)}
-                passes = reuse.landing_passes(default_rec, pr_record, blocked, reuse.tree_id(root, found.head), digests_map)
-                takes_over = takes_over and found.last_passed is not None
-            selection, running, reused = apply_reuse(selection, units, passes if takes_over else {})
-            reused_units = {unit.key: _unit_payload(unit) for unit in units if unit.key in reused}
-            taken_over = len(reused)
-            if found is not None:
-                # The new default-branch record keeps the passes of the units that this landing does not select.
-                reused |= {unit.key: passes[unit.key] for unit in every_unit if unit.key in passes and unit.key not in running}
+            units = keyed(selection)
+            every_unit = keyed(every_suite(suite_list, "")) if found is not None else []
+            reused = reused_passes(root, found, units, every_unit, default_rec, pr_record, between, digests_map, re_run=options.run_attempt > 1)
+            selection, running = apply_reuse(selection, units, reused.taken_over)
+            reused_units = {unit.key: _unit_payload(unit) for unit in units if unit.key in reused.taken_over}
     effective_steps = steps if steps is not None else language_steps(options.language_step, selection, changed)
     planned_shards: list[dict] | None = None
     planned_windows: str | None = None
@@ -1352,20 +1371,20 @@ def run_select(options: argparse.Namespace) -> int:
     if options.unit_decisions is not None:
         assert planned_shards is not None and planned_windows is not None
         options.unit_decisions.parent.mkdir(parents=True, exist_ok=True)
-        doc = unit_decisions_document(suite_list, selection, taken_over, planned_shards, planned_windows)
+        doc = unit_decisions_document(suite_list, selection, len(reused.taken_over), planned_shards, planned_windows)
         doc["fallbacks"] = dict(sorted(fallbacks.items()))
         options.unit_decisions.write_text(json.dumps(doc, separators=(",", ":")) + "\n", encoding="utf-8")
     if options.json_output is not None and running is not None:
         with options.json_output.open("a", encoding="utf-8") as handle:
             handle.write(f"units={json.dumps(running, separators=(',', ':'))}\n")
-            handle.write(f"reused={json.dumps(reused, separators=(',', ':'))}\n")
+            handle.write(f"reused={json.dumps(reused.taken_over | reused.carried, separators=(',', ':'))}\n")
             handle.write(f"reused-units={json.dumps(reused_units or {}, separators=(',', ':'))}\n")
     if options.summary is not None:
         with options.summary.open("a", encoding="utf-8") as handle:
             if found is not None:
-                handle.write("\n" + reuse.lookup_markdown(found))
+                handle.write("\n" + landing_lookup.lookup_markdown(found))
             if shared_lookup is not None:
-                handle.write("\n" + reuse.shared_markdown(shared_lookup))
+                handle.write("\n" + landing_lookup.shared_markdown(shared_lookup))
             if fallbacks:
                 counts = ", ".join(f"`{name}` ({count})" for name, count in sorted(fallbacks.items()))
                 handle.write(f"\nFallbacks: {counts}.\n")
@@ -1594,50 +1613,52 @@ def write_selection(options: argparse.Namespace, suite_list: SuiteList, selectio
 
 
 def run_lookup(options: argparse.Namespace) -> int:
+    import landing_lookup
     import reuse
 
-    api = reuse.environment_api()
-    found = reuse.lookup(options.root.resolve(), api, Path(workflow_path(options.workflow)).name, options.branch,
-                         options.sha, options.run_id, options.before, options.run_attempt)
+    api = landing_lookup.environment_api()
+    found = landing_lookup.lookup(options.root.resolve(), api, Path(workflow_path(options.workflow)).name, options.branch,
+                                  options.sha, options.run_id, options.before, options.run_attempt)
     options.output.parent.mkdir(parents=True, exist_ok=True)
     options.output.write_text(json.dumps(found.document(), indent=2) + "\n", encoding="utf-8")
     for reason, detail in found.fallbacks.items():
         print(reuse.fallback_notice(reason, detail))
-    print(f"{found.case}: {found.reason}; {reuse.last_passed_text(found)}")
+    print(f"{found.case}: {found.reason}; {landing_lookup.last_passed_text(found)}")
     if options.pull_request_record is not None:
-        print(reuse.download_pull_request_record(api, found, options.pull_request_record))
+        print(landing_lookup.download_pull_request_record(api, found, options.pull_request_record))
     if options.summary is not None:
         with options.summary.open("a", encoding="utf-8") as handle:
-            handle.write(reuse.lookup_markdown(found))
+            handle.write(landing_lookup.lookup_markdown(found))
     return 0
 
 
 def run_write_tested_state(options: argparse.Namespace) -> int:
-    import reuse
+    import landing_lookup
 
-    digests = reuse.parse_digests(options.digests) if options.digests else None
+    digests = landing_lookup.parse_digests(options.digests) if options.digests else None
     if options.digests and digests is None:
         raise SuiteListError("--digests must be a non-empty JSON object from digest name to 64-character hex SHA-256")
     try:
-        state = reuse.write_tested_state(options.root.resolve(), options.pull_request, options.run_id, options.run_attempt, digests, options.output)
-    except reuse.RecordError as error:
+        state = landing_lookup.write_tested_state(options.root.resolve(), options.pull_request, options.run_id, options.run_attempt, digests, options.output)
+    except landing_lookup.RecordError as error:
         raise SuiteListError(str(error)) from error
     print(f"Wrote tested state for pull request #{state['pull_request']} merge {state['tested_merge']}.")
     return 0
 
 
 def run_shared_lookup(options: argparse.Namespace) -> int:
+    import landing_lookup
     import reuse
 
-    digests = reuse.parse_digests(options.digests)
+    digests = landing_lookup.parse_digests(options.digests)
     if digests is None:
         raise SuiteListError("--digests must be a non-empty JSON object from digest name to 64-character hex SHA-256")
     if options.lookup is None:
-        found = reuse.shared_lookup(digests, options.default_record)
+        found = landing_lookup.shared_lookup(digests, reuse.read_default_record(options.default_record))
     else:
         with record_errors():
-            landing = reuse.read_lookup(options.lookup)
-        found = reuse.shared_lookup(digests, options.default_record, landing, reuse.environment_api())
+            landing = landing_lookup.read_lookup(options.lookup)
+        found = landing_lookup.shared_lookup(digests, reuse.read_default_record(options.default_record), landing, landing_lookup.environment_api())
     options.output.parent.mkdir(parents=True, exist_ok=True)
     options.output.write_text(json.dumps(found.document(), indent=2) + "\n", encoding="utf-8")
     for line in found.log:
@@ -1647,7 +1668,7 @@ def run_shared_lookup(options: argparse.Namespace) -> int:
     print(f"{'moved' if found.moved else 'unchanged'}: {found.reason}")
     if options.summary is not None:
         with options.summary.open("a", encoding="utf-8") as handle:
-            handle.write(reuse.shared_markdown(found))
+            handle.write(landing_lookup.shared_markdown(found))
     return 0
 
 

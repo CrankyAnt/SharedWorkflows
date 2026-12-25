@@ -13,7 +13,7 @@ from contextlib import contextmanager, redirect_stdout
 from unittest import mock
 
 from tests.stand_in_server import StandInServer
-from tests.suite_selection_reuse_support import FixtureRepository, reuse, suite_selection
+from tests.suite_selection_reuse_support import FixtureRepository, landing_lookup, suite_selection
 
 FULL_ID = re.compile(r"[0-9a-f]{40}")
 NOT_FOUND = (404, b'{"message": "Not Found"}', {})
@@ -65,11 +65,6 @@ class RecordedApi:
         full = "/repos/owner/repository/" + path
         self.later.setdefault(full, []).insert(0, self.responses[full])
         self.responses[full] = (502, b"", {}) if document is None else (200, json.dumps(document).encode(), {})
-
-    def log(self, job: int, text: str) -> None:
-        # The job-log endpoint redirects to a storage URL, which must be read without the token.
-        self.responses[f"/repos/owner/repository/actions/jobs/{job}/logs"] = (302, b"", {"Location": "{url}/storage/" + str(job)})
-        self.responses[f"/storage/{job}"] = (200, text.encode(), {"Content-Type": "text/plain"})
 
     def artifact(self, run: int, artifact_id: int, name: str, files: dict[str, bytes] | bytes, *, expired: bool = False) -> None:
         """Serve a workflow run artifact list and redirected zip archive (read without token)."""
@@ -131,5 +126,5 @@ class LookupFixture(FixtureRepository):
     def github(self) -> Iterator[None]:
         """The environment of a job that asks the stand-in, without the waiting time between two attempts."""
         environment = {"GITHUB_API_URL": self.api.url, "GITHUB_REPOSITORY": "owner/repository", "GITHUB_TOKEN": "token-for-the-test"}
-        with mock.patch.dict(os.environ, environment), mock.patch.object(reuse.time, "sleep"):
+        with mock.patch.dict(os.environ, environment), mock.patch.object(landing_lookup.time, "sleep"):
             yield

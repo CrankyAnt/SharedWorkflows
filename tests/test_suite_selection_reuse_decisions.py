@@ -7,7 +7,7 @@ import json
 import subprocess
 import sys
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
 from tests import temporary_support
@@ -278,6 +278,24 @@ class ReuseTests(FixtureRepository):
                 self.record.unlink(missing_ok=True)
                 self.assertFalse(self.store(bad_outputs, [("both", "tests/test_both.py")], 9072, result="failure", job="plan"), label)
                 self.assertFalse(self.record.exists(), label)
+
+    def test_a_pass_with_neither_a_key_nor_the_name_of_a_check_without_one_stores_nothing_and_fails(self) -> None:
+        needs, passed = self.root.parent / "needs.json", self.root.parent / "passed"
+        (passed / "job").mkdir(parents=True)
+        (passed / "job" / "passed.json").write_text(json.dumps([{"suite": "both", "entry": "tests/test_both.py"}]), encoding="utf-8")
+        unit = {"suite": "both", "entries": ["tests/test_both.py"]}
+        for case, outputs in {"a pass taken over": {"units": "{}", "reused": json.dumps({"unknown": 9001})},
+                              "a unit that ran": {"units": json.dumps({"unknown": unit}), "reused": "{}"}}.items():
+            for extra in ((), ("--default-branch",)):
+                with self.subTest(case=case, extra=extra):
+                    needs.write_text(json.dumps({"select": {"result": "success", "outputs": outputs}}), encoding="utf-8")
+                    errors = io.StringIO()
+                    with redirect_stdout(io.StringIO()), redirect_stderr(errors):
+                        code = suite_selection.main(["store", "--needs", str(needs), "--passed", str(passed), "--run-id", "9080", "--commit", "1" * 40,
+                                                     "--tree", "2" * 40, "--selection-job", "select", "--output", str(self.record), *extra])
+                    self.assertEqual(2, code)
+                    self.assertIn("'unknown'", errors.getvalue())
+                    self.assertFalse(self.record.exists())
 
     def test_a_later_head_that_does_not_apply_the_additions_reuses_the_unmarked_passes_and_runs_the_entry_files_with_additions(self) -> None:
         self.first_run_with_additions(9007)

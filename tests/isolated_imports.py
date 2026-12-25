@@ -15,6 +15,7 @@ SHADOW_MODULES = (
     "digests",
     "etw_recording",
     "hygiene",
+    "landing_lookup",
     "link_check",
     "plan",
     "promote_v1",

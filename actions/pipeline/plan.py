@@ -1417,7 +1417,7 @@ def verify_legacy_code_run(api_url: str, repository: str, token: str | None,
     """Runs from before the plan name carried the PR number can prove it with their tested state."""
     sys.path.insert(0, str(PART_FOLDER.parent / "suite-selection"))
     try:
-        from reuse import Api, ApiError, read_tested_state_artifact
+        from landing_lookup import Api, ApiError, read_tested_state_artifact
 
         try:
             state, _, detail = read_tested_state_artifact(Api(api_url, repository, token), run_id, pull_request, head)
@@ -1433,10 +1433,9 @@ def verify_legacy_code_run(api_url: str, repository: str, token: str | None,
 def code_wait_minutes() -> int:
     """Bound the longest dependency chain of a code run, with time for runner handoffs."""
     timeouts = JOB_TIMEOUT_MINUTES
-    suites = max(timeouts[SUITE_SELECTION_LINUX], timeouts[SUITE_SELECTION_WINDOWS])
     parts = max(DEFAULT_JOB_TIMEOUT_MINUTES, *(minutes for name, minutes in timeouts.items()
                                                if name not in (PLAN_JOB, VERDICT_JOB, WAIT_FOR_CODE_JOB)))
-    return timeouts[PLAN_JOB] + max(suites, parts) + timeouts[VERDICT_JOB] + 5
+    return timeouts[PLAN_JOB] + parts + timeouts[VERDICT_JOB] + 5
 
 
 def job_timeouts(version: SchemaVersion, workflow: str) -> dict[str, int]:

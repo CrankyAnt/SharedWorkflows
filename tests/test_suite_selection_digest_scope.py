@@ -59,7 +59,8 @@ class SharedDigestScopeTests(unittest.TestCase):
     UNCOVERED = ("actions/pipeline/plan.py", "actions/pipeline/release.py", "actions/repository-hygiene/promote_v1.py",
                  "actions/recording/digests.py", "actions/recording/stdlib_names.py", "actions/recording/etw_consumer_build.py",
                  "actions/recording/etw-consumer/Program.cs", "actions/suite-selection/recording_modules.py",
-                 "actions/suite-selection/ci_definition.py", "actions/suite-selection/reuse.py", "actions/suite-selection/revisions.py",
+                 "actions/suite-selection/ci_definition.py", "actions/suite-selection/landing_lookup.py",
+                 "actions/suite-selection/reuse.py", "actions/suite-selection/revisions.py",
                  "actions/suite-selection/suite_selection.py", "actions/suite-selection/unrecorded.py")
 
     @classmethod
@@ -192,17 +193,17 @@ class SharedDigestScopeTests(unittest.TestCase):
         with isolated_imports((actions / "repository-hygiene", actions / "pipeline", actions / "suite-selection")) as load:
             hygiene_mod = load(actions / "repository-hygiene" / "hygiene.py", "hygiene")
             plan_mod = load(actions / "pipeline" / "plan.py", "plan")
-            reuse_mod = load(actions / "suite-selection" / "reuse.py", "reuse")
+            lookup_mod = load(actions / "suite-selection" / "landing_lookup.py", "landing_lookup")
         check_keys = sorted(hygiene_mod.CHECK_DIGESTS)
         checks = sorted(c for c in hygiene_mod.CHECKS if c != "workflows")
         digest_names = sorted({name for names in hygiene_mod.CHECK_DIGESTS.values() for name in names})
         good = {"a": "0" * 64, "b": "1" * 64}
         other = {"a": "0" * 64, "c": "2" * 64}
         for sample in (good, {}, None, "bad", {"": "0" * 64}, {"a": "not-hex"}):
-            vals = [reuse_mod.parse_digests(sample), plan_mod.parse_digests(sample), hygiene_mod.parse_digests(sample)]
+            vals = [lookup_mod.parse_digests(sample), plan_mod.parse_digests(sample), hygiene_mod.parse_digests(sample)]
             self.assertEqual(vals[0], vals[1], sample)
             self.assertEqual(vals[1], vals[2], sample)
-        self.assertEqual(reuse_mod.moved_digest_names(good, other), {"b", "c"})
+        self.assertEqual(lookup_mod.moved_digest_names(good, other), {"b", "c"})
         self.assertEqual(plan_mod.moved_digest_names(good, other), {"b", "c"})
         self.assertEqual(hygiene_mod.moved_digest_names(good, other), {"b", "c"})
         self.assertEqual(checks, check_keys)

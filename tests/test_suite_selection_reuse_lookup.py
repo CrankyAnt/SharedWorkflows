@@ -13,8 +13,8 @@ from tests.suite_selection_fixtures import git
 from tests.suite_selection_lookup_support import LookupFixture
 from tests.suite_selection_reuse_support import (
     FixtureRepository,
+    landing_lookup,
     record_document,
-    reuse,
     suite_selection,
 )
 
@@ -187,12 +187,23 @@ class PushLookupTests(LookupFixture):
         found, _ = self.lookup(self.pushed, self.base)
         self.assertEqual((found["case"], found["tested_run"]), ("identical", self.RUN))
 
+    def test_the_newest_artifact_of_a_run_counts_when_an_earlier_attempt_left_one_that_is_listed_first(self) -> None:
+        self.pushed = self.squash_onto(self.base)
+        newest = {**self.DIGESTS, "platform:linux": "f" * 64}
+        self.record()
+        self.ARTIFACT += 1
+        self.record(digests=newest)
+        self.api.json(f"actions/runs/{self.RUN}/artifacts?name=tested-state", {"total_count": 2, "artifacts": [
+            {"id": artifact, "name": "tested-state", "expired": False} for artifact in (self.ARTIFACT - 1, self.ARTIFACT)]})
+        found, _ = self.lookup(self.pushed, self.base)
+        self.assertEqual(newest, found["tested_digests"])
+
     def test_the_recorded_git_database_answers_only_a_full_commit_id(self) -> None:
         self.api.json(f"git/commits/{self.merge[:7]}", {"sha": self.merge})
         self.api.json(f"git/commits/{self.merge}", {"sha": self.merge})
-        api = reuse.Api(self.api.url, "owner/repository", None)
+        api = landing_lookup.Api(self.api.url, "owner/repository", None)
         self.assertEqual(api.json(f"git/commits/{self.merge}"), {"sha": self.merge})
-        with self.assertRaisesRegex(reuse.ApiError, "answered 404"):
+        with self.assertRaisesRegex(landing_lookup.ApiError, "answered 404"):
             api.json(f"git/commits/{self.merge[:7]}")
 
     def test_a_missing_expired_or_unreadable_pr_record_falls_back_with_a_counted_notice(self) -> None:
@@ -220,7 +231,7 @@ class PushLookupTests(LookupFixture):
                 self.assertTrue(decisions_doc["shards"])
                 self.assertTrue(all(set(item) == {"shard", "estimate"} for item in decisions_doc["shards"]))
 
-    def test_a_push_without_a_pull_request_selects_over_its_own_changed_files(self) -> None:
+    def test_a_push_without_a_pull_request_selects_over_every_change_since_the_last_passed_commit(self) -> None:
         self.pushed = self.commit("direct push", {"src/moved.py": "moved v3\n"})
         self.record(pulls=[])
         found, _ = self.lookup(self.pushed, self.base)
@@ -240,7 +251,7 @@ class PushLookupTests(LookupFixture):
         self.assertEqual(self.api.requests[0][0], f"/repos/owner/repository/commits/{self.pushed}/pulls")
         self.assertNotIn(later, " ".join(path for path, _ in self.api.requests))
 
-    def test_a_re_run_of_a_push_reads_no_pull_request_and_selects_over_its_own_changed_files(self) -> None:
+    def test_a_re_run_of_a_push_reads_no_pull_request_and_selects_over_every_change_since_the_last_passed_commit(self) -> None:
         self.pushed = self.squash_onto(self.base)
         self.record()
         found, _ = self.lookup(self.pushed, self.base, attempt=2)
@@ -315,7 +326,7 @@ class PushLookupTests(LookupFixture):
         self.branch_runs(self.own_run(), *red, total=31)
         self.branch_runs(self.branch_run(5001, second), page=2, total=31)
         self.assertEqual((second, []), self.last_passed(third))
-        with mock.patch.object(reuse, "LAST_PASSED_REQUESTS", 2):
+        with mock.patch.object(landing_lookup, "LAST_PASSED_REQUESTS", 2):
             self.assertEqual((None, ["last-passed-commit-limit"]), self.last_passed(third))
 
     def test_an_empty_or_incomplete_answer_is_asked_again(self) -> None:
