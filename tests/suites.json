@@ -68,7 +68,7 @@
         "tests/test_ci_policy_automation.py": 0.72,
         "tests/test_ci_policy_catalogue.py": 1.8,
         "tests/test_ci_policy_entry_files.py": 0.48,
-        "tests/test_ci_policy_etw_consumer.py": 0.58,
+        "tests/test_ci_policy_etw_consumer.py": 0.78,
         "tests/test_ci_policy_fixed_callers.py": 0.75,
         "tests/test_ci_policy_full_recording.py": 0.48,
         "tests/test_ci_policy_hygiene_caller.py": 0.68,
@@ -90,7 +90,7 @@
         "tests/test_ci_policy_shared_surface.py": 1.14,
         "tests/test_ci_policy_suite_jobs.py": 1.52,
         "tests/test_ci_policy_sync.py": 1.03,
-        "tests/test_ci_policy_temporary_files.py": 3.52,
+        "tests/test_ci_policy_temporary_files.py": 2.46,
         "tests/test_ci_policy_tool_pins.py": 0.84,
         "tests/test_ci_policy_zizmor.py": 0.41
       },
@@ -330,6 +330,7 @@
         "tests/test_fs25_verify.py",
         "tests/test_hygiene_actionlint.py",
         "tests/test_hygiene_changes.py",
+        "tests/test_hygiene_changes_reuse.py",
         "tests/test_hygiene_dependabot_coverage.py",
         "tests/test_hygiene_gitleaks.py",
         "tests/test_hygiene_installer.py",
@@ -395,6 +396,7 @@
         "tests/test_suite_selection_code_boundary.py",
         "tests/test_suite_selection_digest_scope.py",
         "tests/test_suite_selection_landing_named_passes.py",
+        "tests/test_suite_selection_landing_newer_base.py",
         "tests/test_suite_selection_landing_records.py",
         "tests/test_suite_selection_landings.py",
         "tests/test_suite_selection_part_boundary.py",
@@ -1081,6 +1083,7 @@
           "tests/test_fs25_verify.py",
           "tests/test_hygiene_actionlint.py",
           "tests/test_hygiene_changes.py",
+          "tests/test_hygiene_changes_reuse.py",
           "tests/test_hygiene_dependabot_coverage.py",
           "tests/test_hygiene_gitleaks.py",
           "tests/test_hygiene_installer.py",
@@ -1146,6 +1149,7 @@
           "tests/test_suite_selection_code_boundary.py",
           "tests/test_suite_selection_digest_scope.py",
           "tests/test_suite_selection_landing_named_passes.py",
+          "tests/test_suite_selection_landing_newer_base.py",
           "tests/test_suite_selection_landing_records.py",
           "tests/test_suite_selection_landings.py",
           "tests/test_suite_selection_part_boundary.py",
@@ -8657,13 +8661,14 @@
         "tests/test_suite_selection_additions_heads.py": 17.58,
         "tests/test_suite_selection_additions_store.py": 22.83,
         "tests/test_suite_selection_caller_entries.py": 9.5,
-        "tests/test_suite_selection_causes.py": 7.81,
+        "tests/test_suite_selection_causes.py": 5.35,
         "tests/test_suite_selection_ci_step_precision.py": 5.06,
         "tests/test_suite_selection_code_boundary.py": 0.41,
         "tests/test_suite_selection_digest_scope.py": 25.23,
-        "tests/test_suite_selection_landing_named_passes.py": 89.81,
+        "tests/test_suite_selection_landing_named_passes.py": 47.61,
+        "tests/test_suite_selection_landing_newer_base.py": 24.86,
         "tests/test_suite_selection_landing_records.py": 40.95,
-        "tests/test_suite_selection_landings.py": 70.12,
+        "tests/test_suite_selection_landings.py": 45.93,
         "tests/test_suite_selection_part_boundary.py": 0.49,
         "tests/test_suite_selection_recording_apply.py": 32.09,
         "tests/test_suite_selection_recording_check.py": 55.34,
@@ -8683,7 +8688,7 @@
         "tests/test_suite_selection_shards.py": 15.59,
         "tests/test_suite_selection_unrecorded.py": 29.67,
         "tests/test_suite_selection_unrecorded_workflow.py": 32.98,
-        "tests/test_suite_selection_workflow.py": 3.88,
+        "tests/test_suite_selection_workflow.py": 4.86,
         "tests/test_suite_selection_workflow_reader.py": 0.68
       },
       "entry_selection": true,
@@ -9140,6 +9145,7 @@
         "tests/test_suite_selection_code_boundary.py",
         "tests/test_suite_selection_digest_scope.py",
         "tests/test_suite_selection_landing_named_passes.py",
+        "tests/test_suite_selection_landing_newer_base.py",
         "tests/test_suite_selection_landing_records.py",
         "tests/test_suite_selection_landings.py",
         "tests/test_suite_selection_part_boundary.py",
@@ -9432,6 +9438,26 @@
           "tests/suite_selection_reuse_support.py",
           "tests/temporary_support.py",
           "tests/test_suite_selection_landing_named_passes.py"
+        ],
+        "tests/test_suite_selection_landing_newer_base.py": [
+          "actions/recording/stdlib_module_names.json",
+          "actions/suite-selection/causes.py",
+          "actions/suite-selection/ci_definition.py",
+          "actions/suite-selection/ignore_change.py",
+          "actions/suite-selection/landing_lookup.py",
+          "actions/suite-selection/recording_modules.py",
+          "actions/suite-selection/reuse.py",
+          "actions/suite-selection/revisions.py",
+          "actions/suite-selection/suite_list.py",
+          "actions/suite-selection/suite_selection.py",
+          "actions/suite-selection/unrecorded.py",
+          "tests/stand_in_server.py",
+          "tests/suite_selection_fixtures.py",
+          "tests/suite_selection_landing_support.py",
+          "tests/suite_selection_lookup_support.py",
+          "tests/suite_selection_reuse_support.py",
+          "tests/temporary_support.py",
+          "tests/test_suite_selection_landing_newer_base.py"
         ],
         "tests/test_suite_selection_landing_records.py": [
           "actions/recording/stdlib_module_names.json",
@@ -11509,6 +11535,22 @@
         },
         {
           "path": "tests/test_suite_selection_landing_named_passes.so",
+          "kind": "any"
+        },
+        {
+          "path": "tests/test_suite_selection_landing_newer_base",
+          "kind": "directory"
+        },
+        {
+          "path": "tests/test_suite_selection_landing_newer_base.abi3.so",
+          "kind": "any"
+        },
+        {
+          "path": "tests/test_suite_selection_landing_newer_base.cpython-313-x86_64-linux-gnu.so",
+          "kind": "any"
+        },
+        {
+          "path": "tests/test_suite_selection_landing_newer_base.so",
           "kind": "any"
         },
         {
@@ -14000,6 +14042,308 @@
           },
           {
             "path": "tests/test_suite_selection_landing_named_passes.so",
+            "kind": "any"
+          }
+        ],
+        "tests/test_suite_selection_landing_newer_base.py": [
+          {
+            "path": "actions",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/suite-selection",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/suite-selection/causes",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/suite-selection/causes.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/causes.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/causes.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/ci_definition",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/suite-selection/ci_definition.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/ci_definition.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/ci_definition.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/ignore_change",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/suite-selection/ignore_change.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/ignore_change.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/ignore_change.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/landing_lookup",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/suite-selection/landing_lookup.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/landing_lookup.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/landing_lookup.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/recording_modules",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/suite-selection/recording_modules.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/recording_modules.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/recording_modules.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/reuse",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/suite-selection/reuse.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/reuse.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/reuse.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/revisions",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/suite-selection/revisions.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/revisions.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/revisions.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/suite_list",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/suite-selection/suite_list.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/suite_list.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/suite_list.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/suite_selection",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/suite-selection/suite_selection.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/suite_selection.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/suite_selection.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/unrecorded",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/suite-selection/unrecorded.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/unrecorded.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/unrecorded.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests",
+            "kind": "directory"
+          },
+          {
+            "path": "tests/__init__.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/__init__.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/__init__.py",
+            "kind": "any"
+          },
+          {
+            "path": "tests/__init__.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/stand_in_server",
+            "kind": "directory"
+          },
+          {
+            "path": "tests/stand_in_server.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/stand_in_server.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/stand_in_server.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/suite_selection_fixtures",
+            "kind": "directory"
+          },
+          {
+            "path": "tests/suite_selection_fixtures.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/suite_selection_fixtures.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/suite_selection_fixtures.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/suite_selection_landing_support",
+            "kind": "directory"
+          },
+          {
+            "path": "tests/suite_selection_landing_support.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/suite_selection_landing_support.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/suite_selection_landing_support.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/suite_selection_lookup_support",
+            "kind": "directory"
+          },
+          {
+            "path": "tests/suite_selection_lookup_support.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/suite_selection_lookup_support.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/suite_selection_lookup_support.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/suite_selection_reuse_support",
+            "kind": "directory"
+          },
+          {
+            "path": "tests/suite_selection_reuse_support.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/suite_selection_reuse_support.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/suite_selection_reuse_support.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/temporary_support",
+            "kind": "directory"
+          },
+          {
+            "path": "tests/temporary_support.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/temporary_support.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/temporary_support.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/test_suite_selection_landing_newer_base",
+            "kind": "directory"
+          },
+          {
+            "path": "tests/test_suite_selection_landing_newer_base.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/test_suite_selection_landing_newer_base.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/test_suite_selection_landing_newer_base.so",
             "kind": "any"
           }
         ],
@@ -19427,6 +19771,11 @@
           "actions/suite-selection",
           "tests"
         ],
+        "tests/test_suite_selection_landing_newer_base.py": [
+          ".",
+          "actions/suite-selection",
+          "tests"
+        ],
         "tests/test_suite_selection_landing_records.py": [
           ".",
           "actions/suite-selection",
@@ -19644,6 +19993,11 @@
             "tests"
           ]
         },
+        "tests/test_suite_selection_landing_newer_base.py": {
+          ".": [
+            "tests"
+          ]
+        },
         "tests/test_suite_selection_landing_records.py": {
           ".": [
             "tests"
@@ -19839,7 +20193,8 @@
       },
       "entry_durations": {
         "tests/test_hygiene_actionlint.py": 3.59,
-        "tests/test_hygiene_changes.py": 76.38,
+        "tests/test_hygiene_changes.py": 47.17,
+        "tests/test_hygiene_changes_reuse.py": 11.11,
         "tests/test_hygiene_dependabot_coverage.py": 4.48,
         "tests/test_hygiene_gitleaks.py": 26.63,
         "tests/test_hygiene_installer.py": 57.97,
@@ -19887,6 +20242,7 @@
         "tests/temporary_support.py",
         "tests/test_hygiene_actionlint.py",
         "tests/test_hygiene_changes.py",
+        "tests/test_hygiene_changes_reuse.py",
         "tests/test_hygiene_dependabot_coverage.py",
         "tests/test_hygiene_gitleaks.py",
         "tests/test_hygiene_installer.py",
@@ -19932,6 +20288,18 @@
           "tests/hygiene_process.py",
           "tests/temporary_support.py",
           "tests/test_hygiene_changes.py"
+        ],
+        "tests/test_hygiene_changes_reuse.py": [
+          "actions/repository-hygiene/dependabot_coverage.py",
+          "actions/repository-hygiene/hygiene.py",
+          "actions/repository-hygiene/link_check.py",
+          "actions/repository-hygiene/package-ecosystems.json",
+          "actions/suite-selection/landing_lookup.py",
+          "actions/suite-selection/revisions.py",
+          "tests/hygiene_fixtures.py",
+          "tests/hygiene_process.py",
+          "tests/temporary_support.py",
+          "tests/test_hygiene_changes_reuse.py"
         ],
         "tests/test_hygiene_dependabot_coverage.py": [
           "actions/repository-hygiene/dependabot_coverage.py",
@@ -20421,6 +20789,22 @@
         },
         {
           "path": "tests/test_hygiene_changes.so",
+          "kind": "any"
+        },
+        {
+          "path": "tests/test_hygiene_changes_reuse",
+          "kind": "directory"
+        },
+        {
+          "path": "tests/test_hygiene_changes_reuse.abi3.so",
+          "kind": "any"
+        },
+        {
+          "path": "tests/test_hygiene_changes_reuse.cpython-313-x86_64-linux-gnu.so",
+          "kind": "any"
+        },
+        {
+          "path": "tests/test_hygiene_changes_reuse.so",
           "kind": "any"
         },
         {
@@ -21018,6 +21402,168 @@
           },
           {
             "path": "tests/test_hygiene_changes.so",
+            "kind": "any"
+          }
+        ],
+        "tests/test_hygiene_changes_reuse.py": [
+          {
+            "path": "actions",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/repository-hygiene",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/repository-hygiene/dependabot_coverage",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/repository-hygiene/dependabot_coverage.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/repository-hygiene/dependabot_coverage.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/repository-hygiene/dependabot_coverage.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/repository-hygiene/link_check",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/repository-hygiene/link_check.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/repository-hygiene/link_check.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/repository-hygiene/link_check.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/suite-selection/landing_lookup",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/suite-selection/landing_lookup.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/landing_lookup.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/landing_lookup.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/revisions",
+            "kind": "directory"
+          },
+          {
+            "path": "actions/suite-selection/revisions.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/revisions.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "actions/suite-selection/revisions.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests",
+            "kind": "directory"
+          },
+          {
+            "path": "tests/__init__.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/__init__.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/__init__.py",
+            "kind": "any"
+          },
+          {
+            "path": "tests/__init__.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/hygiene_fixtures",
+            "kind": "directory"
+          },
+          {
+            "path": "tests/hygiene_fixtures.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/hygiene_fixtures.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/hygiene_fixtures.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/hygiene_process",
+            "kind": "directory"
+          },
+          {
+            "path": "tests/hygiene_process.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/hygiene_process.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/hygiene_process.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/temporary_support",
+            "kind": "directory"
+          },
+          {
+            "path": "tests/temporary_support.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/temporary_support.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/temporary_support.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/test_hygiene_changes_reuse",
+            "kind": "directory"
+          },
+          {
+            "path": "tests/test_hygiene_changes_reuse.abi3.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/test_hygiene_changes_reuse.cpython-313-x86_64-linux-gnu.so",
+            "kind": "any"
+          },
+          {
+            "path": "tests/test_hygiene_changes_reuse.so",
             "kind": "any"
           }
         ],
@@ -22883,6 +23429,12 @@
           "actions/suite-selection",
           "tests"
         ],
+        "tests/test_hygiene_changes_reuse.py": [
+          ".",
+          "actions/repository-hygiene",
+          "actions/suite-selection",
+          "tests"
+        ],
         "tests/test_hygiene_dependabot_coverage.py": [
           ".",
           "actions/repository-hygiene",
@@ -22986,6 +23538,15 @@
           ]
         },
         "tests/test_hygiene_changes.py": {
+          ".": [
+            "tests"
+          ],
+          "actions/repository-hygiene": [
+            "landing_lookup",
+            "revisions"
+          ]
+        },
+        "tests/test_hygiene_changes_reuse.py": {
           ".": [
             "tests"
           ],
