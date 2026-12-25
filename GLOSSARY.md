@@ -112,7 +112,7 @@ The shared workflow that the writing fixed caller calls: it runs the shared part
 _Avoid_: Write pipeline, bot workflow
 
 **Plan**:
-The first job of the pipeline, which checks out the repository once to validate the configuration file against its schema, runs the push lookup, the shared lookup, hygiene change detection, suite selection and the light hygiene checks, and decides per shared part and per selected unit whether it runs and why, turning off every tree-based shared part whose digests equal those the pull request was tested under on a push whose tree already passed on its pull request.
+The first job of the pipeline, which checks out the repository once to validate the configuration file against its schema, runs the push lookup, the shared lookup, hygiene change detection, suite selection and the light hygiene checks, runs the other hygiene checks too when no other job starts, and decides per shared part and per selected unit whether it runs and why, turning off every tree-based shared part whose digests equal those the pull request was tested under on a push whose tree already passed on its pull request.
 _Avoid_: Planner, setup job
 
 **Schema fragment**:
@@ -174,7 +174,7 @@ The SHA-256 (`part:<name>`) over what one pipeline part's job runs: its shared f
 _Avoid_: Shared digest, pipeline hash
 
 **Hygiene-check digest**:
-The SHA-256 (`hygiene:<name>`) over what one hygiene check of the pipeline runs: its scripts, the pin entries of its tools in the pins file (ShellCheck included for actionlint), and its job or light-check step in the pipeline workflow with the workflow's lines before its jobs, plus `hygiene:zizmor-policy` over the shared zizmor policy for a consumer without its own zizmor configuration. A change to a hygiene-check digest reruns only that hygiene check.
+The SHA-256 (`hygiene:<name>`) over what one hygiene check of the pipeline runs: its scripts, the pin entries of its tools in the pins file (ShellCheck included for actionlint), the shared steps of the checks that install a tool, and the job or step that runs it in the pipeline workflow with the workflow's lines before its jobs, plus `hygiene:zizmor-policy` over the shared zizmor policy for a consumer without its own zizmor configuration. A change to a hygiene-check digest reruns only that hygiene check.
 _Avoid_: Shared digest, hygiene hash
 
 ### Sync
