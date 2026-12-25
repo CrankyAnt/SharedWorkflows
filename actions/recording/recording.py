@@ -4355,7 +4355,7 @@ LANGUAGE_STEP_PYTHON_TOOLS = {"python": ("ruff", "mypy")}
 # The shared folders whose files each pipeline part's job runs, apart from the consumer kit, which no job runs; with
 # the part's extra files, its time limit in ``timeouts.json`` and its job in the pipeline workflow (``part_job_text``)
 # they make up its ``part:<name>`` digest. Kept equal to ``PART_DIGEST_FOLDERS`` and ``PART_DIGEST_FILES`` of
-# actions/repository-hygiene/promote_v1.py, as ``SharedDigestScopeTests`` in tests/test_suite_selection_reuse.py checks.
+# actions/repository-hygiene/promote_v1.py, as ``SharedDigestScopeTests`` in tests/test_suite_selection_digest_scope.py checks.
 PART_DIGEST_FOLDERS: dict[str, tuple[Path, ...]] = {
     "custom": (),
     "dotnet-test": (SHARED_FOLDER / "dotnet-test",),
@@ -4373,7 +4373,7 @@ PART_DIGEST_FILES: dict[str, tuple[Path, ...]] = {
 PART_EXCLUDED_FOLDERS = ("consumer-kit",)
 HYGIENE_FOLDER = SHARED_FOLDER / "repository-hygiene"
 # Each hygiene check's scripts, tool pins and pipeline workflow block/step; kept equal to ``HYGIENE_DIGEST_*`` of
-# actions/repository-hygiene/promote_v1.py, as ``SharedDigestScopeTests`` in tests/test_suite_selection_reuse.py checks.
+# actions/repository-hygiene/promote_v1.py, as ``SharedDigestScopeTests`` in tests/test_suite_selection_digest_scope.py checks.
 HYGIENE_DIGEST_SCRIPTS: dict[str, tuple[str, ...]] = {
     "actionlint": ("hygiene.py", "install_tools.py", "pins.py"),
     "zizmor": ("hygiene.py", "install_tools.py", "pins.py"),
@@ -4634,7 +4634,7 @@ def hygiene_digests(pins: dict | None = None) -> dict[str, str]:
 
 def shared_digest_scopes() -> dict[str, list[str]]:
     """The entry names of every shared CI digest, keyed like ``shared_digests``: each file by ``shared_name`` and each
-    extra entry by its own name. ``SharedDigestScopeTests`` in tests/test_suite_selection_reuse.py ties them to
+    extra entry by its own name. ``SharedDigestScopeTests`` in tests/test_suite_selection_digest_scope.py ties them to
     ``promote_v1.commit_digest_scopes``."""
     pins = _load_pins_document()
     installer = [path for path in TOOL_INSTALLER_FILES if path.is_file()]

@@ -20,8 +20,9 @@ from unittest import mock
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from tests import temporary_support
-from tests.pipeline_fixtures import REPOSITORY_ROOT
+from tests.stand_in_server import StandInServer
 
+REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 MEASUREMENT_FOLDER = REPOSITORY_ROOT / "actions" / "measurement"
 SCRIPT = MEASUREMENT_FOLDER / "measurement.py"
 
@@ -349,13 +350,11 @@ class MeasurementStandIn:
             def log_message(self, *arguments) -> None:
                 pass
 
-        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.server = StandInServer(Handler)
+        self.url = self.server.url
 
     def close(self) -> None:
-        self.server.shutdown()
-        self.server.server_close()
+        self.server.close()
 
     def repository(self, full_name: str, *, installed: bool = True, archived: bool = False, has_workflow: bool = True) -> MeasuredRepository:
         repo = MeasuredRepository(full_name, archived=archived, has_workflow=has_workflow)

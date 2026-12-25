@@ -9,11 +9,11 @@ import json
 import os
 import subprocess
 import sys
-import threading
 import unittest
 import urllib.parse
 from pathlib import Path
 from tests import temporary_support
+from tests.stand_in_server import StandInServer
 
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
@@ -247,12 +247,8 @@ class ApplyTests(IssueTitleFixture):
             def log_message(self, *arguments: object) -> None:
                 return
 
-        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        thread = threading.Thread(target=self.server.serve_forever, daemon=True)
-        thread.start()
-        self.addCleanup(self.server.server_close)
-        self.addCleanup(thread.join, 5)
-        self.addCleanup(self.server.shutdown)
+        self.server = StandInServer(Handler)
+        self.addCleanup(self.server.close)
 
     def apply(self, event: dict, token: str | None = "token-for-the-test", *extra: str) -> subprocess.CompletedProcess[str]:
         if self.live_title is None:
@@ -260,7 +256,7 @@ class ApplyTests(IssueTitleFixture):
         environment = {name: value for name, value in os.environ.items() if name != "GITHUB_TOKEN"}
         if token is not None:
             environment["GITHUB_TOKEN"] = token
-        environment["GITHUB_API_URL"] = f"http://127.0.0.1:{self.server.server_port}"
+        environment["GITHUB_API_URL"] = self.server.url
         return self.run_program(event, "--apply", *extra, environment=environment)
 
     def patch_requests(self) -> list[dict[str, object]]:
@@ -313,7 +309,7 @@ class ApplyTests(IssueTitleFixture):
         event_path = self.root / "event.json"
         event_path.write_text(json.dumps(event), encoding="utf-8")
         environment = {**os.environ, "GITHUB_TOKEN": "token-for-the-test",
-                       "GITHUB_API_URL": f"http://127.0.0.1:{self.server.server_port}",
+                       "GITHUB_API_URL": self.server.url,
                        "PYTHONPYCACHEPREFIX": temporary_support.bytecode_cache()}
         result = subprocess.run([sys.executable, str(SCRIPT), "--event", str(event_path), "--ref", "abc123",
                                  "--categories", "intake/categories.json", "--apply"],

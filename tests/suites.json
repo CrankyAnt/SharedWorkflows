@@ -26122,7 +26122,7 @@
       "name": "windows",
       "entries": [
         "tests/test_windows_recording.py",
-        "tests/test_suite_selection_recording_setups.py"
+        "tests/test_windows_recording_setups.py"
       ],
       "os": "windows",
       "command": [

@@ -101,7 +101,7 @@ LANGUAGE_STEP_FOLDERS = {"python": "actions/python-language-step"}
 LANGUAGE_STEP_PYTHON_TOOLS = {"python": ("ruff", "mypy")}
 # The folders whose files each part's job runs, apart from the consumer kit; with the part's extra files, its time
 # limit in ``timeouts.json`` and its job in the pipeline workflow they make up its part digest.
-# ``SharedDigestScopeTests`` in tests/test_suite_selection_reuse.py ties these scopes to those of
+# ``SharedDigestScopeTests`` in tests/test_suite_selection_digest_scope.py ties these scopes to those of
 # actions/recording/recording.py.
 PART_DIGEST_FOLDERS: dict[str, tuple[str, ...]] = {
     "custom": (),

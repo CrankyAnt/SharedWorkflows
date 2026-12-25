@@ -7,13 +7,13 @@ import io
 import json
 import os
 import re
-import threading
 import unittest
 import zipfile
 from contextlib import redirect_stdout
 from pathlib import Path
 from unittest import mock
 
+from tests.stand_in_server import StandInServer
 from tests.suite_selection_fixtures import git
 from tests.suite_selection_reuse_support import (
     FixtureRepository,
@@ -54,13 +54,11 @@ class RecordedApi:
             def log_message(self, *arguments) -> None:
                 pass
 
-        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.server = StandInServer(Handler)
+        self.url = self.server.url
 
     def close(self) -> None:
-        self.server.shutdown()
-        self.server.server_close()
+        self.server.close()
 
     def json(self, path: str, document, request_id: str = "") -> None:
         headers = {"Content-Type": "application/json"}

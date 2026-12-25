@@ -7,12 +7,12 @@ import http.server
 import io
 import json
 import os
-import threading
 import unittest
 import zipfile
 from unittest import mock
 
 from tests.pipeline_fixtures import CONFIGURATION, FIXTURE_PARTS, SCHEMAS, Outcome, PipelineFixture, git
+from tests.stand_in_server import StandInServer
 
 
 class ConfigurationTests(PipelineFixture):
@@ -900,12 +900,9 @@ class EditedPullRequestTests(PipelineFixture):
         self.schemas = SCHEMAS
         self.routes: dict[str, tuple[int, object]] = {}
         handler = type("Handler", (_FakeGitHubApi,), {"routes": self.routes})
-        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
-        self.addCleanup(self.server.server_close)
-        thread = threading.Thread(target=self.server.serve_forever, daemon=True)
-        thread.start()
-        self.addCleanup(self.server.shutdown)
-        self.api_url = f"http://127.0.0.1:{self.server.server_port}"
+        server = StandInServer(handler)
+        self.addCleanup(server.close)
+        self.api_url = server.url
 
     def plan_edited(self, base: str, head: str, run_id: int = 200):
         return self.plan("--base", base, "--head", head, "--compare", "merge-base",

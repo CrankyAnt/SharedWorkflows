@@ -11,7 +11,6 @@ import math
 import os
 import subprocess
 import sys
-import threading
 import unittest
 import xml.etree.ElementTree as ET
 from contextlib import ExitStack, redirect_stderr, redirect_stdout
@@ -32,6 +31,7 @@ from tests.release_fixtures import (
     Request,
     release,
 )
+from tests.stand_in_server import StandInServer
 from tests.workflow_commands import script_invocations
 
 WORKFLOW = REPOSITORY_ROOT / ".github" / "workflows" / "release.yml"
@@ -462,13 +462,11 @@ class NexusStandIn:
             def log_message(self, *arguments) -> None:
                 pass
 
-        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.server = StandInServer(Handler)
+        self.url = self.server.url
 
     def close(self) -> None:
-        self.server.shutdown()
-        self.server.server_close()
+        self.server.close()
 
 
 class NexusReleaseUploadTests(ReleaseFixture):

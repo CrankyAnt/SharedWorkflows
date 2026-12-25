@@ -1,8 +1,7 @@
-"""Reuse keys, default-branch records, shared CI digests and dispatch commits of select."""
+"""Reuse keys, default-branch records, the behaviour of the shared CI digests and dispatch commits of select."""
 
 from __future__ import annotations
 
-import importlib.util
 import io
 import json
 import re
@@ -10,13 +9,12 @@ import shutil
 import subprocess
 import sys
 import unittest
-from collections.abc import Callable, Iterator, Sequence
-from contextlib import contextmanager, redirect_stdout
+from contextlib import redirect_stdout
 from pathlib import Path, PurePosixPath, PureWindowsPath
-from types import ModuleType
 from unittest import mock
 
 from tests import temporary_support
+from tests.isolated_imports import isolated_imports
 from tests.suite_selection_fixtures import git, write
 from tests.suite_selection_reuse_support import (
     SHARED_FOLDER,
@@ -24,59 +22,6 @@ from tests.suite_selection_reuse_support import (
     reuse,
     suite_selection,
 )
-
-SHADOW_MODULES = (
-    "ci_definition",
-    "dependabot_coverage",
-    "hygiene",
-    "link_check",
-    "plan",
-    "promote_v1",
-    "recording",
-    "recording_modules",
-    "reuse",
-    "revisions",
-    "suite_list",
-    "suite_selection",
-    "unrecorded",
-)
-
-
-@contextmanager
-def isolated_imports(search_paths: Sequence[Path]) -> Iterator[Callable[[Path, str | None], ModuleType]]:
-    """Temporarily prepend ``search_paths`` to ``sys.path`` and isolate ``sys.modules`` for loaded shared scripts."""
-    resolved_roots = tuple(path.resolve() for path in search_paths)
-    saved_path = list(sys.path)
-    saved_modules = {name: sys.modules.pop(name) for name in SHADOW_MODULES if name in sys.modules}
-    loaded_names: list[str] = []
-    try:
-        sys.path[:0] = [str(path) for path in search_paths]
-
-        def load(script_path: Path, name: str | None = None) -> ModuleType:
-            target_name = name or f"_isolated_{script_path.stem}"
-            spec = importlib.util.spec_from_file_location(target_name, script_path)
-            if spec is None or spec.loader is None:
-                raise ImportError(f"cannot load module from {script_path}")
-            module = importlib.util.module_from_spec(spec)
-            sys.modules[target_name] = module
-            loaded_names.append(target_name)
-            spec.loader.exec_module(module)
-            return module
-
-        yield load
-    finally:
-        for name, module in list(sys.modules.items()):
-            if name in loaded_names or name in SHADOW_MODULES:
-                sys.modules.pop(name, None)
-                continue
-            module_file = getattr(module, "__file__", None)
-            if module_file:
-                resolved = Path(module_file).resolve()
-                if any(resolved.is_relative_to(root) for root in resolved_roots):
-                    sys.modules.pop(name, None)
-        sys.modules.update(saved_modules)
-        sys.path[:] = saved_path
-
 
 class DefaultBranchRecordTests(FixtureRepository):
     """Passed default-branch runs store a structured record that pull requests restore for exact-key takeover."""
@@ -258,14 +203,35 @@ class WholeSuiteKeyTests(unittest.TestCase):
 
 
 class SharedDigestTests(unittest.TestCase):
-    """The digest of the shared recording step, taken from a copy of the shared CI's part folders as a job fetches them."""
+    """What moves each shared CI digest, on a small invented tree of part folders around the real digest program.
+    ``tests/test_suite_selection_digest_scope.py`` holds which real files each digest covers."""
+
+    PROGRAM = ("recording/recording.py", "suite-selection/recording_modules.py", "suite-selection/suite_list.py")
+    FILES = ("recording/action.yml", "recording/etw_consumer_build.py", "recording/etw-consumer/EtwConsumer.csproj",
+             "recording/etw-consumer/Program.cs", "recording/etw-consumer/build/EtwConsumer.dll", "recording/etw-consumer/global.json",
+             "recording/etw-consumer/packages.lock.json", "suite-selection/action.yml", "suite-selection/ci_definition.py",
+             "suite-selection/reuse.py", "suite-selection/revisions.py", "suite-selection/suite_selection.py", "suite-selection/unrecorded.py",
+             "python-language-step/action.yml", "python-language-step/python_language_step.py", "repository-hygiene/action.yml",
+             "repository-hygiene/dependabot_coverage.py", "repository-hygiene/hygiene.py", "repository-hygiene/install_tools.py",
+             "repository-hygiene/link_check.py", "repository-hygiene/package-ecosystems.json", "repository-hygiene/pins.py",
+             "repository-hygiene/promote_v1.py", "repository-hygiene/zizmor-policy.yml")
+    PINS = {"node": {"version": "1.0.0"},
+            "tools": {name: {"version": "1.0.0"} for name in ("actionlint", "gitleaks", "shellcheck", "zizmor")},
+            "python": {name: {"version": "1.0.0"} for name in ("mypy", "reuse", "ruff")}}
+    PART_FILES = ("dotnet-test/dotnet_test.py", "dotnet-verify/dotnet_verify.py", "fs25-verify/verify.py", "node-test/node_test.py",
+                  "powershell-test/action.yml", "python-tests/python_tests.py", "pipeline/plan.py", "pipeline/release.py")
+    TIMEOUTS = {"plan": 5, "verdict": 5, "dotnet-test": 10, "node-test": 10}
+    SETUPS = {"python-3.14": {"version": "3.14.0"}}
 
     def setUp(self) -> None:
         self.temporary = temporary_support.Directory()
         self.addCleanup(self.temporary.cleanup)
         self.shared_folder = Path(self.temporary.name) / "shared-ci"
-        for part in ("recording", "suite-selection", "python-language-step", "repository-hygiene"):
-            shutil.copytree(SHARED_FOLDER / part, self.shared_folder / part, ignore=shutil.ignore_patterns("__pycache__"))
+        for relative in self.FILES:
+            write(self.shared_folder, relative, relative + "\n")
+        for relative in self.PROGRAM:
+            shutil.copyfile(SHARED_FOLDER / relative, self.shared_folder / relative)
+        write(self.shared_folder, "repository-hygiene/pins.json", json.dumps(self.PINS))
         with isolated_imports((self.shared_folder / "suite-selection", self.shared_folder / "recording")) as load:
             self.recording = load(self.shared_folder / "recording" / "recording.py", "recording")
 
@@ -413,17 +379,21 @@ class SharedDigestTests(unittest.TestCase):
                 "  repository-hygiene:\n    needs: plan\n    steps:\n      - run: hygiene\n")
     PARTS = ("part:custom", "part:dotnet-test", "part:dotnet-verify", "part:fs25-verify", "part:node-test", "part:powershell-test",
              "part:python-test", "part:python-verify")
-    PART_FOLDERS = ("pipeline", "dotnet-test", "dotnet-verify", "fs25-verify", "node-test", "powershell-test", "python-tests")
     HYGIENE = ("hygiene:actionlint", "hygiene:markdown", "hygiene:packages", "hygiene:reuse", "hygiene:zizmor", "hygiene:zizmor-policy")
+
+    def add_parts(self) -> Path:
+        """Add the part folders and the pipeline workflow to the tree and return the workflow's path."""
+        for relative in self.PART_FILES:
+            write(self.shared_folder, relative, relative + "\n")
+        write(self.shared_folder, "pipeline/timeouts.json", json.dumps(self.TIMEOUTS))
+        write(self.shared_folder, "pipeline/schema/v1/setups.json", json.dumps(self.SETUPS))
+        return write(self.shared_folder.parent, ".github/workflows/pipeline.yml", self.PIPELINE)
 
     def assert_moves_only(self, before: dict[str, str], after: dict[str, str], moved: set[str]) -> None:
         self.assertEqual(moved, {name for name in set(before) | set(after) if before.get(name) != after.get(name)})
 
     def test_part_digests_track_each_pipeline_part_s_shared_code_independently(self) -> None:
-        for part in self.PART_FOLDERS:
-            shutil.copytree(SHARED_FOLDER / part, self.shared_folder / part, ignore=shutil.ignore_patterns("__pycache__"))
-        workflow = self.shared_folder.parent / ".github" / "workflows" / "pipeline.yml"
-        write(workflow.parent, workflow.name, self.PIPELINE)
+        workflow = self.add_parts()
         first = self.taken()
         for key in self.PARTS:
             self.assertIn(key, first)
@@ -446,10 +416,7 @@ class SharedDigestTests(unittest.TestCase):
         write(workflow.parent, workflow.name, self.PIPELINE)
 
     def test_hygiene_digests_track_each_hygiene_check_s_scripts_pins_and_pipeline_steps(self) -> None:
-        for part in self.PART_FOLDERS:
-            shutil.copytree(SHARED_FOLDER / part, self.shared_folder / part, ignore=shutil.ignore_patterns("__pycache__"))
-        workflow = self.shared_folder.parent / ".github" / "workflows" / "pipeline.yml"
-        write(workflow.parent, workflow.name, self.PIPELINE)
+        workflow = self.add_parts()
         first = self.taken()
         for key in self.HYGIENE:
             self.assertIn(key, first)
@@ -493,9 +460,7 @@ class SharedDigestTests(unittest.TestCase):
         write(workflow.parent, workflow.name, self.PIPELINE)
 
     def test_a_part_job_that_the_pipeline_workflow_does_not_hold_as_expected_fails_the_digest(self) -> None:
-        for part in self.PART_FOLDERS:
-            shutil.copytree(SHARED_FOLDER / part, self.shared_folder / part, ignore=shutil.ignore_patterns("__pycache__"))
-        workflow = self.shared_folder.parent / ".github" / "workflows" / "pipeline.yml"
+        workflow = self.add_parts()
         for name, text in (("missing", self.PIPELINE.replace("  node-test:\n", "  node-tests:\n")),
                            ("indented", self.PIPELINE.replace("  node-test:\n", "    node-test:\n"))):
             with self.subTest(case=name):
@@ -505,16 +470,13 @@ class SharedDigestTests(unittest.TestCase):
                 self.assertIn("the job of the part node-test cannot be found in ../.github/workflows/pipeline.yml", stdout + stderr)
 
     def test_a_part_digest_fails_loudly_when_its_part_folder_or_pipeline_workflow_is_missing(self) -> None:
-        for part in self.PART_FOLDERS:
-            shutil.copytree(SHARED_FOLDER / part, self.shared_folder / part, ignore=shutil.ignore_patterns("__pycache__"))
-        workflow = self.shared_folder.parent / ".github" / "workflows" / "pipeline.yml"
-        write(workflow.parent, workflow.name, self.PIPELINE)
+        workflow = self.add_parts()
         # Missing part folder while pipeline.yml is present fails loudly.
         temporary_support.remove_tree(self.shared_folder / "dotnet-test")
         code, stdout, stderr = self.run_digest_main()
         self.assertNotEqual(0, code)
         self.assertIn("dotnet-test", stdout + stderr)
-        shutil.copytree(SHARED_FOLDER / "dotnet-test", self.shared_folder / "dotnet-test", ignore=shutil.ignore_patterns("__pycache__"))
+        self.add_parts()
         # Missing pipeline.yml while part folders are present fails loudly.
         workflow.unlink()
         code, stdout, stderr = self.run_digest_main()
@@ -537,10 +499,7 @@ class SharedDigestTests(unittest.TestCase):
                 timeouts_path.write_bytes(original_timeouts)
 
     def test_part_digests_include_time_limits_and_custom_setups(self) -> None:
-        for part in self.PART_FOLDERS:
-            shutil.copytree(SHARED_FOLDER / part, self.shared_folder / part, ignore=shutil.ignore_patterns("__pycache__"))
-        workflow = self.shared_folder.parent / ".github" / "workflows" / "pipeline.yml"
-        write(workflow.parent, workflow.name, self.PIPELINE)
+        self.add_parts()
         first = self.taken()
         # Changing setups.json moves only part:custom.
         setups_path = self.shared_folder / "pipeline" / "schema" / "v1" / "setups.json"
@@ -566,10 +525,7 @@ class SharedDigestTests(unittest.TestCase):
         timeouts_path.write_bytes(original_timeouts)
 
     def test_part_digests_leave_out_what_no_part_job_runs(self) -> None:
-        for part in self.PART_FOLDERS:
-            shutil.copytree(SHARED_FOLDER / part, self.shared_folder / part, ignore=shutil.ignore_patterns("__pycache__"))
-        workflow = self.shared_folder.parent / ".github" / "workflows" / "pipeline.yml"
-        write(workflow.parent, workflow.name, self.PIPELINE)
+        self.add_parts()
         first = self.taken()
         for relative in ("pipeline/consumer-kit/README.md", "pipeline/schema/README.md", "pipeline/release.py", "pipeline/plan.py",
                          "dotnet-test/consumer-kit/README.md",
@@ -613,223 +569,6 @@ class SharedDigestTests(unittest.TestCase):
         self.assertIn("v1 moved during the run", moved.stderr)
         bad = self.digest("--expect", "not-json")
         self.assertEqual(bad.returncode, 1)
-
-
-class SharedDigestScopeTests(unittest.TestCase):
-    """The digests that recording.py takes in a job and those that promote_v1.py takes from a commit name the same
-    digests over the same files, on a committed copy of the shared CI's part folders."""
-
-    PARTS = ("recording", "suite-selection", "python-language-step", "repository-hygiene", "pipeline",
-             "dotnet-test", "dotnet-verify", "fs25-verify", "node-test", "powershell-test", "python-tests")
-
-    @classmethod
-    def setUpClass(cls) -> None:
-        super().setUpClass()
-        cls._template_temporary = temporary_support.Directory()
-        cls.addClassCleanup(cls._template_temporary.cleanup)
-        cls._template_repo = Path(cls._template_temporary.name) / "repo"
-        for part in cls.PARTS:
-            shutil.copytree(SHARED_FOLDER / part, cls._template_repo / "actions" / part, ignore=shutil.ignore_patterns("__pycache__"))
-        for name in ("pipeline.yml", "suite-jobs.yml"):
-            target = cls._template_repo / ".github" / "workflows" / name
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(SHARED_FOLDER.parent / ".github" / "workflows" / name, target)
-        git(cls._template_repo, "init", "-q")
-        git(cls._template_repo, "add", "-A", "-f", ".")
-        git(cls._template_repo, "commit", "-q", "--allow-empty", "-m", "fixture")
-
-    def setUp(self) -> None:
-        self.temporary = temporary_support.Directory()
-        self.addCleanup(self.temporary.cleanup)
-        self.repo = Path(self.temporary.name) / "repo"
-        shutil.copytree(self._template_repo, self.repo)
-
-    def _load_recording_and_promote(self, repo: Path):
-        actions = repo / "actions"
-        with isolated_imports((actions / "recording", actions / "suite-selection", actions / "repository-hygiene")) as load:
-            recording_mod = load(actions / "recording" / "recording.py", "recording")
-            promote_mod = load(actions / "repository-hygiene" / "promote_v1.py", "promote_v1")
-        return recording_mod, promote_mod
-
-    def _load_promote(self, repo: Path):
-        hygiene_dir = repo / "actions" / "repository-hygiene"
-        with isolated_imports((hygiene_dir,)) as load:
-            return load(hygiene_dir / "promote_v1.py", "promote_v1")
-
-    def scopes(self) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
-        """The scopes of recording.py on the copy's files and of promote_v1.py on its commit, both by repository path."""
-        if git(self.repo, "status", "--porcelain"):
-            git(self.repo, "add", "-A", "-f", ".")
-            git(self.repo, "commit", "-q", "--allow-empty", "-m", "fixture")
-        recording_mod, promote_mod = self._load_recording_and_promote(self.repo)
-
-        def by_path(name: str) -> str:
-            return name[3:] if name.startswith("../") else name if name.startswith("pins:") else "actions/" + name
-
-        recorded = {name: sorted(by_path(entry) for entry in entries) for name, entries in recording_mod.shared_digest_scopes().items()}
-        promoted = promote_mod.commit_digest_scopes(self.repo, "HEAD")
-        return recorded, promoted
-
-    def test_both_take_the_same_digests_over_the_same_files(self) -> None:
-        recorded, promoted = self.scopes()
-        self.assertEqual(sorted(recorded), sorted(promoted))
-        for name in recorded:
-            with self.subTest(digest=name):
-                self.assertEqual(recorded[name], promoted[name])
-        for name in ("platform:linux", "platform:windows", "tool:gitleaks", "language:python", "part:custom", "part:dotnet-test", "part:dotnet-verify",
-                     "hygiene:actionlint", "hygiene:zizmor", "hygiene:zizmor-policy", "hygiene:packages", "hygiene:markdown", "hygiene:reuse"):
-            self.assertIn(name, recorded)
-        self.assertLessEqual({
-            ".github/workflows/pipeline.yml#jobs.powershell-test",
-            "actions/pipeline/timeouts.json#powershell-test",
-            "actions/powershell-test/action.yml",
-        }, set(recorded["part:powershell-test"]))
-        self.assertLessEqual({
-            ".github/workflows/pipeline.yml#jobs.fs25-verify",
-            "actions/pipeline/timeouts.json#fs25-verify",
-            "actions/fs25-verify/verify.py",
-            "actions/repository-hygiene/action.yml",
-        }, set(recorded["part:fs25-verify"]))
-        self.assertFalse([entry for entries in recorded.values() for entry in entries if "/consumer-kit/" in entry],
-                         "no digest covers a consumer kit, which no job runs")
-
-    def test_a_consumer_kit_file_moves_no_digest_of_a_commit(self) -> None:
-        before = git(self.repo, "rev-parse", "HEAD").strip()
-        for relative in ("actions/python-language-step/consumer-kit/README.md", "actions/pipeline/consumer-kit/README.md"):
-            write(self.repo, relative, "changed\n")
-        git(self.repo, "add", "-A", "-f", ".")
-        git(self.repo, "commit", "-q", "-m", "kit")
-        promote_mod = self._load_promote(self.repo)
-        self.assertEqual([], promote_mod.moved_digests(self.repo, before, "HEAD"))
-
-    def part_job_texts(self, workflow: str, jobs: list[str]) -> tuple[dict, dict]:
-        recording_mod, promote_mod = self._load_recording_and_promote(self.repo)
-        return ({job: recording_mod.part_job_text(workflow, job) for job in jobs},
-                {job: promote_mod.part_job_text(workflow, job) for job in jobs})
-
-    def test_both_read_the_same_job_text_and_a_comment_inside_a_job_keeps_the_rest_of_it(self) -> None:
-        pipeline = (self.repo / ".github" / "workflows" / "pipeline.yml").read_text(encoding="utf-8")
-        parts = ["custom", "dotnet-test", "dotnet-verify", "fs25-verify", "node-test", "powershell-test", "python-test", "python-verify"]
-        recorded, promoted = self.part_job_texts(pipeline, parts)
-        for part in parts:
-            with self.subTest(part=part):
-                self.assertIsNotNone(recorded[part])
-                self.assertEqual(recorded[part], promoted[part])
-        workflow = ("name: Pipeline\njobs:\n  plan:\n    runs-on: ubuntu-26.04\n\n"
-                    "  node-test:\n    needs: plan\n  # a comment at the job's indentation\n    steps:\n      - uses: $/actions/node-test\n\n"
-                    "  # a comment between jobs\n\n  python-test:\n    needs: plan\n")
-        recorded, promoted = self.part_job_texts(workflow, ["node-test", "python-test"])
-        self.assertEqual(recorded, promoted)
-        self.assertEqual("name: Pipeline\n  node-test:\n    needs: plan\n  # a comment at the job's indentation\n    steps:\n"
-                         "      - uses: $/actions/node-test\n", recorded["node-test"])
-        self.assertEqual("name: Pipeline\n  python-test:\n    needs: plan\n", recorded["python-test"])
-
-    def test_promote_v1_fails_on_a_commit_whose_pipeline_workflow_does_not_hold_a_part_job_as_expected(self) -> None:
-        workflow = self.repo / ".github" / "workflows" / "pipeline.yml"
-        workflow.write_text(workflow.read_text(encoding="utf-8").replace("\n  dotnet-test:\n", "\n   dotnet-test:\n", 1), encoding="utf-8")
-        git(self.repo, "add", "-A", "-f", ".")
-        git(self.repo, "commit", "-q", "-m", "fixture")
-        promote_mod = self._load_promote(self.repo)
-        with self.assertRaises(promote_mod.DigestScopeError) as context:
-            promote_mod.commit_digests(self.repo, "HEAD")
-        self.assertIn("the job of the part dotnet-test cannot be found in .github/workflows/pipeline.yml", str(context.exception))
-
-    def test_promote_v1_fails_loudly_when_a_part_folder_or_pipeline_workflow_is_missing(self) -> None:
-        for case, remove in (("missing folder", self.repo / "actions" / "dotnet-test"),
-                             ("missing workflow", self.repo / ".github" / "workflows" / "pipeline.yml"),
-                             ("missing timeouts", self.repo / "actions" / "pipeline" / "timeouts.json")):
-            with self.subTest(case=case):
-                copy = Path(self.temporary.name) / case.replace(" ", "-")
-                shutil.copytree(self.repo, copy)
-                target = copy / remove.relative_to(self.repo)
-                if target.is_dir():
-                    temporary_support.remove_tree(target)
-                else:
-                    target.unlink()
-                git(copy, "add", "-A", "-f", ".")
-                git(copy, "commit", "-q", "-m", "fixture")
-                promote_mod = self._load_promote(copy)
-                with self.assertRaises(promote_mod.DigestScopeError) as context:
-                    promote_mod.commit_digests(copy, "HEAD")
-                expected_name = "dotnet-test" if "folder" in case else "timeouts.json" if "timeouts" in case else "pipeline.yml"
-                self.assertIn(expected_name, str(context.exception))
-                if case == "missing folder":
-                    with self.assertRaisesRegex(promote_mod.DigestScopeError, "dotnet-test"):
-                        promote_mod.commit_digests(copy, "HEAD", require_complete=False)
-
-    def test_promote_v1_fails_loudly_on_unreadable_timeouts_and_handles_historical_base_commits(self) -> None:
-        # Unreadable/malformed timeouts.json fails loudly in promote_v1.commit_digests.
-        for label, bad_content in (("invalid json", "{bad"), ("wrong type", '{"dotnet-test": true}\n')):
-            with self.subTest(timeouts=label):
-                copy = Path(self.temporary.name) / f"bad-timeouts-{label.replace(' ', '-')}"
-                shutil.copytree(self.repo, copy)
-                (copy / "actions" / "pipeline" / "timeouts.json").write_text(bad_content, encoding="utf-8")
-                git(copy, "add", "-A", "-f", ".")
-                git(copy, "commit", "-q", "-m", "fixture")
-                promote_mod = self._load_promote(copy)
-                with self.assertRaises(promote_mod.DigestScopeError) as context:
-                    promote_mod.commit_digests(copy, "HEAD")
-                self.assertIn("timeouts.json", str(context.exception))
-        # Historical old_commit predating timeouts.json and plan light-check steps still compares in moved_digests.
-        hist = Path(self.temporary.name) / "historical-base"
-        shutil.copytree(self.repo, hist)
-        timeouts_saved = (hist / "actions" / "pipeline" / "timeouts.json").read_bytes()
-        workflow_saved = (hist / ".github" / "workflows" / "pipeline.yml").read_bytes()
-        (hist / "actions" / "pipeline" / "timeouts.json").unlink()
-        (hist / ".github" / "workflows" / "pipeline.yml").write_text(
-            workflow_saved.decode("utf-8").replace("        id: coverage\n", "").replace("        id: links\n", ""),
-            encoding="utf-8",
-        )
-        git(hist, "add", "-A", "-f", ".")
-        git(hist, "commit", "-q", "-m", "historical v1")
-        old_sha = git(hist, "rev-parse", "HEAD").strip()
-        (hist / "actions" / "pipeline" / "timeouts.json").write_bytes(timeouts_saved)
-        (hist / ".github" / "workflows" / "pipeline.yml").write_bytes(workflow_saved)
-        git(hist, "add", "-A", "-f", ".")
-        git(hist, "commit", "-q", "-m", "new main")
-        promote_mod = self._load_promote(hist)
-        moved = set(promote_mod.moved_digests(hist, old_sha, "HEAD"))
-        self.assertLessEqual({"part:custom", "part:dotnet-test", "hygiene:packages", "hygiene:markdown"}, moved)
-
-    def test_hygiene_check_digests_and_shared_digest_helpers_stay_in_step_across_part_folders(self) -> None:
-        recorded, promoted = self.scopes()
-        actions = self.repo / "actions"
-        with isolated_imports((actions / "repository-hygiene", actions / "pipeline", actions / "suite-selection")) as load:
-            hygiene_mod = load(actions / "repository-hygiene" / "hygiene.py", "hygiene")
-            plan_mod = load(actions / "pipeline" / "plan.py", "plan")
-            reuse_mod = load(actions / "suite-selection" / "reuse.py", "reuse")
-        check_keys = sorted(hygiene_mod.CHECK_DIGESTS)
-        checks = sorted(c for c in hygiene_mod.CHECKS if c != "workflows")
-        digest_names = sorted({name for names in hygiene_mod.CHECK_DIGESTS.values() for name in names})
-        good = {"a": "0" * 64, "b": "1" * 64}
-        other = {"a": "0" * 64, "c": "2" * 64}
-        for sample in (good, {}, None, "bad", {"": "0" * 64}, {"a": "not-hex"}):
-            vals = [reuse_mod.parse_digests(sample), plan_mod.parse_digests(sample), hygiene_mod.parse_digests(sample)]
-            self.assertEqual(vals[0], vals[1], sample)
-            self.assertEqual(vals[1], vals[2], sample)
-        self.assertEqual(reuse_mod.moved_digest_names(good, other), {"b", "c"})
-        self.assertEqual(plan_mod.moved_digest_names(good, other), {"b", "c"})
-        self.assertEqual(hygiene_mod.moved_digest_names(good, other), {"b", "c"})
-        self.assertEqual(checks, check_keys)
-        recorded_hygiene = sorted(name for name in recorded if name.startswith("hygiene:"))
-        promoted_hygiene = sorted(name for name in promoted if name.startswith("hygiene:"))
-        self.assertEqual(recorded_hygiene, digest_names)
-        self.assertEqual(promoted_hygiene, digest_names)
-
-    def test_a_folder_added_to_one_side_only_breaks_the_tie(self) -> None:
-        recording_script = self.repo / "actions" / "recording" / "recording.py"
-        text = recording_script.read_text(encoding="utf-8")
-        recording_script.write_text(text.replace('"custom": (),', '"custom": (SHARED_FOLDER / "pipeline",),', 1), encoding="utf-8")
-        recorded, promoted = self.scopes()
-        self.assertNotEqual(recorded["part:custom"], promoted["part:custom"])
-        promote_script = self.repo / "actions" / "repository-hygiene" / "promote_v1.py"
-        text = promote_script.read_text(encoding="utf-8")
-        promote_script.write_text(text.replace('LANGUAGE_STEP_FOLDERS = {"python": "actions/python-language-step"}',
-                                               'LANGUAGE_STEP_FOLDERS = {"python": "actions/python-language-step", "node": "actions/node-test"}', 1),
-                                  encoding="utf-8")
-        recorded, promoted = self.scopes()
-        self.assertIn("language:node", promoted)
-        self.assertNotIn("language:node", recorded)
 
 
 class DispatchCommitTests(FixtureRepository):

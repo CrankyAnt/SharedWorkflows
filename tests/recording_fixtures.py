@@ -236,7 +236,8 @@ class RecordingFixture:
         if self.stand_in is not None:
             (self.stand_in / "bin").mkdir(parents=True)
             program = self.stand_in / "bin" / "strace"
-            program.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{STAND_IN}" "$@"\n', encoding="utf-8")
+            # -P keeps the folder of the stand-in off the module path, where each import would list the test folder.
+            program.write_text(f'#!/bin/sh\nexec "{sys.executable}" -P "{STAND_IN}" "$@"\n', encoding="utf-8")
             program.chmod(0o755)
             self.replay()
 

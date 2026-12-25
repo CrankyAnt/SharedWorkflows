@@ -1,6 +1,6 @@
 """The setups that a suite list states as data, run by the recording step's ``setups`` command as their own processes on a
 fixture repository: the order of the setups before the recording and under it, what each script gets, and what an entry
-file sees of what they provide."""
+file sees of what they provide. ``tests/test_windows_recording_setups.py`` holds the cases that only Windows runs."""
 
 from __future__ import annotations
 
@@ -14,79 +14,14 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from tests.ci_policy_support import read_workflow
-from tests.recording_fixtures import RecordingFixture, requires_etw, suite
+from tests.recording_fixtures import RecordingFixture, suite
+from tests.recording_setups_support import BEFORE_STEP, SCRIPT, SETUPS, PinnedNodeFixture, SetupFixture, job_step
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
-SUITE_JOBS = REPOSITORY_ROOT / ".github" / "workflows" / "suite-jobs.yml"
-BEFORE_STEP = "Run the setups that start before the recording"
 START_STEP = "Start the recording"
 RECORDED_STEP = "Run the setups under the recording and provide what every setup gives"
 
 ON_WINDOWS = sys.platform == "win32"
-# Each script appends its name and what it got to the file that ORDER names, and states what it provides.
-SCRIPT = """\
-import os
-import sys
-from pathlib import Path
-
-name = os.environ["SETUP_NAME"]
-directory = Path(os.environ["SETUP_DIRECTORY"])
-with open(os.environ["ORDER"], "a", encoding="utf-8") as order:
-    order.write(f"{name} tool={os.environ.get('SETUP_TOOL', '')} directory={directory.is_dir()} seen={os.environ.get('SEEN', '')}\\n")
-(directory / "marker.txt").write_text(name, encoding="utf-8")
-with open(os.environ["SETUP_PROVIDES"], "a", encoding="utf-8") as provides:
-    provides.write(f"path={directory}\\n")
-    provides.write(f"variable=FROM_{name.upper()}={name}\\n")
-sys.exit(int(os.environ.get("FAIL_" + name.upper(), "0")))
-"""
-ENTRY = """\
-import os
-
-names = [os.path.basename(path) for path in os.environ["PATH"].split(os.pathsep)[:3]]
-print("ENTRY", names, os.environ.get("FROM_FIRST"), os.environ.get("FROM_TRACED"), os.environ.get("FROM_LAST"), os.environ.get("FROM_OTHER"))
-"""
-SETUPS = {
-    "traced": {"script": "ci/setup.py"},
-    "first": {"script": "ci/setup.py", "recorded": False, "tool": "python", "version": "3.13"},
-    "other": {"script": "ci/setup.py"},
-    "last": {"script": "ci/setup.py", "recorded": False},
-}
-
-
-class SetupFixture(RecordingFixture):
-    """A fixture repository whose suite list states four setups, two before the recording and two under it, in an order
-    that mixes them; the entry file states three of them."""
-
-    def __init__(self, cleanup, setups: dict | None = None) -> None:
-        super().__init__(cleanup, {"ci/setup.py": SCRIPT, "ci/setup.sh": "echo \"path=$SETUP_DIRECTORY\" >> \"$SETUP_PROVIDES\"\n",
-                                   "ci/setup.ps1": "Add-Content -Path $env:SETUP_PROVIDES -Value \"variable=FROM_PWSH=pwsh\"\n",
-                                   "checks/entry.py": ENTRY},
-                         [suite("unit", ["checks/entry.py"], command=[Path(sys.executable).name], setups=["last", "traced", "first"])])
-        document = self.suites()
-        (self.root / "suites.json").write_text(json.dumps({"always": [], "setups": setups or SETUPS, "suites": document["suites"]}, indent=2) + "\n",
-                                               encoding="utf-8")
-        self.work = self.base / "setups"
-        self.order = self.base / "order.txt"
-
-    def environment(self, path: str | None = None) -> dict[str, str]:
-        return super().environment(path) | {"ORDER": str(self.order), **self.extra}
-
-    extra: dict[str, str] = {}
-
-    def setups(self, phase: str, *names: str, tools: tuple[str, ...] = ("python=/tools/python3",), pinned: tuple[str, ...] = ()):
-        options = [option for name in names or ("first", "traced", "last") for option in ("--setup", name)]
-        options += [option for tool in tools for option in ("--tool", tool)]
-        options += [option for tool in pinned for option in ("--pinned", tool)]
-        return self.run("setups", "--output", str(self.output), "--suites", "suites.json", "--work", str(self.work), "--phase", phase, *options)
-
-    def ordered(self) -> list[str]:
-        return self.order.read_text(encoding="utf-8").splitlines() if self.order.is_file() else []
-
-    def run_all(self) -> None:
-        for step in (lambda: self.setups("before"), self.start, lambda: self.setups("recorded")):
-            done = step()
-            assert done.returncode == 0, done.stdout + done.stderr
 
 
 @unittest.skipIf(ON_WINDOWS, "the fixture's recording runs under the stand-in strace")
@@ -271,42 +206,6 @@ class PinnedToolTests(unittest.TestCase):
         self.assertIn("the suite list suites.json defines the setup gitleaks, so it is no pinned tool of this job", failed.stderr)
 
 
-WHICH_NODE = """\
-import shutil
-
-print("NODE", shutil.which("node"))
-"""
-
-
-class PinnedNodeFixture(RecordingFixture):
-    """A fixture repository whose suite list defines no setup: one entry file states the pinned tool node and one states
-    nothing. ``installed`` stands for the directory of the programs of the Node.js that the job's action installed."""
-
-    def __init__(self, cleanup, program: str, content: str) -> None:
-        command = [Path(sys.executable).name]
-        super().__init__(cleanup, {"checks/node.py": WHICH_NODE, "checks/plain.py": WHICH_NODE},
-                         [suite("unit", ["checks/node.py"], command=command, setups=["node"]), suite("plain", ["checks/plain.py"], command=command, setups=[])])
-        document = self.suites()
-        (self.root / "suites.json").write_text(json.dumps({"always": [], "setups": {}, "suites": document["suites"]}, indent=2) + "\n", encoding="utf-8")
-        self.installed = self.base / "toolcache" / "node" / "bin"
-        self.installed.mkdir(parents=True)
-        (self.installed / program).write_text(content, encoding="utf-8")
-        (self.installed / program).chmod(0o755)
-
-    def job_environment(self, **step: str) -> dict[str, str]:
-        """The environment of a step of the suite job: the runner's temporary directory holds the recording and the setups."""
-        return self.environment() | {"RUNNER_TEMP": str(self.base), "RECORDING": str(REPOSITORY_ROOT / "actions" / "recording"), "SUITES": "suites.json"} | step
-
-    def options(self) -> list[str]:
-        return (self.base / "setup-options.txt").read_text(encoding="utf-8-sig").splitlines()
-
-
-def job_step(job: str, name: str) -> str:
-    """The commands of one step of a suite job, as the shared workflow states them."""
-    (step,) = [step for step in read_workflow(SUITE_JOBS)[1]["jobs"][job]["steps"] if step.get("name") == name]
-    return step["run"]
-
-
 @unittest.skipIf(ON_WINDOWS, "the fixture's recording runs under the stand-in strace")
 @unittest.skipUnless(shutil.which("bash"), "the steps of the Linux suite job run in Bash")
 class PinnedNodeLinuxJobTests(unittest.TestCase):
@@ -338,46 +237,6 @@ class PinnedNodeLinuxJobTests(unittest.TestCase):
                              env=fixture.job_environment(SETUPS="", PINNED="", PYTHON_PATH="", NODE="", DOTNET=""))
         self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
         self.assertEqual([], fixture.options())
-
-
-@unittest.skipUnless(ON_WINDOWS and shutil.which("pwsh"), "the step of the Windows suite job runs in PowerShell on Windows")
-class PinnedNodeWindowsJobTests(unittest.TestCase):
-    """The step of the Windows suite job that names its setups, run in PowerShell as Actions runs it, for a job whose entry
-    file states the pinned tool node. The step starts no recording."""
-
-    def before(self, fixture: PinnedNodeFixture, job: dict) -> subprocess.CompletedProcess[str]:
-        path = str(fixture.installed) + os.pathsep + os.environ["PATH"]
-        environment = fixture.job_environment(PATH=path, WINDOWS=json.dumps(job), TOOLS=json.dumps(job.get("tools", {})), PYTHON_PATH="")
-        return subprocess.run(["pwsh", "-NoProfile", "-NonInteractive", "-Command", job_step("windows", BEFORE_STEP)], cwd=fixture.root,
-                              capture_output=True, text=True, env=environment)
-
-    def test_the_job_gives_the_directory_of_the_node_that_its_action_installed_as_the_pinned_tool(self) -> None:
-        fixture = PinnedNodeFixture(self.addCleanup, "node.cmd", "@echo v24.9.0\r\n")
-        ran = self.before(fixture, {"setups": ["node"], "pinned": ["node"], "tools": {"node": "24.9.0"}, "entries": []})
-        self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
-        self.assertEqual(["--setup", "node", "--tool", f"node={fixture.installed}", "--pinned", f"node={fixture.installed}"], fixture.options())
-
-    def test_a_job_without_a_pinned_tool_writes_no_pinned_option(self) -> None:
-        fixture = PinnedNodeFixture(self.addCleanup, "node.cmd", "@echo v24.9.0\r\n")
-        ran = self.before(fixture, {"setups": [], "tools": {}, "entries": []})
-        self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
-        self.assertEqual([], fixture.options())
-
-
-@requires_etw
-class WindowsSetupOrderTests(unittest.TestCase):
-    """The same order under the live ETW session of the Windows job."""
-
-    def test_the_setups_run_in_order_and_the_entry_file_gets_what_they_provide(self) -> None:
-        fixture = SetupFixture(self.addCleanup)
-        fixture.run_all()
-        self.assertEqual([line.split()[0] for line in fixture.ordered()], ["first", "last", "traced"])
-        units = [json.loads(path.read_text(encoding="utf-8")) for path in sorted((fixture.output / "units").glob("*.json"))]
-        self.assertEqual([(unit["kind"], unit["name"]) for unit in units], [("setup", "traced")])
-        ran = fixture.exec_entry("checks/entry.py", sys.executable, "checks/entry.py")
-        self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
-        self.assertIn("ENTRY ['last', 'traced', 'first'] first traced last None", ran.stdout)
-        fixture.check()  # stops the session
 
 
 class DotnetSetupTests(unittest.TestCase):

@@ -37,7 +37,7 @@ def reads(paths=(), existence=(), memberships=()) -> dict:
             "directory_memberships": list(memberships)}
 
 
-class ApplyTests(unittest.TestCase):
+class ApplyFixture(unittest.TestCase):
     def fixture(self, suite_list: list[dict] | None = None, *,
                 entry_durations_version: int | None = suite_selection.ENTRY_DURATIONS_VERSION) -> RecordingFixture:
         return RecordingFixture(self.addCleanup, FILES, suite_list or suites(), entry_durations_version=entry_durations_version)
@@ -47,6 +47,8 @@ class ApplyTests(unittest.TestCase):
         path.write_text(json.dumps(document), encoding="utf-8")
         return path
 
+
+class ApplyTests(ApplyFixture):
     def test_apply_adds_the_additions_and_keeps_every_other_key_of_the_suite_list(self) -> None:
         fixture = self.fixture()
         change = additions(
@@ -1054,7 +1056,7 @@ class SuiteListMoveTests(unittest.TestCase):
                 self.assertIn(f"{field} needs entry_selection", error)
 
 
-class WholeTreeApplyTests(ApplyTests):
+class WholeTreeApplyTests(ApplyFixture):
     def test_apply_additions_leaves_out_unreasoned_whole_tree_applies_other_reads_and_reports_details(self) -> None:
         fixture = self.fixture([
             suite("per-entry", ["tests/c1.py", "tests/c2.py"], entry_selection=True, paths=["tests/c1.py", "tests/c2.py"],
