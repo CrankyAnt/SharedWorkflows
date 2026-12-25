@@ -1326,7 +1326,7 @@ LOCAL_NOTES = ("\n\n## Release verification\n\n"
 
 def repository_notes(body: str) -> str:
     """The release notes in the body of a published release, without the text and the marker that ``publish`` appends."""
-    before, _, after = body.replace("\r\n", "\n").rpartition(LOCAL_NOTES)
+    before, _, after = body.replace("\r\n", "\n").rpartition(LOCAL_NOTES.strip())
     return RELEASE_MARKER_END.sub("", before + after)
 
 

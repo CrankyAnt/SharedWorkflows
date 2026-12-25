@@ -41,6 +41,7 @@ ANGLE_ADDRESS = re.compile(r"<([A-Za-z][A-Za-z0-9+.-]{1,31}:[^\s<>]*|[^\s<>@\\]+
 HTML_TAG = re.compile(r"""</?[A-Za-z][A-Za-z0-9-]*(?:\s+[A-Za-z_:][\w.:-]*(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?)*\s*/?>""")
 BARE_ADDRESS = re.compile(r"https?://(?:(?!\*\*|~~)[^\s<\]`])+")
 ENTITY = re.compile(r"&(?:(#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6})|[A-Za-z][A-Za-z0-9]*);")
+TRAILING_ENTITY = re.compile(r"&[A-Za-z0-9]+;\Z")
 ESCAPE = re.compile(r"\\([!-/:-@\[-`{-~])")
 PLAIN = re.compile(r"[^\\`<!\[\]*_~&h]+")
 
@@ -90,7 +91,8 @@ def plain_text(notes: str, version: str) -> str:
         if block.kind == "heading":
             prefix = "" if block.level == 1 or text in unprefixed else text.removesuffix(":") + ": "
         elif text:
-            lines.append(text if block.text.startswith(GENERATED_LAST_LINE) else prefix + text)
+            stands_alone = block.kind == "text" and block.text.startswith(GENERATED_LAST_LINE)
+            lines.append(text if stands_alone else prefix + text)
     return "\n".join(lines)
 
 
@@ -227,6 +229,7 @@ def _blocks(notes: str) -> tuple[list[Block], set[str]]:
             empty_item = task and not rest.strip()
             if task and (box := TASK_BOX.match(rest)):
                 rest = rest[box.end():]
+                break
 
         if not rest.strip():
             if not started:
@@ -334,9 +337,9 @@ def _link_end(text: str, start: int, close: int, definitions: set[str]) -> int |
 
 
 def _address(text: str) -> str:
-    """``text`` without the punctuation and the unbalanced parentheses after the address at its start."""
+    """``text`` without the punctuation, the entities and the unbalanced parentheses after the address at its start."""
     while True:
-        address = text.rstrip("?!.,:;*_~'\"")
+        address = TRAILING_ENTITY.sub("", text).rstrip("?!.,:;*_~'\"")
         if address.endswith(")") and address.count(")") > address.count("("):
             address = address[:-1]
         if address == text:
