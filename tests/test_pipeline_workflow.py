@@ -10,7 +10,7 @@ import subprocess
 import sys
 import unittest
 
-from tests.ci_policy_support import read_workflow
+from tests.ci_policy_support import HYGIENE_CHECKS, hygiene_check_steps, read_workflow
 from tests.pipeline_fixtures import CONFIGURATION, REPOSITORY_ROOT, SCHEMAS, PipelineFixture, git, plan_program, read_outputs
 from tests.workflow_commands import script_invocations
 
@@ -118,7 +118,7 @@ class PipelineInvocationTests(unittest.TestCase):
     def test_an_edited_pull_request_runs_only_title_and_description_checks(self) -> None:
         _, workflow = read_workflow(WORKFLOW)
         plan_steps = {step["name"]: step for step in workflow["jobs"]["plan"]["steps"] if "name" in step}
-        hygiene_steps = {step["name"]: step for step in workflow["jobs"]["repository-hygiene"]["steps"] if "name" in step}
+        hygiene_steps = {step["name"]: step for step in hygiene_check_steps() if "name" in step}
         for name in ("Record the checked-out commit and tree", "Restore the default-branch record",
                      "Decide which checks the changed files can affect", "Take the shared CI digests",
                      "Look up the shared CI digests of the default branch", "Restore the passed results of the pull request",
@@ -187,7 +187,7 @@ class ConsumerCheckInvocationTests(unittest.TestCase):
 
 class HygieneInvocationTests(PipelineFixture):
     def test_every_hygiene_step_of_the_pipeline_names_a_subcommand_and_options_the_script_accepts(self) -> None:
-        invocations = script_invocations(WORKFLOW, "hygiene.py")
+        invocations = script_invocations(WORKFLOW, "hygiene.py") + script_invocations(HYGIENE_CHECKS, "hygiene.py")
         self.assertEqual(["changes", "coverage", "links", "actionlint", "zizmor", "reuse", "gitleaks"], [tokens[0] for tokens in invocations])
         parser = hygiene.build_parser()
         for tokens in invocations:
@@ -198,7 +198,7 @@ class HygieneInvocationTests(PipelineFixture):
             for event in events:
                 with self.subTest(step=tokens[0], event=event):
                     parser.parse_args([tokens[0], *event, *[token for token in tokens[1:] if token != "$@"]])
-        install = [tokens for tokens in script_invocations(WORKFLOW, "install_tools.py") if "luau-compile" not in tokens]
+        install = script_invocations(HYGIENE_CHECKS, "install_tools.py")
         self.assertEqual(5, len(install))
         key_args = install_tools.build_parser().parse_args(install[0])
         self.assertTrue(key_args.print_cache_key)

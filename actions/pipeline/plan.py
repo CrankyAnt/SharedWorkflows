@@ -97,7 +97,7 @@ def load_timeouts(path: Path = TIMEOUTS_FILE) -> dict[str, int]:
 JOB_TIMEOUT_MINUTES: dict[str, int] = load_timeouts()
 PLAN_CHANGES_STEP = "Decide which checks the changed files can affect"
 RECORD_TREE_STEP = "Record the checked-out commit and tree"
-TITLE_STEP = "Check the pull request title"
+HYGIENE_STEP = "Run the hygiene checks"
 REFERENCES_STEP = "Check the references in the pull request title and description"
 TEXT_ONLY_FAILURE_STEP = "Record that only the pull request text checks failed"
 API_TIMEOUT = 15
@@ -1293,13 +1293,15 @@ def code_failures_of_run(run: dict, jobs: list[dict], verdict: dict, head: str, 
         if short_name in (PLAN_JOB, HYGIENE_JOB):
             if conclusion in ("success", "skipped"):
                 continue
-            allowed = REFERENCES_STEP if short_name == PLAN_JOB else TITLE_STEP
+            # The hygiene checks are one step to the API. The verdict of the run read their own outcomes, and it alone says
+            # below whether only the title failed.
+            allowed = (REFERENCES_STEP, HYGIENE_STEP) if short_name == PLAN_JOB else (HYGIENE_STEP,)
             bad_steps = [step.get("name") for step in (job.get("steps") or [])
                          if isinstance(step, dict) and step.get("conclusion") in (*FAILING_RESULTS, "action_required")]
-            if conclusion == "failure" and bad_steps and all(step == allowed for step in bad_steps):
+            if conclusion == "failure" and bad_steps and all(step in allowed for step in bad_steps):
                 title_or_ref_failed = True
             else:
-                failed_checks = [step for step in bad_steps if isinstance(step, str) and step != allowed]
+                failed_checks = [step for step in bad_steps if isinstance(step, str) and step not in allowed]
                 if failed_checks:
                     failures.extend(f"`{step}` in `{job_name}` failed in run {run_id}" for step in failed_checks)
                 else:
@@ -1520,6 +1522,10 @@ def make_plan(root: Path, versions: dict[int, SchemaVersion], base: str | None, 
     if POWERSHELL_TEST in decisions:
         departures += plan_powershell_scripts(root, change, decisions[POWERSHELL_TEST], base_parts.get(POWERSHELL_TEST),
                                               tested_base_parts.get(POWERSHELL_TEST) if tested_base_parts is not None else None, edited)
+    if HYGIENE_JOB in decisions:
+        # Hygiene needs no job of its own when no other job follows the plan; an edited pull request has the wait beside it.
+        others = edited or any(entry["run"] for name, entry in decisions.items() if name != HYGIENE_JOB)
+        decisions[HYGIENE_JOB]["job"] = HYGIENE_JOB if others else PLAN_JOB
     known = registered_workflows(before)
     result: dict = {
         "version": version.version,
@@ -1775,14 +1781,37 @@ LIGHT_CHECKS = {"light-branch": "the pull request branch", "light-references": "
                 "light-links": "relative links in tracked Markdown"}
 
 
-# The output that holds the outcome of each hygiene check that a landing can take over, by the check's name. Both the
-# ``plan`` job and the hygiene job may run a check: the one that did gives the outcome.
+# The name under which ``check_outcomes`` holds each hygiene check that a landing can take over, by the check's name. Both
+# the ``plan`` job and the hygiene job may run a check: the one that did gives the outcome.
 HYGIENE_CHECK_OUTPUTS = {"actionlint": "actionlint", "zizmor": "zizmor", "reuse": "reuse", "packages": "light-coverage", "markdown": "light-links"}
 
 
 def job_outputs(needs: dict, job: str) -> dict:
     outputs = (needs.get(job) or {}).get("outputs")
     return outputs if isinstance(outputs, dict) else {}
+
+
+def hygiene_step_outcomes(needs: dict, job: str) -> dict[str, str]:
+    """The outcome of each step of the shared hygiene checks that ran in ``job``, by the step's id; none when it ran none."""
+    steps, _ = decode_json_output(job_outputs(needs, job), "hygiene-steps", dict)
+    return {name: step["outcome"] for name, step in (steps or {}).items()
+            if isinstance(step, dict) and isinstance(step.get("outcome"), str)}
+
+
+def check_outcomes(needs: dict, job: str) -> dict:
+    """The outcomes that ``job`` gives: those of the light checks in its outputs and those of the shared hygiene checks."""
+    return {**job_outputs(needs, job), **hygiene_step_outcomes(needs, job)}
+
+
+def with_planned_hygiene(needs: dict, plan: dict) -> dict:
+    """``needs`` with the hygiene checks under ``repository-hygiene`` wherever they ran: when the plan put them in the
+    ``plan`` job, the result is that of their step there, and a step that was skipped or not reached never started."""
+    if plan["parts"].get(HYGIENE_JOB, {}).get("job") != PLAN_JOB:
+        return needs
+    outputs = job_outputs(needs, PLAN_JOB)
+    result = outputs.get("hygiene-result")
+    return {**needs, HYGIENE_JOB: {"result": None if result == "skipped" else result,
+                                   "outputs": {"hygiene-steps": outputs.get("hygiene-steps", "")}}}
 
 
 def passed_checks(needs: dict, run: int) -> dict[str, int]:
@@ -1795,7 +1824,7 @@ def passed_checks(needs: dict, run: int) -> dict[str, int]:
         taken_over, _ = decode_json_output(plan_outputs, output, dict)
         passed.update({f"{prefix}:{name}": earned for name, earned in (taken_over or {}).items()})
     for name, output in HYGIENE_CHECK_OUTPUTS.items():
-        if "success" in (job_outputs(needs, job).get(output) for job in (PLAN_JOB, HYGIENE_JOB)):
+        if "success" in (check_outcomes(needs, job).get(output) for job in (PLAN_JOB, HYGIENE_JOB)):
             passed[f"hygiene:{name}"] = run
     steps, _ = decode_json_output(plan_outputs, "language-steps", dict)
     if (needs.get(SUITE_SELECTION_JOBS) or {}).get("result") == "success":
@@ -1816,6 +1845,11 @@ def light_check_failures(needs: dict) -> list[str]:
     if not isinstance(outputs, dict):
         return []
     return [f"the light check of {label} in `{PLAN_JOB}` failed" for output, label in LIGHT_CHECKS.items() if outputs.get(output) == "failure"]
+
+
+def hygiene_step_failure(step: str) -> str:
+    label = {"title": "the pull request title", "pr-references": "the references in the pull request title and description"}.get(step)
+    return f"the check of {label} failed" if label else f"the hygiene step `{step}` failed"
 
 
 def edit_code_result(needs: dict) -> tuple[int | None, list[str]]:
@@ -1852,15 +1886,13 @@ def evaluate_verdict(needs: dict) -> tuple[list[str], dict | None, list[CheckOut
             if result == "success":
                 reasons.append(error or f"the `{PLAN_JOB}` job gave no plan output")
         else:
+            needs = with_planned_hygiene(needs, plan)
             checks: list[CheckOutcome] = []
             code_run = None
             if plan.get("wait-for-code") is True:
                 code_run, code_failures = edit_code_result(needs)
                 reasons.extend(code_failures)
-                hygiene_outputs = needs.get(HYGIENE_JOB, {}).get("outputs", {})
-                for output, label in (("title", "the pull request title"), ("references", "the references in the pull request title and description")):
-                    if hygiene_outputs.get(output) == "failure":
-                        reasons.append(f"the check of {label} failed")
+            reasons += [hygiene_step_failure(step) for step, outcome in hygiene_step_outcomes(needs, HYGIENE_JOB).items() if outcome == "failure"]
             for name, part in plan["parts"].items():
                 reason = str(part.get("reason", ""))
                 if part["run"]:
@@ -1919,8 +1951,11 @@ def only_pr_text_failed(needs: dict, plan: dict | None, reasons: list[str]) -> b
     if needs[PLAN_JOB].get("outputs", {}).get("light-pr-references") == "failure":
         allowed.update({f"`{PLAN_JOB}` ended failure",
                         f"the light check of {LIGHT_CHECKS['light-pr-references']} in `{PLAN_JOB}` failed"})
-    if needs.get(HYGIENE_JOB, {}).get("outputs", {}).get("title") == "failure":
-        allowed.add(f"`{HYGIENE_JOB}` ended failure")
+    in_plan = plan["parts"].get(HYGIENE_JOB, {}).get("job") == PLAN_JOB
+    if hygiene_step_outcomes(needs, PLAN_JOB if in_plan else HYGIENE_JOB).get("title") == "failure":
+        allowed.update({f"`{HYGIENE_JOB}` ended failure", hygiene_step_failure("title")})
+        if in_plan:
+            allowed.add(f"`{PLAN_JOB}` ended failure")
     return set(reasons) <= allowed
 
 

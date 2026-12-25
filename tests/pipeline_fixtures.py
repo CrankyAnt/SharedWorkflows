@@ -68,6 +68,11 @@ def read_outputs(path: Path) -> dict[str, str]:
     return dict(line.split("=", 1) for line in path.read_text(encoding="utf-8").splitlines() if line)
 
 
+def hygiene_steps(**outcomes: str) -> dict[str, str]:
+    """The output with the steps context of the shared hygiene checks, whose steps had these outcomes; ``_`` is ``-``."""
+    return {"hygiene-steps": json.dumps({name.replace("_", "-"): {"outputs": {}, "outcome": outcome, "conclusion": outcome} for name, outcome in outcomes.items()}, indent=2)}
+
+
 class PipelineFixture(unittest.TestCase):
     """A fixture consumer in a temporary Git repository and a fixture schema folder with invented parts."""
 

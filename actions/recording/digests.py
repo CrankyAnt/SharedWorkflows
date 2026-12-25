@@ -11,7 +11,8 @@ reruns only the checks whose digest it moves. This program holds the one registr
   content whichever code fetched it.
 - ``language:<name>``: the files, the tools and the suite job's steps of a shared language step.
 - ``part:<name>``: the files that a pipeline part's job runs, its time limit and its job in the pipeline workflow.
-- ``hygiene:<name>``: the scripts, the pins and the pipeline job or step of a hygiene check.
+- ``hygiene:<name>``: the scripts and the pins of a hygiene check, and the shared steps, the pipeline job or the pipeline
+  step that runs it.
 
 It decides no check's result, so no platform digest covers it. A suite job runs it with ``--expect`` before anything
 else, because ``v1`` may move during a run. "A move of v1 in a consumer" in ``docs/maintaining.md`` states who reads the
@@ -69,7 +70,10 @@ PART_DIGEST_FILES: dict[str, tuple[Path, ...]] = {
     "fs25-verify": (HYGIENE_FOLDER / "action.yml",),
 }
 PART_EXCLUDED_FOLDERS = ("consumer-kit",)
-# Each hygiene check's scripts, tool pins and pipeline workflow job or light-check step.
+# Each hygiene check's scripts, tool pins and place in the pipeline workflow: a light check is one step of ``plan``. The
+# checks that install a tool are the steps of one action, which the job ``repository-hygiene`` or a step of ``plan`` runs.
+HYGIENE_CHECKS_ACTION = SHARED_FOLDER / "hygiene-checks" / "action.yml"
+HYGIENE_CHECKS_WORKFLOW = (("job", "repository-hygiene"), ("plan-step", "hygiene-checks"))
 HYGIENE_DIGEST_SCRIPTS: dict[str, tuple[str, ...]] = {
     "actionlint": ("hygiene.py", "install_tools.py", "pins.py"),
     "zizmor": ("hygiene.py", "install_tools.py", "pins.py"),
@@ -83,12 +87,12 @@ HYGIENE_DIGEST_PINS: dict[str, tuple[tuple[str, str], ...]] = {
     "zizmor": (("tools", "zizmor"),),
     "reuse": (("python", "reuse"),),
 }
-HYGIENE_DIGEST_WORKFLOW: dict[str, tuple[str, str]] = {
-    "actionlint": ("job", "repository-hygiene"),
-    "zizmor": ("job", "repository-hygiene"),
-    "packages": ("plan-step", "coverage"),
-    "markdown": ("plan-step", "links"),
-    "reuse": ("job", "repository-hygiene"),
+HYGIENE_DIGEST_WORKFLOW: dict[str, tuple[tuple[str, str], ...]] = {
+    "actionlint": HYGIENE_CHECKS_WORKFLOW,
+    "zizmor": HYGIENE_CHECKS_WORKFLOW,
+    "packages": (("plan-step", "coverage"),),
+    "markdown": (("plan-step", "links"),),
+    "reuse": HYGIENE_CHECKS_WORKFLOW,
 }
 # The line that ends a job's block in the pipeline workflow: the next job (``  <name>:``) or a top-level key.
 JOB_BOUNDARY = re.compile(r"^(?:  )?[A-Za-z_][A-Za-z0-9_-]*:(?:\s|$)")
@@ -320,7 +324,7 @@ def part_entries() -> dict[str, Entries]:
 
 
 def hygiene_entries(pins: dict) -> dict[str, Entries]:
-    """Per hygiene check, its scripts, tool pin entries and pipeline workflow job or light-check step, with
+    """Per hygiene check, its scripts, tool pin entries, shared steps and place in the pipeline workflow, with
     ``hygiene:zizmor-policy`` separate so consumers with their own zizmor config ignore it."""
     workflow_text = PIPELINE_WORKFLOW.read_text(encoding="utf-8") if PIPELINE_WORKFLOW.is_file() else None
     entries: dict[str, Entries] = {}
@@ -330,8 +334,12 @@ def hygiene_entries(pins: dict) -> dict[str, Entries]:
         for section, tool in HYGIENE_DIGEST_PINS.get(name, ()):
             if tool in pins.get(section, {}):
                 extra[f"pins:{section}/{tool}"] = _canonical_json(pins[section][tool])
-        if workflow_text is not None and name in HYGIENE_DIGEST_WORKFLOW:
-            kind, target = HYGIENE_DIGEST_WORKFLOW[name]
+        places = HYGIENE_DIGEST_WORKFLOW.get(name, ()) if workflow_text is not None else ()
+        if places == HYGIENE_CHECKS_WORKFLOW:
+            if not HYGIENE_CHECKS_ACTION.is_file():
+                raise DigestError(f"{shared_name(HYGIENE_CHECKS_ACTION)} for hygiene check {name} is missing; its digest cannot be taken")
+            files.append(HYGIENE_CHECKS_ACTION)
+        for kind, target in places:
             if kind == "job":
                 text = part_job_text(workflow_text, target)
                 if text is None:

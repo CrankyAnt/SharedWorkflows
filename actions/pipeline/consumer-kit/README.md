@@ -57,7 +57,7 @@ The same two files govern the scans of the automation parts that push: `addition
 
 The scan uses the Gitleaks version that `tools.gitleaks.version` in the [pins file](../../repository-hygiene/pins.json) pins at `v1`. A local scan uses that version too, since another version can report other findings.
 
-A run scans the commits it adds: on a pull request the commits since its merge base, on a push to the default branch every commit since the last commit there that passed. The job `repository-hygiene`, whose result `ci / verdict` reports, scans the full history instead, every pushed branch and tag, when:
+A run scans the commits it adds: on a pull request the commits since its merge base, on a push to the default branch every commit since the last commit there that passed. The scan runs in the job `repository-hygiene`, or in the job `plan` when the run starts no other job, and `ci / verdict` reports its result. It covers the full history instead, every pushed branch and tag, when:
 
 - the change touches `.gitleaks.toml` or `.gitleaks-baseline.json`;
 - the default-branch scan marker is missing or differs. A run on the default branch records the marker after a passing full scan, with the Gitleaks version, configuration and baseline it scanned with. A move of `v1` to a new pin therefore makes the next run scan the full history, and every run does so until a run on the default branch records the new marker;
@@ -80,7 +80,7 @@ To accept a reviewed finding that is no secret:
    ```
 
 3. Review each entry. Add only the reviewed entries, unchanged, to the array in `.gitleaks-baseline.json`.
-4. Scan the same history again, with the command above without the report options; it passes. On the pull request, the job `repository-hygiene` then scans the full history with the changed files, and `ci / verdict` reports the result.
+4. Scan the same history again, with the command above without the report options; it passes. On the pull request, repository hygiene then scans the full history with the changed files, and `ci / verdict` reports the result.
 
 A repository without a baseline file creates `.gitleaks-baseline.json` with its first accepted finding: the report of step 2, written without `--baseline-path`, holds every finding, and the file holds the reviewed entries as a JSON array. Its configuration then allowlists the file, which holds the findings themselves; a repository without a configuration creates `.gitleaks.toml` for it:
 

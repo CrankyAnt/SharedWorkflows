@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import unittest
 
-from tests.ci_policy_support import REPOSITORY_ROOT, condition_holds, expression_value, passed_list_steps, read_workflow
+from tests.ci_policy_support import REPOSITORY_ROOT, condition_holds, expression_value, hygiene_check_steps, passed_list_steps, read_workflow
 
 WORKFLOWS = REPOSITORY_ROOT / ".github" / "workflows"
 PREFIX = "suite-results-${{ github.event.pull_request.number }}-run-"
@@ -135,21 +135,20 @@ class StoreStepTests(unittest.TestCase):
                 with self.subTest(workflow=path.name):
                     self.assertNotIn("actions/cache/save", path.read_text(encoding="utf-8"))
         pipeline_text, pipeline = read_workflow(WORKFLOWS / "pipeline.yml")
-        self.assertEqual(3, pipeline_text.count("uses: actions/cache/save"))
+        self.assertEqual(2, pipeline_text.count("uses: actions/cache/save"))
         pipeline_saves = {
             job: [step for step in body.get("steps", ()) if str(step.get("uses", "")).startswith("actions/cache/save@")]
             for job, body in pipeline["jobs"].items()
             if any(str(step.get("uses", "")).startswith("actions/cache/save@") for step in body.get("steps", ()))
         }
-        self.assertEqual({"repository-hygiene", "verdict"}, set(pipeline_saves))
-        self.assertEqual(1, len(pipeline_saves["repository-hygiene"]))
+        self.assertEqual({"verdict"}, set(pipeline_saves))
         self.assertEqual([{
             "path": "${{ runner.temp }}/suite-results/record.json",
             "key": PREFIX + "${{ github.run_id }}-${{ github.run_attempt }}",
         }, DEFAULT_RECORD_SAVE_WITH], [step["with"] for step in pipeline_saves["verdict"]],
             "the pipeline stores under the keys that the plan restores")
-        wf_steps = steps_of(pipeline, "repository-hygiene")
-        marker_save = pipeline_saves["repository-hygiene"][0]
+        wf_steps = hygiene_check_steps()
+        [marker_save] = [step for step in wf_steps if str(step.get("uses", "")).startswith("actions/cache/save@")]
         gitleaks = next(step for step in wf_steps if step.get("id") == "gitleaks")
         self.assertLess(wf_steps.index(gitleaks), wf_steps.index(marker_save))
         self.assertEqual("Store the default-branch Gitleaks scan marker", marker_save["name"])
@@ -258,9 +257,9 @@ class StoreStepTests(unittest.TestCase):
                 collect, store = [line for line in steps[name]["run"].splitlines() if "python3" in line]
                 self.assertIn('plan.py" passed-checks --needs "$RUNNER_TEMP/needs.json" --run-id "$RUN_ID" --output "$RUNNER_TEMP/passed-checks.json"', collect)
                 self.assertIn('--checks "$RUNNER_TEMP/passed-checks.json" ', store)
-        outputs = pipeline["jobs"]["repository-hygiene"]["outputs"]
-        self.assertEqual({name: f"${{{{ steps.{name}.outcome }}}}" for name in ("actionlint", "zizmor", "reuse")},
-                         {name: outputs[name] for name in ("actionlint", "zizmor", "reuse")})
+        for job in ("plan", "repository-hygiene"):
+            self.assertEqual("${{ steps.hygiene-checks.outputs.steps }}", pipeline["jobs"][job]["outputs"]["hygiene-steps"])
+        self.assertLessEqual({"actionlint", "zizmor", "reuse"}, {step["id"] for step in hygiene_check_steps()})
         plan = pipeline["jobs"]["plan"]["outputs"]
         self.assertEqual(("${{ steps.changes.outputs.taken-over }}", "${{ steps.select.outputs.language-steps-taken-over }}"),
                          (plan["hygiene-taken-over"], plan["language-steps-taken-over"]))

@@ -12,12 +12,15 @@ from tests.isolated_imports import isolated_imports
 from tests.suite_selection_fixtures import git, write
 
 SHARED_FOLDER = Path(__file__).resolve().parents[1] / "actions"
+# The shared steps of the hygiene checks that install a tool, with the two places in the pipeline that run them.
+HYGIENE_STEPS = ("actions/hygiene-checks/action.yml", ".github/workflows/pipeline.yml#jobs.repository-hygiene",
+                 ".github/workflows/pipeline.yml#jobs.plan.steps.hygiene-checks")
 
 
 class SharedDigestScopeTests(unittest.TestCase):
     """What the registration in digests.py covers on a committed copy of the shared CI's part folders."""
 
-    PARTS = ("recording", "suite-selection", "python-language-step", "repository-hygiene", "pipeline",
+    PARTS = ("recording", "suite-selection", "python-language-step", "repository-hygiene", "hygiene-checks", "pipeline",
              "dotnet-test", "dotnet-verify", "fs25-verify", "node-test", "powershell-test", "python-tests")
 
     # Files and pins that the digests of the real tree cover, by digest. A renamed file that a registration still names
@@ -43,15 +46,15 @@ class SharedDigestScopeTests(unittest.TestCase):
         "part:powershell-test": {".github/workflows/pipeline.yml#jobs.powershell-test", "actions/pipeline/timeouts.json#powershell-test",
                                  "actions/powershell-test/action.yml"},
         "hygiene:actionlint": {"actions/repository-hygiene/hygiene.py", "actions/repository-hygiene/install_tools.py",
-                               "actions/repository-hygiene/pins.py", "pins:tools/actionlint", "pins:tools/shellcheck"},
+                               "actions/repository-hygiene/pins.py", "pins:tools/actionlint", "pins:tools/shellcheck", *HYGIENE_STEPS},
         "hygiene:zizmor": {"actions/repository-hygiene/hygiene.py", "actions/repository-hygiene/install_tools.py",
-                           "actions/repository-hygiene/pins.py", "pins:tools/zizmor"},
+                           "actions/repository-hygiene/pins.py", "pins:tools/zizmor", *HYGIENE_STEPS},
         "hygiene:zizmor-policy": {"actions/repository-hygiene/zizmor-policy.yml"},
         "hygiene:packages": {"actions/repository-hygiene/hygiene.py", "actions/repository-hygiene/dependabot_coverage.py",
                              "actions/repository-hygiene/package-ecosystems.json"},
         "hygiene:markdown": {"actions/repository-hygiene/hygiene.py", "actions/repository-hygiene/link_check.py"},
         "hygiene:reuse": {"actions/repository-hygiene/hygiene.py", "actions/repository-hygiene/install_tools.py",
-                          "actions/repository-hygiene/pins.py", "pins:python/reuse"},
+                          "actions/repository-hygiene/pins.py", "pins:python/reuse", *HYGIENE_STEPS},
     }
     # Per digest, what it must not cover.
     ELSEWHERE = {"platform:linux": ("etw", "pipeline.yml", "pins"), "platform:windows": ("strace", "etw-consumer/Program.cs", "etw_consumer_build", "pipeline.yml", "pins"),

@@ -11,7 +11,7 @@ import unittest
 import zipfile
 from unittest import mock
 
-from tests.pipeline_fixtures import CONFIGURATION, FIXTURE_PARTS, SCHEMAS, Outcome, PipelineFixture, git
+from tests.pipeline_fixtures import CONFIGURATION, FIXTURE_PARTS, SCHEMAS, Outcome, PipelineFixture, git, hygiene_steps
 from tests.stand_in_server import StandInServer
 
 
@@ -965,17 +965,17 @@ class EditedPullRequestTests(PipelineFixture):
         needs = {
             "plan": {"result": "success", "outputs": {"plan": plan.outputs["plan"]}},
             "wait-for-code": {"result": "success", "outputs": {"code-results": result}},
-            "repository-hygiene": {"result": "failure", "outputs": {"title": "failure", "references": "success"}},
+            "repository-hygiene": {"result": "failure", "outputs": hygiene_steps(title="failure", pr_references="success")},
         }
         verdict = self.verdict(needs)
         self.assertEqual(1, verdict.status)
         self.assertIn("the pull request title", verdict.summary)
-        needs["repository-hygiene"]["outputs"] = {"title": "success", "references": "failure"}
+        needs["repository-hygiene"]["outputs"] = hygiene_steps(title="success", pr_references="failure")
         verdict = self.verdict(needs)
         self.assertEqual(1, verdict.status)
         self.assertIn("the references in the pull request title and description", verdict.summary)
         needs["repository-hygiene"]["result"] = "success"
-        needs["repository-hygiene"]["outputs"] = {"title": "success", "references": "success"}
+        needs["repository-hygiene"]["outputs"] = hygiene_steps(title="success", pr_references="success")
         self.assertEqual(0, self.verdict(needs).status)
 
     def test_an_edited_run_runs_only_title_and_description_checks_and_takes_over_passed_head_results(self) -> None:
@@ -1073,14 +1073,13 @@ class EditedPullRequestTests(PipelineFixture):
                 {"name": "ci / plan (PR #12)", "status": "completed", "conclusion": "success",
                  "steps": [{"name": "Decide which checks the changed files can affect", "conclusion": "success"}]},
                 {"name": "ci / repository-hygiene", "status": "completed", "conclusion": "failure",
-                 "steps": [{"name": "Check the pull request title", "conclusion": "success"},
-                           {"name": "Gitleaks over added commits", "conclusion": "failure"}]},
+                 "steps": [{"name": "Run the hygiene checks", "conclusion": "failure"}]},
                 {"name": "ci / verdict", "status": "completed", "conclusion": "failure"},
             ]},
         )
         failed_gitleaks = json.loads(self.wait_for_code(head))
         self.assertFalse(failed_gitleaks["passed"])
-        self.assertIn("`Gitleaks over added commits`", failed_gitleaks["failures"][0])
+        self.assertIn("did not pass its verdict", failed_gitleaks["failures"][0])
 
         # Subcase B: Only title and reference checks failed -> cleared when edited run passes both
         self.routes["/repos/example/repo/actions/runs/100/jobs?per_page=100"] = (
@@ -1090,8 +1089,7 @@ class EditedPullRequestTests(PipelineFixture):
                  "steps": [{"name": "Decide which checks the changed files can affect", "conclusion": "success"},
                           {"name": "Check the references in the pull request title and description", "conclusion": "failure"}]},
                 {"name": "ci / repository-hygiene", "status": "completed", "conclusion": "failure",
-                 "steps": [{"name": "Check the pull request title", "conclusion": "failure"},
-                           {"name": "Gitleaks over added commits", "conclusion": "success"}]},
+                 "steps": [{"name": "Run the hygiene checks", "conclusion": "failure"}]},
                 {"name": "ci / verdict", "status": "completed", "conclusion": "failure"},
             ]},
         )
@@ -1103,7 +1101,7 @@ class EditedPullRequestTests(PipelineFixture):
         plan = {"parts": {"repository-hygiene": {"run": True}, "custom": {"run": True}}}
         code_needs = {
             "plan": {"result": "success", "outputs": {"plan": json.dumps(plan)}},
-            "repository-hygiene": {"result": "failure", "outputs": {"title": "failure"}},
+            "repository-hygiene": {"result": "failure", "outputs": hygiene_steps(title="failure", gitleaks="success")},
             "custom": {"result": "skipped", "outputs": {}},
         }
         needs.write_text(json.dumps(code_needs), encoding="utf-8")
@@ -1177,7 +1175,7 @@ class EditedPullRequestTests(PipelineFixture):
         verdict = self.verdict(needs)
         self.assertEqual(1, verdict.status)
         self.assertIn("the wait for code results", verdict.summary)
-        self.assertIn("expired after 37 minutes: code run 101 is still in_progress", verdict.summary)
+        self.assertIn("expired after 42 minutes: code run 101 is still in_progress", verdict.summary)
 
         self.routes[runs_path] = (200, {"workflow_runs": []})
         needs["wait-for-code"] = self.wait_need(head)
@@ -1212,6 +1210,39 @@ class EditedPullRequestTests(PipelineFixture):
                 self.assertIs(passed, result["passed"])
                 if not passed:
                     self.assertIn("tested-state", result["failures"][0])
+
+
+class HygienePlaceTests(PipelineFixture):
+    def test_hygiene_runs_in_the_planning_job_only_when_the_plan_starts_no_other_job(self) -> None:
+        self.schemas = SCHEMAS
+        custom = "version: 1\nparts:\n  custom:\n    script: ci/check.sh\n    paths: [src/]\n"
+        suites = "version: 1\nparts:\n  suite-selection:\n    suites: tests/suites.json\n"
+        units = self.directory / "unit-decisions.json"
+
+        def decisions(run: bool, reused: bool = False) -> tuple[str, ...]:
+            units.write_text(json.dumps({"run": run, "reused": reused, "reason": "decided", "units": {}}), encoding="utf-8")
+            return "--unit-decisions", str(units)
+
+        for case, configuration, changed, options, place in (
+                ("no part switched on", "version: 1\n", "README.md", (), "plan"),
+                ("no changed path of a part", custom, "README.md", (), "plan"),
+                ("a selected part", custom, "src/app.py", (), "repository-hygiene"),
+                ("selected suites", suites, "README.md", (True,), "repository-hygiene"),
+                ("no suite selected", suites, "README.md", (False,), "plan"),
+                ("every suite taken over", suites, "README.md", (False, True), "plan"),
+                ("an edit, whose wait is a job", custom, "README.md", ("edited",), "repository-hygiene")):
+            with self.subTest(case):
+                base = self.commit({CONFIGURATION: configuration, "README.md": f"before {case}\n", "src/app.py": f"before {case}\n"})
+                head = self.commit({changed: f"after {case}\n"})
+                arguments = ("--event", "pull_request", "--event-action", "edited") if options == ("edited",) else decisions(*options) if options else ()
+                outcome = self.plan("--base", base, "--head", head, "--compare", "direct", *arguments)
+                self.assertEqual(0, outcome.status, outcome.summary)
+                self.assertEqual((True, place), tuple(outcome.plan["parts"]["repository-hygiene"][key] for key in ("run", "job")))
+
+    def test_every_part_runs_beside_hygiene_when_the_changed_files_are_unknown(self) -> None:
+        self.schemas = SCHEMAS
+        self.commit({CONFIGURATION: "version: 1\nparts:\n  custom:\n    script: ci/check.sh\n    paths: [src/]\n"})
+        self.assertEqual("repository-hygiene", self.plan().plan["parts"]["repository-hygiene"]["job"])
 
 
 class TimeLimitTests(PipelineFixture):

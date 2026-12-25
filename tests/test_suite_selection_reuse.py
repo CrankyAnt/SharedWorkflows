@@ -238,7 +238,7 @@ class SharedDigestTests(unittest.TestCase):
             "python": {name: {"requirement": name, "version": "1.0.0", "build": [], "packages": {name: {"version": "1.0.0", "sha256": ["c" * 64]}}}
                        for name in ("mypy", "reuse", "ruff")}}
     PART_FILES = ("dotnet-test/dotnet_test.py", "dotnet-verify/dotnet_verify.py", "fs25-verify/verify.py", "node-test/node_test.py",
-                  "powershell-test/action.yml", "python-tests/python_tests.py", "pipeline/plan.py", "pipeline/release.py")
+                  "powershell-test/action.yml", "python-tests/python_tests.py", "pipeline/plan.py", "pipeline/release.py", "hygiene-checks/action.yml")
     TIMEOUTS = {"plan": 5, "verdict": 5, "dotnet-test": 10, "node-test": 10}
     SETUPS = {"python-3.14": {"version": "3.14.0"}}
 
@@ -418,7 +418,8 @@ class SharedDigestTests(unittest.TestCase):
 
     PIPELINE = ("name: Pipeline\non: workflow_call\njobs:\n  plan:\n    runs-on: ubuntu-26.04\n    steps:\n"
                 "      - name: Dependabot coverage of tracked package files\n        id: coverage\n        run: coverage\n"
-                "      - name: Relative links in tracked Markdown\n        id: links\n        run: links\n\n"
+                "      - name: Relative links in tracked Markdown\n        id: links\n        run: links\n"
+                "      - name: Run the hygiene checks\n        id: hygiene-checks\n        uses: $/actions/hygiene-checks\n\n"
                 "  custom:\n    needs: plan\n    steps:\n      - run: bash -- \"$SCRIPT\"\n\n"
                 "  dotnet-test:\n    needs: plan\n    steps:\n      - uses: $/actions/dotnet-test\n\n"
                 "  dotnet-verify:\n    needs: plan\n    steps:\n      - uses: $/actions/dotnet-verify\n\n"
@@ -479,6 +480,7 @@ class SharedDigestTests(unittest.TestCase):
             ("repository-hygiene/zizmor-policy.yml", {"hygiene:zizmor-policy"}),
             ("repository-hygiene/hygiene.py", {"hygiene:actionlint", "hygiene:zizmor", "hygiene:packages", "hygiene:markdown", "hygiene:reuse"}),
             ("repository-hygiene/promote_v1.py", set()),
+            ("hygiene-checks/action.yml", {"hygiene:actionlint", "hygiene:zizmor", "hygiene:reuse"}),
         ):
             with self.subTest(file=relative):
                 path = self.shared_folder / relative
@@ -503,6 +505,8 @@ class SharedDigestTests(unittest.TestCase):
                 pins_path.write_bytes(original_pins)
         # Pipeline workflow job / light-check step changes move only the checks they run.
         write(workflow.parent, workflow.name, self.PIPELINE.replace("run: hygiene\n", "run: hygiene --strict\n"))
+        self.assert_moves_only(first, self.taken(), {"hygiene:actionlint", "hygiene:zizmor", "hygiene:reuse"})
+        write(workflow.parent, workflow.name, self.PIPELINE.replace("uses: $/actions/hygiene-checks\n", "uses: $/actions/hygiene-checks\n        with: {a: b}\n"))
         self.assert_moves_only(first, self.taken(), {"hygiene:actionlint", "hygiene:zizmor", "hygiene:reuse"})
         write(workflow.parent, workflow.name, self.PIPELINE.replace("run: coverage\n", "run: coverage --all\n"))
         self.assert_moves_only(first, self.taken(), {"hygiene:packages"})

@@ -166,7 +166,7 @@ only with its two exclusions."""
                 self.commit({CONFIGURATION: configuration})
                 outcome = self.plan()
                 self.assertEqual(0, outcome.status, outcome.summary)
-                self.assertEqual({"run": True, "reason": "always runs", "config": {}}, outcome.plan["parts"]["repository-hygiene"])
+                self.assertEqual({"run": True, "reason": "always runs", "config": {}, "job": "plan"}, outcome.plan["parts"]["repository-hygiene"])
 
     def test_a_configuration_file_may_state_repository_hygiene_with_its_two_exclusions_and_it_still_runs(self) -> None:
         for configuration, config in (
@@ -183,7 +183,7 @@ only with its two exclusions."""
                 self.commit({CONFIGURATION: configuration})
                 outcome = self.plan()
                 self.assertEqual(0, outcome.status, outcome.summary)
-                self.assertEqual({"run": True, "reason": "always runs", "config": config}, outcome.plan["parts"]["repository-hygiene"])
+                self.assertEqual({"run": True, "reason": "always runs", "config": config, "job": "plan"}, outcome.plan["parts"]["repository-hygiene"])
                 self.assertIn("| `repository-hygiene` | yes | always runs |", outcome.summary)
                 self.assertNotIn("repository-hygiene", outcome.plan["switched-off"])
 

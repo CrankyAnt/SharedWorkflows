@@ -227,3 +227,11 @@ def read_workflow(path: Path) -> tuple[str, dict]:
     document = ci_definition().read_yaml(text, str(path))
     assert isinstance(document, dict), path
     return text, document
+
+
+HYGIENE_CHECKS = REPOSITORY_ROOT / "actions" / "hygiene-checks" / "action.yml"
+
+
+def hygiene_check_steps() -> list[dict]:
+    """The steps of the hygiene checks that install a tool, which the pipeline runs in ``repository-hygiene`` or ``plan``."""
+    return read_workflow(HYGIENE_CHECKS)[1]["runs"]["steps"]

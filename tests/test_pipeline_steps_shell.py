@@ -1,4 +1,4 @@
-"""The shell of the pipeline's steps with logic of their own, run in Bash as `pipeline.yml` holds them, on a fixture
+"""The shell of the pipeline's steps with logic of their own, run in Bash as `pipeline.yml` and the shared hygiene checks hold them, on a fixture
 consumer: a temporary Git repository that holds no file of this repository. The part folders lie outside it, copied
 from this checkout, and each step reaches them only through the variable that its `$/` step set, as on a runner. Where a
 step would download or install, a stand-in answers: a local release folder with stand-in tools for the tool
@@ -23,14 +23,14 @@ import unittest
 from pathlib import Path
 
 from tests import temporary_support
-from tests.ci_policy_support import expression_value, read_workflow
+from tests.ci_policy_support import expression_value, hygiene_check_steps, read_workflow
 from tests.pipeline_fixtures import git, write
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = REPOSITORY_ROOT / ".github" / "workflows" / "pipeline.yml"
 # The part folders that the steps under test load; the plan program imports from its sibling
 # repository-hygiene, and that one from suite-selection.
-PART_FOLDERS = ("suite-selection", "pipeline", "repository-hygiene", "python-tests")
+PART_FOLDERS = ("suite-selection", "pipeline", "repository-hygiene", "python-tests", "hygiene-checks", "publication-checks")
 PLATFORM = "linux-x64"
 PULL_REQUEST = "17"
 
@@ -82,6 +82,7 @@ class PipelineStepShellTests(unittest.TestCase):
     @temporary_support.measured("pipeline-steps-shell")
     def setUp(self) -> None:
         self.jobs = read_workflow(WORKFLOW)[1]["jobs"]
+        self.jobs["repository-hygiene"]["steps"] = hygiene_check_steps()
         self.base = temporary_support.make_directory(self.addCleanup, prefix="pipeline-steps-")
         self.parts = self.base / "shared"
         for folder in PART_FOLDERS:
@@ -194,6 +195,17 @@ class PipelineStepShellTests(unittest.TestCase):
         self.assertFalse(plan["parts"]["python-test"]["run"], "the dispatched commit changes only the readme against its parent")
 
     # --- the tool installation and the Gitleaks step --------------------------------------------------------------
+
+    def test_the_first_hygiene_step_finds_the_part_folders_beside_its_own_and_keeps_the_push_lookup_for_the_scan(self) -> None:
+        self.commit({"README.md": "A consumer.\n"})
+        lookup = json.dumps({"case": "own"})
+        ran, found = self.run_step("repository-hygiene", "resources", {"github": {"action_path": str(self.parts / "hygiene-checks")}, "inputs": {"push-lookup": lookup}})
+        self.assertEqual(0, ran.returncode, ran.stdout + ran.stderr)
+        self.assertEqual((str(self.parts / "repository-hygiene"), str(self.parts / "publication-checks")), (found["path"], found["conventions-path"]))
+        self.assertRegex(found["node-version"], r"^\d+\.\d+\.\d+$")
+        self.assertEqual({"case": "own"}, json.loads((self.runner_temp / "hygiene-push-lookup.json").read_text(encoding="utf-8")))
+        scan = next(step for step in hygiene_check_steps() if step["id"] == "gitleaks")
+        self.assertIn('push|repository_dispatch) set -- --lookup "$RUNNER_TEMP/hygiene-push-lookup.json" ;;', scan["run"])
 
     def install(self, **changes: str) -> subprocess.CompletedProcess[str]:
         context = {"steps": {"resources": self.loaded("repository-hygiene")}}
