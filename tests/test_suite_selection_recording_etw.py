@@ -105,6 +105,9 @@ class RecordedEventFileTests(unittest.TestCase):
                 self.assertTrue([line for line in events.splitlines() if "\tabsent\t" in line and cache in line.lower()
                                  and line.lower().endswith(".pyc")], record["name"])
 
+    def test_a_recording_of_the_hosted_runner_is_complete(self) -> None:
+        self.assertEqual(dict.fromkeys(ENTRIES), {item["entry"]: item["incomplete_recording"] for item in self.fixture.full_result()["entries"]})
+
     def test_reads_are_attributed_to_entry_files_by_process_id(self) -> None:
         # tests/copy.py and tests/worktree.py copy the fixture, and git reads every file of each copy, tests/no_copies.py
         # copies lib/, and tests/lookups.py imports scripts/tool.py; the other entry files read their own, and tests/stats.py
@@ -405,6 +408,131 @@ class WrittenRecording:
         (self.fixture.output / "events.tsv").write_text("".join("\t".join(line) + "\n" for line in lines), encoding="utf-8", newline="\n")
 
 
+# What tells the reported conditions apart.
+NO_START, AFTER_STOP, NO_READ = "no start", "stopped", "no read"
+
+
+class IncompleteRecordingTests(unittest.TestCase):
+    """What check reports of a recording that lost lines of a setup or an entry file, and what apply does with it. The
+    recording holds the setup ``tools``, which tests/b.py states, and three entry files, each with a root process of its
+    own that reads the entry file and the file under lib/ of its letter; process 900 is no unit's."""
+
+    ENTRIES = ("tests/a.py", "tests/b.py", "tests/c.py")
+
+    def lines(self, prefix: str) -> dict[str, list[tuple[str, ...]]]:
+        def unit(pid: str, launcher: str, *paths: str) -> list[tuple[str, ...]]:
+            return [(pid, launcher, "start", PYTHON), *((pid, launcher, "open", f"{prefix}\\{path}") for path in paths), (pid, launcher, "stop", "")]
+        return {"tools": unit("50", "5", "lib\\tools.txt"), "a": unit("100", "10", "tests\\a.py", "lib\\a.txt"),
+                "b": unit("200", "20", "tests\\b.py", "lib\\b.txt"), "c": unit("300", "30", "tests\\c.py", "lib\\c.txt")}
+
+    def recording(self, change=None, *, mode: str = "full", entry_selection: bool = True) -> WrittenRecording:
+        """A recording whose lines per unit ``change`` rewrites in place, with a stale path in each stored list."""
+        files = {**dict.fromkeys(self.ENTRIES, ""), **{f"lib/{name}.txt": "" for name in ("a", "b", "c", "tools", "stale")}}
+        stored = {entry: [entry, "lib/stale.txt", f"lib/{Path(entry).stem}.txt", "lib/tools.txt"] for entry in self.ENTRIES}
+        lists = ({"entry_selection": True, "paths": [], "entry_paths": stored, "entry_setups": {"tests/b.py": ["tools"]}} if entry_selection
+                 else {"paths": sorted({path for paths in stored.values() for path in paths}), "setups": ["tools"]})
+        recording = WrittenRecording(self.addCleanup, files, [suite("s", list(self.ENTRIES), **lists)], mode=mode)
+        recording.record.update(exit_code=0, skipped=0)
+        recording.unit("0-tools", "tools", 50, 5, ["python.exe", "setup.py"], kind="setup")
+        for index, entry in enumerate(self.ENTRIES, 1):
+            recording.unit(f"{index}-{Path(entry).stem}", entry, index * 100, index * 10, ["python.exe", entry])
+        lines = self.lines(recording.prefix)
+        if change is not None:
+            change(lines, recording.prefix)
+        recording.events([line for unit in lines.values() for line in unit])
+        return recording
+
+    # How a recording loses lines of tests/a.py or of the setup, the unit's name in the message and the condition it meets.
+    @staticmethod
+    def stop_first(lines: dict, prefix: str) -> None:
+        lines["a"] = [lines["a"][0], ("100", "10", "stop", ""), *(("100", "", *line[2:]) for line in lines["a"][1:-1])]
+
+    @staticmethod
+    def stop_halfway(lines: dict, prefix: str) -> None:
+        lines["a"] = [*lines["a"][:2], ("100", "10", "stop", ""), ("100", "", *lines["a"][2][2:])]
+
+    @staticmethod
+    def no_start_after_another_process(lines: dict, prefix: str) -> None:
+        lines["a"] = [("100", "900", "start", PYTHON), ("100", "900", "stop", ""), *(("100", "", *line[2:]) for line in lines["a"][1:])]
+
+    @staticmethod
+    def no_start(lines: dict, prefix: str) -> None:
+        del lines["a"][0]
+
+    @staticmethod
+    def no_read(lines: dict, prefix: str) -> None:
+        # No line reads a file of the checkout: a probe, opens of a directory and of the Git directory, and a read elsewhere.
+        lines["a"][1:-1] = [("100", "10", "absent", f"{prefix}\\lib\\gone.txt"), ("100", "10", "open", f"{prefix}\\lib"),
+                            ("100", "10", "open", f"{prefix}\\.git"), ("100", "10", "open", f"{prefix}\\.git\\config"),
+                            ("100", "10", "open", "\\Device\\HarddiskVolume999\\other.txt")]
+
+    @staticmethod
+    def setup_no_start(lines: dict, prefix: str) -> None:
+        del lines["tools"][0]
+
+    LOSSES = (("stop_first", "`s`: `tests/a.py`", AFTER_STOP), ("stop_halfway", "`s`: `tests/a.py`", AFTER_STOP),
+              ("no_start_after_another_process", "`s`: `tests/a.py`", NO_START), ("no_start", "`s`: `tests/a.py`", NO_START),
+              ("no_read", "`s`: `tests/a.py`", NO_READ), ("setup_no_start", "the setup `tools`", NO_START))
+
+    def test_an_incomplete_recording_fails_the_check_of_a_pull_request_run_and_names_the_unit_and_the_condition(self) -> None:
+        for loss, unit, reason in self.LOSSES:
+            with self.subTest(loss=loss):
+                fixture = self.recording(getattr(self, loss), mode="pull-request").fixture
+                checked = fixture.check()
+                self.assertEqual(2, checked.returncode, checked.stdout + checked.stderr)
+                [line] = [line for line in checked.stderr.splitlines() if "`" in line]
+                self.assertTrue(line.startswith(unit), line)
+                self.assertIn(reason, line)
+                self.assertFalse((fixture.output / "additions.json").exists())
+
+    def test_a_full_recording_marks_only_the_incomplete_entry_files_and_warns(self) -> None:
+        for loss, _, reason in self.LOSSES:
+            with self.subTest(loss=loss):
+                incomplete = "tests/b.py" if loss == "setup_no_start" else "tests/a.py"
+                fixture = self.recording(getattr(self, loss)).fixture
+                with mock.patch.dict(os.environ, {"GITHUB_ACTIONS": "true"}):
+                    checked = fixture.check()
+                self.assertEqual(0, checked.returncode, checked.stdout + checked.stderr)
+                reasons = {item["entry"]: item["incomplete_recording"] for item in fixture.full_result()["entries"]}
+                self.assertEqual([incomplete], [entry for entry, stated in reasons.items() if stated is not None])
+                self.assertIn(reason, reasons[incomplete])
+                [warning] = [line for line in checked.stdout.splitlines() if line.startswith("::warning::")]
+                self.assertIn(f"`s`: `{incomplete}`", warning)
+                self.assertIn(reason, warning)
+
+    def test_apply_removes_nothing_for_an_incomplete_entry_file_and_replaces_the_lists_of_the_others(self) -> None:
+        fixture = self.recording(self.stop_first).fixture
+        self.assertEqual(0, fixture.check().returncode)
+        applied = fixture.apply(fixture.output / "full-recording.json")
+        self.assertEqual(0, applied.returncode, applied.stderr)
+        self.assertEqual({"tests/a.py": ["lib/a.txt", "lib/stale.txt", "lib/tools.txt", "tests/a.py"],
+                          "tests/b.py": ["lib/b.txt", "lib/tools.txt", "tests/b.py"], "tests/c.py": ["lib/c.txt", "tests/c.py"]},
+                         fixture.suite("s")["entry_paths"])
+        [line] = [line for line in applied.stdout.splitlines() if "tests/a.py" in line]
+        self.assertIn(AFTER_STOP, line)
+
+    def test_apply_removes_nothing_from_a_suite_selected_as_a_whole_with_an_incomplete_entry_file(self) -> None:
+        for change, stale in ((None, False), (self.stop_first, True)):
+            with self.subTest(incomplete=stale):
+                fixture = self.recording(change, entry_selection=False).fixture
+                self.assertEqual(0, fixture.check().returncode)
+                before = set(fixture.suite("s")["paths"])
+                applied = fixture.apply(fixture.output / "full-recording.json")
+                self.assertEqual(0, applied.returncode, applied.stderr)
+                self.assertEqual(before if stale else before - {"lib/stale.txt"}, set(fixture.suite("s")["paths"]))
+
+    def test_a_process_id_that_returns_for_another_process_with_its_own_start_leaves_the_recording_complete(self) -> None:
+        def reused(lines: dict, prefix: str) -> None:
+            other = [("100", "900", "start", PYTHON), ("100", "900", "open", f"{prefix}\\lib\\b.txt"), ("100", "900", "stop", "")]
+            lines["a"] = [*other, *lines["a"], *other]
+
+        fixture = self.recording(reused).fixture
+        checked = fixture.check()
+        self.assertEqual(0, checked.returncode, checked.stdout + checked.stderr)
+        self.assertEqual([None, None, None], [item["incomplete_recording"] for item in fixture.full_result()["entries"]])
+        self.assertEqual(["lib/a.txt", "tests/a.py"], fixture.reads_of("tests/a.py")["paths"])
+
+
 class ToolchainProbeTests(unittest.TestCase):
     """The probe rules of the .NET SDK on a written neutral event file, whose Kernel-File session sees no attribute
     query, so that the configuration probes of a dotnet process are missing from it."""
@@ -455,7 +583,8 @@ class ToolchainProbeTests(unittest.TestCase):
                 recording = WrittenRecording(self.addCleanup, {"tests/probe.py": ""}, [suite("probe", ["tests/probe.py"], os="windows",
                                              paths=["tests/probe.py"], extra_existence_reads=extra)], mode="pull-request")
                 recording.unit("1-probe", "tests/probe.py", 100, 10, ["python.exe", "tests/probe.py"])
-                recording.events([("100", "10", "start", "C:\\Python\\python.exe"), ("100", "10", "absent", recording.prefix + "\\tools\\cache")])
+                recording.events([("100", "10", "start", "C:\\Python\\python.exe"), ("100", "10", "open", recording.prefix + "\\tests\\probe.py"),
+                                  ("100", "10", "absent", recording.prefix + "\\tools\\cache")])
                 checked = recording.fixture.check()
                 self.assertEqual(code, checked.returncode, checked.stdout + checked.stderr)
                 if code:

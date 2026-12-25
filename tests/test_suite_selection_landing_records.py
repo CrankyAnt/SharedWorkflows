@@ -90,14 +90,16 @@ class FullRecordingTests(LandingFixture):
         self.base = self.commit("a suite of two entry files", {"suites.json": json.dumps(SUITES | {"suites": [*SUITES["suites"], pair]}, indent=2) + "\n",
                                                                **{entry: entry + "\n" for entry in self.PAIR}})
 
-    def full_recording(self, commit: str, digests: dict[str, str], failing: Collection[str] = (), with_additions: Collection[str] = ()) -> tuple[int, bool]:
+    def full_recording(self, commit: str, digests: dict[str, str], failing: Collection[str] = (), with_additions: Collection[str] = (),
+                       incomplete: Collection[str] = ()) -> tuple[int, bool]:
         """Store what a full recording of ``commit`` passed: its run and whether it wrote a record."""
         run = next(self.run_ids)
         git(self.root, "checkout", "-q", "--detach", commit)
         results, output = self.root.parent / f"recording-{run}", self.root.parent / f"recording-{run}.txt"
         suites = json.loads((self.root / "suites.json").read_text(encoding="utf-8"))["suites"]
         for system in ("linux", "windows"):
-            entries = [{"suite": suite["name"], "entry": entry, "exit_code": 1 if entry in failing else 0, "additions": entry in with_additions}
+            entries = [{"suite": suite["name"], "entry": entry, "exit_code": 1 if entry in failing else 0, "additions": entry in with_additions,
+                        "incomplete_recording": "a reason" if entry in incomplete else None}
                        for suite in suites if suite.get("os", "linux") == system for entry in suite["entries"]]
             (results / system).mkdir(parents=True)
             (results / system / "full-recording.json").write_text(json.dumps({"kind": "full-recording", "suite_list": "suites.json", "entries": entries}),
@@ -120,6 +122,14 @@ class FullRecordingTests(LandingFixture):
         self.assertEqual(repeated, change.ran, "the digest that moved before the recording still selects every Linux unit")
         landing = self.land(first.commit, {"README.md": "read by no suite either\n"}, self.LINUX_MOVED)
         self.assertEqual(repeated, landing.ran)
+        self.assertIn(run, landing.reused.values())
+
+    def test_an_incomplete_recording_stores_no_pass_of_a_unit_with_that_entry_file(self) -> None:
+        first = self.passed_base()
+        run, stored = self.full_recording(first.commit, self.LINUX_MOVED, incomplete=[self.ADDED, self.PAIR[1]])
+        self.assertTrue(stored)
+        landing = self.land(first.commit, {"README.md": "read by no suite\n"}, self.LINUX_MOVED)
+        self.assertEqual(sorted([self.ADDED, *self.PAIR]), landing.ran)
         self.assertIn(run, landing.reused.values())
 
     def test_a_recording_that_finishes_after_a_newer_landing_adds_to_the_record_of_that_landing(self) -> None:

@@ -2273,6 +2273,7 @@ class Unit:
     record: dict
     reads: Reads
     writes: tuple[str, ...] = ()
+    incomplete: str | None = None  # why the recording lacks reads of the unit, None when it is complete
 
 
 def load_units(output: Path) -> list[dict]:
@@ -2323,18 +2324,78 @@ def classify_etw_units(output: Path, project: Checkout, records: list[dict], set
     # Paths under the recorded checkout map to the checked one; a Git directory outside it keeps its recorded form.
     project = replace(project, git_directories=(root + "/.git", *(dos_form(path) for path in settings.get("git_directories", ()))))
     paths = platform.WindowsPaths.of(settings, root, project.tracked | project.directories)
-    grouped = platform.attribute(platform.read_events(output / settings["events"]), records)
+    event_lines = platform.read_events(output / settings["events"])
+    grouped = platform.attribute(event_lines, records)
+    incomplete = platform.incomplete_roots(event_lines, records)
     units = []
     for record in records:
         unit_events = platform.windows_events(grouped[record["unit"]], record, paths)
         recording = UnitRecording(unit_events, dos_form(record["temporary"]), project, root, unit_lookups(output, record, paths.convert, by_thread=False))
+        reason = incomplete.get(record["unit"])
+        if reason is None and record["kind"] == "entry" and not reads_checkout(unit_events, project, root):
+            reason = "it holds no read of a file in the checkout"
         units.append(Unit(record, unit_reads(recording, recorded_windows_start(record, paths.convert), fold=True,
                                              memberships=unreported_node_memberships(recording, fold=True)),
-                          tuple(sorted({event.path for event in unit_events if event.kind == "write"}))))
+                          tuple(sorted({event.path for event in unit_events if event.kind == "write"})),
+                          reason))
     settings["etw_note"] = (f"Stopped the ETW session in {seconds:.2f} s (the consumer drained it in {drained} ms: {events} events, "
                             f"{lines} lines, none lost); parsed and classified the event file in {time.perf_counter() - started:.2f} s.")
     print(settings["etw_note"])
     return units
+
+
+def reads_checkout(events: list[Event], project: Checkout, root: str) -> bool:
+    """Whether an event reads a file of the checkout whose event paths start with ``root``. An open of a directory, or of
+    a path with a ``.git`` component, reads none."""
+    def names_file(relative: str) -> bool:
+        return relative in project.tracked or not (relative in project.directories or ".git" in relative.lower().split("/")
+                                                   or (project.root / relative).is_dir())
+
+    return any(event.kind == "read" and event.path.startswith(root + "/") and names_file(event.path[len(root) + 1:]) for event in events)
+
+
+def unit_name(suite_list: suite_selection.SuiteList, unit: Unit) -> str:
+    if unit.record["kind"] == "setup":
+        return f"the setup `{unit.record['name']}`"
+    return _format_unit(suite_of(suite_list, unit.record).name, unit.record["name"])
+
+
+def incomplete_entries(recorded: list[tuple[suite_selection.Suite, Unit, Reads]], units: list[Unit]) -> dict[tuple[str, str], str]:
+    """By suite and entry file, why its recording is incomplete: its own reason, or that of a setup that it states."""
+    setups = {unit.record["name"]: unit.incomplete for unit in units if unit.record["kind"] == "setup" and unit.incomplete is not None}
+    reasons = {}
+    for suite, unit, _ in recorded:
+        entry = unit.record["name"]
+        stated = next((f"its setup {setup} is incomplete: {setups[setup]}" for setup in suite.setups_of(entry) if setup in setups), None)
+        if (reason := unit.incomplete or stated) is not None:
+            reasons[(suite.name, entry)] = reason
+    return reasons
+
+
+def by_reason(incomplete: dict[tuple[str, str], str]) -> dict[str, list[str]]:
+    """The incomplete entry files, formatted, by the reason they share."""
+    grouped: dict[str, list[str]] = {}
+    for (suite, entry), reason in incomplete.items():
+        grouped.setdefault(reason, []).append(_format_unit(suite, entry))
+    return grouped
+
+
+def report_incomplete(incomplete: dict[tuple[str, str], str]) -> None:
+    """Print one line per reason with its incomplete entry files, on a runner also as a warning annotation."""
+    for reason, entries in by_reason(incomplete).items():
+        message = f"Incomplete recording of {', '.join(entries)}: {reason}"
+        print(message)
+        if os.environ.get("GITHUB_ACTIONS") == "true":
+            emit_warning(message)
+
+
+def incomplete_summary(incomplete: dict[tuple[str, str], str]) -> str:
+    if not incomplete:
+        return ""
+    lines = ["", "### Incomplete recordings", "", "These entry files keep their stored lists and get no stored pass.", "",
+             "| Entry file | Reason |", "| --- | --- |"]
+    lines += [f"| {entry} | {reason} |" for reason, entries in by_reason(incomplete).items() for entry in entries]
+    return "\n".join(lines) + "\n"
 
 
 def suite_of(suite_list: suite_selection.SuiteList, record: dict) -> suite_selection.Suite:
@@ -2578,12 +2639,20 @@ def run_check(options: argparse.Namespace) -> int:
     root = options.root.resolve()
     project = checkout(root)
     suite_list = suite_selection.resolve_entries(suite_selection.load_suite_list(options.suites), set(project.tracked), str(options.suites))
-    recorded = entry_reads(suite_list, classify_units(output, project, load_units(output), settings))
+    units = classify_units(output, project, load_units(output), settings)
+    recorded = entry_reads(suite_list, units)
+    lost = [unit for unit in units if unit.incomplete is not None]
+    if lost and settings["mode"] != "full":
+        raise RecordingError("the recording is incomplete, so a read outside the stored lists could stay unknown:\n"
+                             + "\n".join(f"{unit_name(suite_list, unit)}: {unit.incomplete}" for unit in lost))
+    incomplete = incomplete_entries(recorded, units)
+    # Ahead of the departures, whose annotations can use up the number that a step shows.
+    report_incomplete(incomplete)
     departures = write_departures(output, recorded, root, etw=settings["trace_set"] == "etw")
     report_departures(departures)
     list_path = suite_list_path(root, options.suites)
     if settings["mode"] == "full":
-        return write_full_result(options, output, list_path, suite_list, recorded, project.tracked, settings, departures)
+        return write_full_result(options, output, list_path, suite_list, recorded, project.tracked, settings, departures, incomplete)
     document = additions_document(list_path, suite_list, recorded, project.tracked)
     target = options.additions or output / "additions.json"
     target.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
@@ -2705,7 +2774,7 @@ def etw_summary(settings: dict) -> str:
 
 def write_full_result(options: argparse.Namespace, output: Path, list_path: str, suite_list: suite_selection.SuiteList,
                       recorded: list[tuple[suite_selection.Suite, Unit, Reads]], tracked: frozenset[str], settings: dict,
-                      departures: list[tuple[str, str]] = ()) -> int:
+                      departures: list[tuple[str, str]], incomplete: dict[tuple[str, str], str]) -> int:
     def has_additions(suite: suite_selection.Suite, entry: str, reads: Reads) -> bool:
         return not outside(reads, stored_lists(suite, entry, suite_list.always, tracked, suite_list.unit_lookups_map(suite, entry))).empty()
 
@@ -2714,6 +2783,7 @@ def write_full_result(options: argparse.Namespace, output: Path, list_path: str,
                 "entries": [{"suite": suite.name, "entry": unit.record["name"], **({"job": unit.record["job"]} if "job" in unit.record else {}),
                              "exit_code": unit.record["exit_code"], "skipped": unit.record["skipped"],
                              "deselected": unit.record.get("deselected", 0), "incomplete_report": unit.record.get("incomplete_report"),
+                             "incomplete_recording": incomplete.get((suite.name, unit.record["name"])),
                              "seconds": unit.record["seconds"], "additions": has_additions(suite, unit.record["name"], reads),
                              "reads": reads.document()}
                             for suite, unit, reads in recorded]}
@@ -2724,7 +2794,7 @@ def write_full_result(options: argparse.Namespace, output: Path, list_path: str,
         recorder = "a live Kernel-File ETW session" if "etw_note" in settings else "the wide trace set"
         with options.summary.open("a", encoding="utf-8") as handle:
             handle.write(f"## Full recording\n\nRecorded {len(recorded)} entry files under {recorder} into `{target.name}`.\n"
-                         + departures_summary(departures) + etw_summary(settings))
+                         + incomplete_summary(incomplete) + departures_summary(departures) + etw_summary(settings))
     if options.github_output is not None:
         with options.github_output.open("a", encoding="utf-8") as handle:
             handle.write(f"mode=full\nfile={target}\n")
@@ -3039,7 +3109,8 @@ def full_recording_problem(document: dict) -> str | None:
         return "job is no string"
     if not isinstance(document.get("entries"), list):
         return "entries is no list"
-    allowed = {"suite", "entry", "job", "exit_code", "skipped", "deselected", "incomplete_report", "seconds", "additions", "reads"}
+    allowed = {"suite", "entry", "job", "exit_code", "skipped", "deselected", "incomplete_report", "incomplete_recording", "seconds",
+               "additions", "reads"}
     for index, entry in enumerate(document["entries"]):
         if not isinstance(entry, dict):
             return f"entries[{index}] is no object"
@@ -3061,9 +3132,9 @@ def full_recording_problem(document: dict) -> str | None:
         deselected = entry.get("deselected", 0)
         if isinstance(deselected, bool) or not isinstance(deselected, int):
             return f"entries[{index}].deselected is no integer"
-        incomplete = entry.get("incomplete_report")
-        if incomplete is not None and not isinstance(incomplete, str):
-            return f"entries[{index}].incomplete_report is no string or null"
+        for name in ("incomplete_report", "incomplete_recording"):
+            if entry.get(name) is not None and not isinstance(entry[name], str):
+                return f"entries[{index}].{name} is no string or null"
         seconds = entry.get("seconds")
         if isinstance(seconds, bool) or not isinstance(seconds, (int, float)):
             return f"entries[{index}].seconds is no number"
@@ -3286,6 +3357,12 @@ def kept_reason(entry: dict | None) -> str | None:
     """Why a recording keeps an entry file's stored reads, or None when it may replace them."""
     if entry is None:
         return "it was not recorded"
+    incomplete = f"its recording is incomplete: {entry['incomplete_recording']}" if entry.get("incomplete_recording") else None
+    return "; ".join(reason for reason in (incomplete, unclean_report_reason(entry)) if reason is not None) or None
+
+
+def unclean_report_reason(entry: dict) -> str | None:
+    """Why an entry file's exit code or test report shows no clean run, or None when it does."""
     if entry.get("exit_code") != 0:
         return f"it exited with {entry.get('exit_code')}"
     if entry.get("skipped") is None:
@@ -3376,7 +3453,8 @@ def _unit_has_whole_tree(item: dict, entry: str | None) -> dict[str, bool]:
 def apply_full(documents: list[dict], raw: suite_selection.SuiteList, resolved: dict, items: dict, lookups: dict[str, list[str]],
                kept: dict[tuple[str, str], str], *, outcome: ApplyOutcome | None = None) -> list[str]:
     """Replace the lists of every recorded entry file that exited with 0 and whose test report in an accepted format
-    shows no skipped test, unless ``kept`` names it with a reason to keep its stored reads. The module lookups of a
+    shows no skipped test, unless its recording is incomplete or ``kept`` names it with a reason to keep its stored
+    reads. An incomplete recording gives no list to an entry file or suite without one. The module lookups of a
     directory become those of the recorded entry files, and keep the stored ones while an entry file whose lists stay
     looks up modules there. The duration estimate of each entry file that exited with 0 follows its corrected value as
     ``corrected_durations`` (whose speed factor uses clean entry files only) and ``new_estimate`` say, judged per entry
@@ -3430,6 +3508,10 @@ def apply_full(documents: list[dict], raw: suite_selection.SuiteList, resolved: 
             if missing_entries:
                 report.append(f"{name}: left without stored lists: partly recorded (missing {', '.join(missing_entries)})")
                 continue
+            incomplete = [(entry, reason) for entry in suite.entries if (reason := entries[(name, entry)].get("incomplete_recording"))]
+            if incomplete:
+                report += [f"{name}: left without stored lists: the recording of {entry} is incomplete: {reason}" for entry, reason in incomplete]
+                continue
             start_list(item, suite, suite.entries, set(suite.entries))
         reasons = {entry: kept_reason(result) for entry, result in recorded.items()}
         # What keeps a list: the reason of the recording, and for an entry file that ran clean, the reason ``kept`` gives.
@@ -3445,7 +3527,7 @@ def apply_full(documents: list[dict], raw: suite_selection.SuiteList, resolved: 
             item["entry_durations"] = durations
         if suite.entry_selection:
             for entry, result in recorded.items():
-                if result is None and suite.lacks_list(entry):
+                if suite.lacks_list(entry) and (result is None or result.get("incomplete_recording")):
                     report.append(f"{name}: left {entry} without a stored list: {list_reasons[entry]}")
                 elif result is None:
                     report.append(f"{name}: kept the list of {entry}: {list_reasons[entry]}")

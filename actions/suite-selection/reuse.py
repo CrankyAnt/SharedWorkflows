@@ -481,13 +481,14 @@ def store_default_branch(needs: dict, passed: set[tuple[str, str]], run_id: int,
 
 def read_recording(directory: Path) -> set[tuple[str, str]]:
     """The (suite, entry file) pairs that passed in a full recording with a clean recording check, from every
-    ``full-recording.json`` under the directory: the entry file exited with 0 and read nothing outside its stored lists."""
+    ``full-recording.json`` under the directory: the entry file exited with 0 and read nothing outside its stored lists,
+    and its recording is complete."""
     passed, other = set(), set()
     for path in sorted(directory.rglob("full-recording.json")):
         try:
             entries = json.loads(path.read_text(encoding="utf-8"))["entries"]
             for item in entries:
-                clean = item["exit_code"] == 0 and item.get("additions") is False
+                clean = item["exit_code"] == 0 and item.get("additions") is False and item.get("incomplete_recording") is None
                 (passed if clean else other).add((item["suite"], item["entry"]))
         except (OSError, ValueError, KeyError, TypeError) as error:
             raise RecordError(f"the result of the full recording {path} cannot be read: {error!r}") from error
