@@ -63,12 +63,12 @@
       ],
       "entry_durations": {
         "tests/test_ci_policy_action_pins.py": 0.71,
-        "tests/test_ci_policy_additions.py": 0.66,
+        "tests/test_ci_policy_additions.py": 0.86,
         "tests/test_ci_policy_auto_merge_caller.py": 0.66,
         "tests/test_ci_policy_automation.py": 1.33,
-        "tests/test_ci_policy_catalogue.py": 1.36,
+        "tests/test_ci_policy_catalogue.py": 1.8,
         "tests/test_ci_policy_entry_files.py": 0.86,
-        "tests/test_ci_policy_etw_consumer.py": 0.9,
+        "tests/test_ci_policy_etw_consumer.py": 0.58,
         "tests/test_ci_policy_fixed_callers.py": 0.75,
         "tests/test_ci_policy_full_recording.py": 0.71,
         "tests/test_ci_policy_hygiene_caller.py": 0.68,
@@ -85,13 +85,13 @@
         "tests/test_ci_policy_python_language_step.py": 0.77,
         "tests/test_ci_policy_python_tests_caller.py": 0.53,
         "tests/test_ci_policy_recording_action.py": 0.41,
-        "tests/test_ci_policy_release.py": 0.77,
+        "tests/test_ci_policy_release.py": 0.97,
         "tests/test_ci_policy_reuse.py": 0.87,
         "tests/test_ci_policy_shared_surface.py": 3.25,
         "tests/test_ci_policy_suite_jobs.py": 1.52,
         "tests/test_ci_policy_sync.py": 1.39,
-        "tests/test_ci_policy_temporary_files.py": 2.57,
-        "tests/test_ci_policy_tool_pins.py": 0.63,
+        "tests/test_ci_policy_temporary_files.py": 3.52,
+        "tests/test_ci_policy_tool_pins.py": 0.84,
         "tests/test_ci_policy_zizmor.py": 0.61
       },
       "entry_selection": true,
@@ -248,6 +248,7 @@
         "tests/consumer_checks_fixtures.py",
         "tests/consumer_kit_support.py",
         "tests/dependabot_auto_merge_source.py",
+        "tests/dotnet_support.py",
         "tests/fixtures/python_tests/pyproject.toml",
         "tests/fixtures/python_tests/tests/test_greeting.py",
         "tests/hygiene_fixtures.py",
@@ -989,6 +990,7 @@
           "tests/consumer_checks_fixtures.py",
           "tests/consumer_kit_support.py",
           "tests/dependabot_auto_merge_source.py",
+          "tests/dotnet_support.py",
           "tests/hygiene_fixtures.py",
           "tests/hygiene_process.py",
           "tests/hygiene_v1_promotion_support.py",
@@ -23355,23 +23357,23 @@
       "entry_durations": {
         "tests/test_pipeline_automation_invocations.py": 2.17,
         "tests/test_pipeline_callers.py": 6.48,
-        "tests/test_pipeline_custom.py": 6.55,
+        "tests/test_pipeline_custom.py": 4.79,
         "tests/test_pipeline_dependabot.py": 6.07,
         "tests/test_pipeline_fs25_testrunner.py": 4.08,
         "tests/test_pipeline_issue_title.py": 11.14,
         "tests/test_pipeline_nexus_release.py": 11.19,
         "tests/test_pipeline_part_reuse.py": 73.53,
         "tests/test_pipeline_parts.py": 33.32,
-        "tests/test_pipeline_plan.py": 89.08,
+        "tests/test_pipeline_plan.py": 56.2,
         "tests/test_pipeline_powershell_test_job.py": 19.58,
         "tests/test_pipeline_red_base.py": 6.4,
         "tests/test_pipeline_register.py": 12.38,
-        "tests/test_pipeline_release.py": 94.28,
+        "tests/test_pipeline_release.py": 70.69,
         "tests/test_pipeline_release_local_submission.py": 7.11,
         "tests/test_pipeline_schema.py": 9.75,
         "tests/test_pipeline_steps_shell.py": 13.06,
         "tests/test_pipeline_verdict.py": 4.88,
-        "tests/test_pipeline_workflow.py": 14.47
+        "tests/test_pipeline_workflow.py": 18.9
       },
       "entry_selection": true,
       "paths": [
@@ -30793,6 +30795,7 @@
       "paths": [
         "actions/dotnet-build/dotnet_build.py",
         "actions/dotnet-test/msbuild.py",
+        "tests/dotnet_support.py",
         "tests/temporary_support.py",
         "tests/test_dotnet_build.py"
       ],
@@ -30843,6 +30846,22 @@
         },
         {
           "path": "tests/__init__.so",
+          "kind": "any"
+        },
+        {
+          "path": "tests/dotnet_support",
+          "kind": "directory"
+        },
+        {
+          "path": "tests/dotnet_support.abi3.so",
+          "kind": "any"
+        },
+        {
+          "path": "tests/dotnet_support.cpython-313-x86_64-linux-gnu.so",
+          "kind": "any"
+        },
+        {
+          "path": "tests/dotnet_support.so",
           "kind": "any"
         },
         {
@@ -30905,11 +30924,12 @@
         "python"
       ],
       "entry_durations": {
-        "tests/test_dotnet_test.py": 6.63
+        "tests/test_dotnet_test.py": 14.14
       },
       "paths": [
         "actions/dotnet-test/dotnet_test.py",
         "actions/dotnet-test/msbuild.py",
+        "tests/dotnet_support.py",
         "tests/temporary_support.py",
         "tests/test_dotnet_test.py"
       ],
@@ -30956,6 +30976,22 @@
         },
         {
           "path": "tests/__init__.so",
+          "kind": "any"
+        },
+        {
+          "path": "tests/dotnet_support",
+          "kind": "directory"
+        },
+        {
+          "path": "tests/dotnet_support.abi3.so",
+          "kind": "any"
+        },
+        {
+          "path": "tests/dotnet_support.cpython-313-x86_64-linux-gnu.so",
+          "kind": "any"
+        },
+        {
+          "path": "tests/dotnet_support.so",
           "kind": "any"
         },
         {

@@ -498,17 +498,21 @@ jobs:
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: ${{ matrix.project['sdk-version'] }}
+      - name: Create the NuGet package folder, which projects without packages leave out and the cache cannot save when absent
+        shell: bash
+        run: mkdir -p "$RUNNER_TEMP/nuget-packages"
       - name: Restore cached NuGet packages
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/nuget-packages
-          key: nuget-${{ runner.os }}-${{ matrix.project['sdk-version'] }}-${{ hashFiles('**/packages.lock.json', '**/Directory.Packages.props', '**/*.csproj', '**/*.fsproj', '**/*.vbproj') }}
+          key: nuget-${{ runner.os }}-${{ matrix.project['sdk-version'] }}-${{ hashFiles(matrix.project['project']) }}-${{ hashFiles('**/packages.lock.json', '**/Directory.Packages.props', '**/*.csproj', '**/*.fsproj', '**/*.vbproj') }}
           restore-keys: nuget-${{ runner.os }}-${{ matrix.project['sdk-version'] }}-
       - name: Build the project and run its tests
         uses: $/actions/dotnet-test
         env:
           NUGET_PACKAGES: ${{ runner.temp }}/nuget-packages
         with:
+          sdk-version: ${{ matrix.project['sdk-version'] }}
           project: ${{ matrix.project['project'] }}
           configuration: ${{ matrix.project['configuration'] }}
           msbuild-properties: ${{ matrix.project['msbuild-properties'] && toJSON(matrix.project['msbuild-properties']) || '' }}

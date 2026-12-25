@@ -159,7 +159,7 @@
                 ],
                 "properties": {
                   "sdk-version": {
-                    "description": "The .NET SDK version that actions/setup-dotnet installs.",
+                    "description": "The .NET SDK version that actions/setup-dotnet installs and that builds and tests the project. The job fails when a global.json at or above the project selects another SDK.",
                     "$ref": "#/$defs/dotnet-sdk-version"
                   },
                   "project": {
@@ -167,7 +167,7 @@
                     "$ref": "#/$defs/relative-path"
                   },
                   "configuration": {
-                    "description": "The MSBuild configuration used to build the project and run its tests, such as Release or a configuration defined by the project. Without it, the project or SDK supplies the default.",
+                    "description": "The MSBuild configuration used to build the project and run its tests, such as Release or a configuration defined by the project, as one literal value. Without it, the project or SDK supplies the default.",
                     "type": "string",
                     "minLength": 1,
                     "pattern": "\\S"

@@ -27,7 +27,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -38,14 +37,7 @@ from pathlib import Path
 from typing import Iterator
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "dotnet-test"))
-from msbuild import ENVIRONMENT, is_repository_file, property_options, run  # noqa: E402
-
-# A string of a global.json, which is kept, or a comment, which is not: the file is JSON with comments.
-JSON_STRING_OR_COMMENT = re.compile(r'("(?:\\.|[^"\\])*")|//[^\n]*|/\*.*?\*/', re.DOTALL)
-
-
-class NotBuilt(Exception):
-    """A project that the script cannot build; the message says why."""
+from msbuild import NotBuilt, Sdk, ask, is_repository_file, matching_sdk, property_options, run  # noqa: E402
 
 
 @dataclass(frozen=True)
@@ -71,76 +63,17 @@ def read_projects(raw: str) -> list[Project]:
         raise ValueError("projects must be a JSON list of objects") from problem
     if not isinstance(items, list) or not items or not all(isinstance(item, dict) and isinstance(item.get("project"), str) for item in items):
         raise ValueError("projects must be a JSON list of objects that each name a project")
-    projects = []
-    for item in items:
-        configuration = item.get("configuration", "")
-        properties = property_options(item.get("msbuild-properties", {}), configuration)
-        projects.append(Project(item["project"], [*(property_options({"Configuration": configuration}, "") if configuration else []), *properties]))
-    return projects
-
-
-def sdk_pattern(sdk_version: str) -> re.Pattern[str]:
-    """The SDK versions that ``sdk-version`` names; a version with a wildcard names previews too, as its installer does."""
-    if "x" not in sdk_version:
-        return re.compile(re.escape(sdk_version))
-    band = sdk_version.removesuffix("xx")
-    if band != sdk_version:
-        return re.compile(re.escape(band) + r"\d\d(-.+)?")
-    major_or_minor = re.escape(sdk_version.removesuffix("x"))
-    return re.compile(major_or_minor + (r"\d+(-.+)?" if sdk_version.count(".") == 2 else r"\d+\.\d+(-.+)?"))
-
-
-def sdk_order(version: str) -> tuple[list[int], bool, list[tuple[int, str]]]:
-    """Sorts SDK versions: a preview before its release, and the numbers of a preview as numbers."""
-    release, _, preview = version.partition("-")
-    return [int(number) for number in release.split(".")], not preview, [(int(item), "") if item.isdigit() else (sys.maxsize, item) for item in preview.split(".")]
-
-
-def ask(dotnet: str, option: str, directory: Path) -> str | None:
-    """What ``dotnet`` prints for an option about its SDKs, or None when it fails, as it does when the SDK that a
-    ``global.json`` requires is not installed."""
-    completed = subprocess.run([dotnet, option], cwd=directory, env={**os.environ, **ENVIRONMENT}, capture_output=True, text=True, check=False)
-    return completed.stdout.strip() if completed.returncode == 0 else None
-
-
-def stated_sdk(root: Path, folder: Path) -> tuple[str, str] | None:
-    """The nearest ``global.json`` from ``folder`` up to the root with the SDK version it states, or None when that file
-    states none or there is no such file."""
-    for directory in (folder, *folder.parents):
-        file = directory / "global.json"
-        if file.is_file():
-            name = file.relative_to(root).as_posix()
-            try:
-                document = json.loads(JSON_STRING_OR_COMMENT.sub(lambda match: match[1] or "", file.read_text(encoding="utf-8-sig")))
-            except ValueError as problem:
-                raise NotBuilt(f"{name} cannot be read: {problem}") from problem
-            sdk = document.get("sdk") if isinstance(document, dict) else None
-            version = sdk.get("version") if isinstance(sdk, dict) else None
-            return (name, version) if isinstance(version, str) else None
-        if directory == root:
-            break
-    return None
+    return [Project(item["project"], property_options(item.get("msbuild-properties", {}), item.get("configuration", ""))) for item in items]
 
 
 @contextmanager
-def sdk_directory(dotnet: str, root: Path, folder: Path, sdk_version: str) -> Iterator[Path]:
-    """A directory in which ``dotnet`` runs an SDK that matches ``sdk_version`` for a project in ``folder``."""
-    pattern = sdk_pattern(sdk_version)
-    selected = ask(dotnet, "--version", folder)
-    if selected is not None and pattern.fullmatch(selected):
+def sdk_directory(folder: Path, sdk: Sdk) -> Iterator[Path]:
+    """A directory in which ``dotnet`` runs ``sdk`` for a project in ``folder``."""
+    if sdk.selected:
         yield folder
         return
-    stated = stated_sdk(root, folder)
-    if stated is not None:
-        name, version = stated
-        choice = f"requires the .NET SDK {version}, which is not installed" if selected is None else f"selects the .NET SDK {selected}"
-        raise NotBuilt(f"{name} {choice}, and sdk-version names {sdk_version}")
     with tempfile.TemporaryDirectory(prefix="dotnet-build-sdk-", dir=os.environ.get("RUNNER_TEMP") or None, ignore_cleanup_errors=True) as directory:
-        installed = [line.split()[0] for line in (ask(dotnet, "--list-sdks", Path(directory)) or "").splitlines() if line.strip()]
-        matching = [version for version in installed if pattern.fullmatch(version)]
-        if not matching:
-            raise NotBuilt(f"no installed .NET SDK matches sdk-version {sdk_version} (installed: {', '.join(installed) or 'none'})")
-        pin = {"sdk": {"version": max(matching, key=sdk_order), "rollForward": "disable"}}
+        pin = {"sdk": {"version": sdk.version, "rollForward": "disable"}}
         (Path(directory) / "global.json").write_text(json.dumps(pin), encoding="utf-8")
         yield Path(directory)
 
@@ -156,7 +89,7 @@ def build(dotnet: str, root: Path, project: Project, sdk_version: str) -> str | 
     if not is_repository_file(root, project.path):
         return f"the project {project.path} is no file of the repository"
     file = root / project.path
-    with sdk_directory(dotnet, root, file.parent, sdk_version) as directory:
+    with sdk_directory(file.parent, matching_sdk(dotnet, root, file.parent, sdk_version)) as directory:
         print(f"Building {project.label} with the .NET SDK {ask(dotnet, '--version', directory)}.", flush=True)
         # A worker process of MSBuild that outlives its build keeps files of the checkout open on Windows.
         code = run(dotnet, ["build", str(file), *project.options], directory, MSBUILDDISABLENODEREUSE="1")
