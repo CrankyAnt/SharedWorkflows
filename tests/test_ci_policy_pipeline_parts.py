@@ -214,7 +214,7 @@ class PartJobTests(unittest.TestCase):
         self.assertIn("steps.install.outcome == 'success'", tests["if"], "a failed installation skips the tests, a failed language step does not")
 
     def test_dotnet_build_installs_the_sdk_of_its_group_and_builds_all_projects_of_the_group_in_one_step(self) -> None:
-        checkout, setup, cache, step = self.steps(DOTNET_BUILD)
+        checkout, setup, _, cache, step = self.steps(DOTNET_BUILD)
         self.assertRegex(setup["uses"], r"^actions/setup-dotnet@[0-9a-f]{40}$")
         self.assertEqual({"dotnet-version": f"${{{{ {value('sdk-version', 'job')} }}}}"}, setup["with"])
         self.assertEqual({"sdk-version": f"${{{{ {value('sdk-version', 'job')} }}}}", "projects": f"${{{{ toJSON({value('projects', 'job')}) }}}}"}, step["with"])

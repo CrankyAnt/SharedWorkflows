@@ -7,6 +7,8 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <IsPackable>false</IsPackable>
+    <!-- The SDK derives a compilation symbol from the configuration, and the second item's name is no valid symbol. -->
+    <DisableImplicitConfigurationDefines>true</DisableImplicitConfigurationDefines>
   </PropertyGroup>
 
   <!-- The build itself checks what the part promises, since the part runs neither a test nor the program. -->
