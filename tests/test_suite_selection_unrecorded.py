@@ -197,11 +197,13 @@ class UnrecordedInputTests(UnrecordedFixture):
                                          "--json-output", str(output)])
         self.assertEqual(code, 0)
         values = dict(line.split("=", 1) for line in output.read_text(encoding="utf-8").splitlines())
+        self.ignore_rules = values["ignore-rules"]
         return json.loads(values["units"]), json.loads(values["reused"])
 
     def store_all(self, units: dict, record: Path, run: int) -> None:
         needs = self.root.parent / "needs.json"
-        needs.write_text(json.dumps({"select": {"result": "success", "outputs": {"units": json.dumps(units), "reused": "{}"}}}), encoding="utf-8")
+        needs.write_text(json.dumps({"select": {"result": "success", "outputs": {"units": json.dumps(units), "reused": "{}",
+                                                                                   "ignore-rules": self.ignore_rules}}}), encoding="utf-8")
         passed = self.root.parent / f"passed-{run}"
         passed.mkdir()
         (passed / "passed.json").write_text(json.dumps([{"suite": unit["suite"], "entry": entry} for unit in units.values()

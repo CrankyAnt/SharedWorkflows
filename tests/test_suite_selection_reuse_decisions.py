@@ -192,22 +192,68 @@ class ReuseTests(FixtureRepository):
         second = self.head({".github/workflows/validate.yml": workflow.replace("unittest tests", "unittest -v -b tests")})
         self.assertEqual(json.loads(self.select_head(second, *arguments)["suites"])["main-only"], "run")
 
-    def test_the_key_holds_the_tracked_gitignore_files_and_the_tracked_paths_that_they_match(self) -> None:
-        runs = lambda outputs: sorted(name for name, result in json.loads(outputs["suites"]).items() if result == "run")
+    IGNORES = {".gitignore": "*.log\n!keep.log\nbuild/\ndist/\n", "docs/.gitignore": "draft-*\n", "docs/page.md": "page\n", "gone.txt": "gone\n",
+               "old.log": "tracked although ignored\n", "keep.log": "kept\n"}
+    # Each change of the ignore files above, None for a file that it deletes, and whether it can reveal or hide a file.
+    IGNORE_CHANGES = {
+        "a pattern added at the end": ({".gitignore": "*.log\n!keep.log\nbuild/\ndist/\nout/\n"}, False),
+        "a pattern added before the others": ({".gitignore": "out/\n*.log\n!keep.log\nbuild/\ndist/\n"}, False),
+        "a comment and an empty line": ({".gitignore": "# logs\n*.log\n!keep.log\n\nbuild/\ndist/\n"}, False),
+        "a new nested file": ({"src/.gitignore": "*.tmp\n"}, False),
+        "a nested pattern that matches a name of another folder": ({"docs/.gitignore": "draft-*\nfeature.py\n"}, False),
+        "a pattern removed": ({".gitignore": "*.log\n!keep.log\nbuild/\n"}, True),
+        "a pattern replaced": ({".gitignore": "*.log\n!keep.log\nbuild/\nout/\n"}, True),
+        "an ignore file removed": ({"docs/.gitignore": None}, True),
+        "a negation removed": ({".gitignore": "*.log\nbuild/\ndist/\n"}, True),
+        "a negation added": ({".gitignore": "*.log\n!keep.log\nbuild/\ndist/\n!dist/\n"}, True),
+        "patterns in another order": ({".gitignore": "!keep.log\n*.log\nbuild/\ndist/\n"}, True),
+        "a pattern after a negation that hides its file again": ({".gitignore": "*.log\n!keep.log\nbuild/\ndist/\nkeep.*\n"}, True),
+        "a pattern that matches a tracked file": ({".gitignore": "*.log\n!keep.log\nbuild/\ndist/\nother.py\n"}, True),
+        "a pattern that matches a tracked folder": ({".gitignore": "*.log\n!keep.log\nbuild/\ndist/\ndocs/\n"}, True),
+        "a pattern that matches a tracked folder in another case": ({".gitignore": "*.log\n!keep.log\nbuild/\ndist/\nDOCS/\n"}, True),
+        "a nested pattern that matches a tracked file": ({"src/.gitignore": "/other.py\n"}, True),
+        "a pattern that matches a file which the change deletes": ({".gitignore": "*.log\n!keep.log\nbuild/\ndist/\ngone.txt\n", "gone.txt": None}, True),
+        "a tracked file added that the rules match": ({"new.log": "forced\n"}, True),
+        "a tracked file deleted that the rules match": ({"old.log": None}, False),
+    }
+
+    def ignoring_base(self) -> None:
+        """Start from the ignore files and tracked files of ``IGNORES``."""
+        git(self.root, "checkout", "-q", self.base)
+        force_add(self.root, self.IGNORES)
+        self.base = self.head({})
+
+    def ignore_change(self, files: dict[str, str | None]) -> str:
+        force_add(self.root, {path: text for path, text in files.items() if text is not None})
+        for path in (path for path, text in files.items() if text is None):
+            git(self.root, "rm", "-q", path)
+        return self.head({})
+
+    def test_the_selection_and_the_takeover_of_a_pass_judge_every_change_of_the_ignore_rules_alike(self) -> None:
+        self.ignoring_base()
         every = ["both", "main-only", "per-entry", "pr-only", "windows"]
-        for label, first, later in (
-                ("a tracked .gitignore file", {".gitignore": "*.tmp\n"}, {".gitignore": "*.tmp\n*.out\n"}),
-                ("a tracked path that the rules match", {".gitignore": "*.tmp\n", "notes.tmp": "first\n"}, {"notes.tmp": "second\n"})):
-            with self.subTest(part=label):
-                git(self.root, "checkout", "-q", self.base)
+        first = self.first_head_passes()
+        for label, (change, affects) in self.IGNORE_CHANGES.items():
+            with self.subTest(change=label):
+                git(self.root, "checkout", "-q", first)
+                later = self.ignore_change(change)
+                alone, _, _ = self.select("--base", first, "--head", later, "--compare", "direct", *self.LABELS)
+                self.assertEqual(every if affects else [], self.runs(alone), "what the change selects")
+                since_base = self.select_head(later)
+                self.assertEqual(every if affects else [], self.runs(since_base), "what runs after the takeover")
+                self.assertEqual([] if affects else [9001] * 4, list(json.loads(since_base["reused"]).values()), "what it takes over")
+
+    def test_the_passes_under_a_changed_ignore_file_are_taken_over_while_that_file_stays(self) -> None:
+        self.ignoring_base()
+        everything = [*self.ALL, ("main-only", "tests/test_main.py"), ("per-entry", "tests/test_two.py")]
+        for label in ("a pattern removed", "a tracked file added that the rules match"):
+            with self.subTest(change=label):
                 self.record.unlink(missing_ok=True)
-                force_add(self.root, first)
-                outputs = self.select_head(self.head({}))
-                self.assertEqual(every, runs(outputs))
-                self.assertTrue(self.store(outputs, self.ALL + [("main-only", "tests/test_main.py")], 9010))
-                outputs = self.select_head(self.head(later))
-                self.assertEqual(every, runs(outputs), "the change still runs every unit")
-                self.assertEqual({}, json.loads(outputs["reused"]), "and reuses no result")
+                git(self.root, "checkout", "-q", self.base)
+                self.assertTrue(self.store(self.select_head(self.ignore_change(self.IGNORE_CHANGES[label][0])), everything, 9050))
+                outputs = self.select_head(self.head({"README.md": "a change no suite reads\n"}))
+                self.assertEqual([], self.runs(outputs))
+                self.assertEqual([9050] * 6, list(json.loads(outputs["reused"]).values()))
 
     def test_the_key_holds_the_names_that_carry_a_module_lookup_in_each_lookup_directory(self) -> None:
         suites = json.loads(json.dumps(SUITES))

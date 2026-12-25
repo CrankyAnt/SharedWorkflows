@@ -123,7 +123,7 @@ class SelectionStepTests(unittest.TestCase):
         self.assertEqual("tested-state", upload_state["with"]["name"])
 
     def test_the_plan_outputs_carry_the_units_and_the_reused_results(self) -> None:
-        for output in ("units", "reused", "reused-units"):
+        for output in ("units", "reused", "reused-units", "ignore-rules"):
             with self.subTest(output=output):
                 self.assertEqual(f"${{{{ steps.select.outputs.{output} }}}}", self.outputs.get(output))
 

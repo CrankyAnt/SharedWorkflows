@@ -599,7 +599,7 @@ class GlobEntrySelectionTests(FixtureTemplateTests):
         suite_list = suite_selection.resolve_entries(suite_selection.parse_suite_list(json.dumps(self.SUITES)), set(files))
         selection = suite_selection.every_suite(suite_list, "test")
         self.assertEqual(selection.decisions[0].entries, ("tests/test_a.py", "tests/test_b.py", "tests/test_new.py"))
-        units = suite_selection.reuse_units(selection, suite_list, reuse.Tree(files, suite_selection.matches), {}, {}, ignore_content={})
+        units = suite_selection.reuse_units(selection, suite_list, reuse.Tree(files, suite_selection.matches), {}, {})
         self.assertEqual([(unit.entries, unit.unlisted) for unit in units],
                          [(("tests/test_a.py",), False), (("tests/test_b.py",), False), (("tests/test_new.py",), True)],
                          "the file without a list has no key and stands under its name")

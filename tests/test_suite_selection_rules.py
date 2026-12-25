@@ -374,7 +374,7 @@ class BackslashExistenceSelectionTests(unittest.TestCase):
 
                 def keys(files: dict[str, str]) -> list[str]:
                     tree = reuse.Tree(files, suite_selection.matches)
-                    return [unit.key for unit in suite_selection.reuse_units(selection, suite_list, tree, {}, {}, ignore_content={})
+                    return [unit.key for unit in suite_selection.reuse_units(selection, suite_list, tree, {}, {})
                             if unit.decision.suite == "probes"]
 
                 for added, changes_key in changes.items():
@@ -552,8 +552,8 @@ class GlobMembershipModeTests(TemplateRepoTests):
 
 
 class IgnoreRuleSelectionTests(TemplateRepoTests):
-    """A change to the tracked .gitignore files, or an added path that the head commit's ignore rules match, runs every
-    unit; only the tracked .gitignore files decide, matched case-sensitively."""
+    """A change to the tracked .gitignore files that can reveal or hide a file, or an added path that the head commit's
+    ignore rules match, runs every unit; only the tracked .gitignore files decide."""
 
     EVERY = {"reads": "run", "each": "run"}
 
@@ -588,10 +588,10 @@ class IgnoreRuleSelectionTests(TemplateRepoTests):
         git(self.root, "commit", "-q", "-m", "change")
         return self.select("--base", self.base, "--head", git(self.root, "rev-parse", "HEAD"), "--compare", "direct")
 
-    def test_a_change_that_adds_removes_or_changes_a_tracked_gitignore_file_runs_every_unit(self) -> None:
+    def test_a_change_of_a_tracked_gitignore_file_that_can_reveal_or_hide_a_file_runs_every_unit(self) -> None:
         for label, change, ignore_file in (
                 ("changed", lambda: force_add(self.root, {".gitignore": "*.log\n"}), ".gitignore"),
-                ("added", lambda: force_add(self.root, {"src/.gitignore": "*.tmp\n"}), "src/.gitignore"),
+                ("added", lambda: force_add(self.root, {"src/.gitignore": "*.py\n"}), "src/.gitignore"),
                 ("removed", lambda: git(self.root, "rm", "-q", "docs/.gitignore"), "docs/.gitignore")):
             with self.subTest(change=label):
                 change()
@@ -599,6 +599,13 @@ class IgnoreRuleSelectionTests(TemplateRepoTests):
                     self.assertEqual(self.EVERY, decisions, mode)
                     self.assertIn(f"every suite runs: the tracked ignore file `{ignore_file}` changed", printed, mode)
                     self.assertIn("each: run", printed)
+                git(self.root, "reset", "-q", "--hard", self.base)
+
+    def test_an_added_pattern_that_matches_no_tracked_path_runs_only_the_units_that_read_the_ignore_file(self) -> None:
+        for path, text, reads in ((".gitignore", "*.log\n!keep.log\nbuild/\n/cache\nout/\n", "skip"), ("src/.gitignore", "*.tmp\n", "run")):
+            with self.subTest(ignore_file=path):
+                force_add(self.root, {path: text})
+                self.assertEqual({"reads": reads, "each": "skip"}, self.committed()[0])
                 git(self.root, "reset", "-q", "--hard", self.base)
 
     def test_an_added_path_that_the_ignore_rules_of_the_head_commit_match_runs_every_unit(self) -> None:

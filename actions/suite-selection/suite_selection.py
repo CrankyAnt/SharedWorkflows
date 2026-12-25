@@ -445,26 +445,31 @@ def lookup_change(directory: str, names: frozenset[str], added: list[str], exist
     return None
 
 
-def ignore_change(changed: list[str], ignore: IgnoreRules | None, previous_tracked: frozenset[str] | None,
-                  current_tracked: frozenset[str] | None) -> str | None:
-    """Why the change runs every unit through the ignore rules: it changes a tracked ``.gitignore`` file, or it adds a
-    path that the ignore rules of its head commit match. Without the tracked paths before the change, every changed
-    path that is tracked counts as added."""
+def ignore_reason(root: Path, changed: list[str], previous: str | None, head: str | None, previous_tracked: frozenset[str] | None,
+                  current_tracked: frozenset[str]) -> str | None:
+    """Why the change runs every unit through the ignore rules (``ignore_change.affecting_change``), or None. For a list of
+    changed files, whose state before the change is unknown, every changed ignore file does, and every changed path that is
+    tracked counts as added."""
+    from ignore_change import affecting_change, ignore_state
+
     rules = next((file for file in changed if is_ignore_file(file)), None)
-    if rules is not None:
-        return f"the tracked ignore file `{rules}` changed"
-    if ignore is None or current_tracked is None:
+    added = {file for file in changed if file in current_tracked} - (previous_tracked or frozenset())
+    if previous is None or previous_tracked is None:
+        if rules is not None:
+            return f"the tracked ignore file `{rules}` changed"
+        forced = added & set(ignore_state(root, "HEAD", current_tracked).matched) if added else None
+        return f"the added `{min(forced)}` is matched by the ignore rules of the head commit" if forced else None
+    if rules is None and not added:
         return None
-    added = next((file for file in changed if file in current_tracked and (previous_tracked is None or file not in previous_tracked)
-                  and ignore.ignored(file)), None)
-    return None if added is None else f"the added `{added}` is matched by the ignore rules of the head commit"
+    return affecting_change(ignore_state(root, previous, previous_tracked), ignore_state(root, head or "HEAD", current_tracked),
+                            previous_tracked | current_tracked)
 
 
 def select(suite_list: SuiteList, changed: list[str] | None, undetermined: str | None = None, *,
            root: Path | None = None, definition: list[ci_definition.Item] | None = None,
            previous_root: Path | None = None, workflow_steps: tuple[str, ci_definition.Gate | set[str]] | None = None,
            previous_tracked: frozenset[str] | None = None, current_tracked: frozenset[str] | None = None,
-           ignore: IgnoreRules | None = None, unrecorded_causes: dict[EntryFile, Cause] | None = None,
+           ignore_cause: str | None = None, unrecorded_causes: dict[EntryFile, Cause] | None = None,
            started: frozenset[str] = frozenset()) -> Selection:
     """One decision per suite, in suite-file order, and the changed files that no suite reads.
 
@@ -475,9 +480,9 @@ def select(suite_list: SuiteList, changed: list[str] | None, undetermined: str |
     and the suites that read its contents. Ungated control steps do not attribute inputs to product suites.
     ``previous_tracked`` and ``current_tracked`` compare directory membership between Git trees without
     reading historical file contents. Manual changes use the index and current filesystem instead.
-    ``ignore`` holds the ignore rules of the head commit. ``unrecorded_causes`` names the entry files whose unrecorded
-    inputs the change alters (``unrecorded.py``), each with its cause; ``started`` the language steps a changed step
-    starts. A suite without a stored path list runs on every change.
+    ``ignore_cause`` tells why the ignore rules run every unit (``ignore_reason``). ``unrecorded_causes`` names the
+    entry files whose unrecorded inputs the change alters (``unrecorded.py``), each with its cause; ``started`` the
+    language steps a changed step starts. A suite without a stored path list runs on every change.
     """
     if changed is None:
         return every_suite(suite_list, f"the changed files could not be determined: {undetermined}", undetermined or "unknown")
@@ -490,9 +495,8 @@ def select(suite_list: SuiteList, changed: list[str] | None, undetermined: str |
     always = first_match(suite_list.always, changed)
     if always is not None:
         return every_suite(suite_list, f"every suite runs: `{always[0]}` matches the always-run pattern `{always[1]}`")
-    ignore_reason = ignore_change(changed, ignore, previous_tracked, current_tracked)
-    if ignore_reason is not None:
-        return every_suite(suite_list, f"every suite runs: {ignore_reason}")
+    if ignore_cause is not None:
+        return every_suite(suite_list, f"every suite runs: {ignore_cause}")
     resolved = bases(suite_list)
     memberships = {membership for basis in resolved for membership in basis.directory_memberships}
     memberships.update(membership for basis in resolved for _, values in basis.entry_memberships for membership in values)
@@ -921,15 +925,15 @@ def select_for_moved_digests(selection: Selection, suite_list: SuiteList, moved:
 
 
 def reuse_units(selection: Selection, suite_list: SuiteList, tree, versions: dict[str, str], labels: dict[str, str],
-                shared_digests: dict[str, str] | None = None, *, ignore_content: dict, parts: Parts | None = None,
+                shared_digests: dict[str, str] | None = None, *, parts: Parts | None = None,
                 unit_language_steps: dict[str, tuple[str, ...]] | None = None) -> list[KeyedUnit]:
     """The keyed unit (``KeyedUnit``) of every running unit with a stored path list: a suite, or each entry
     file of a suite selected per entry file. The reads are the unit's patterns with the always-run patterns, its
     directory memberships and existence reads, and the files of the CI definition counted as read by its suite; for a
     suite selected as a whole also each of its entry files with its content, whether its lists match it or not;
     ``shared_digests`` holds the shared CI digests (from which each unit takes its platform, tool and language-step
-    digests), ``ignore_content`` the content of the ignore rules (``reuse.Tree.ignore_content``) and ``parts`` the
-    unrecorded parts of the tested tree (``unrecorded.parts``), of which the key holds those of the unit."""
+    digests) and ``parts`` the unrecorded parts of the tested tree (``unrecorded.parts``), of which the key holds those
+    of the unit."""
     import reuse
     import unrecorded
 
@@ -948,7 +952,7 @@ def reuse_units(selection: Selection, suite_list: SuiteList, tree, versions: dic
             setups = tuple(dict.fromkeys(setup for entry in entries for setup in suite.setups_of(entry)))
             digests_for_unit = unit_digests(suite, suite_list.tools_of(setups), shared_digests, (unit_language_steps or {}).get(suite.name, ()))
             context = reuse.unit_context(suite.command, setups, versions, labels.get(suite.os, ""), digests_for_unit,
-                                         ignore_content=ignore_content, unrecorded=unrecorded.unit_content(parts, suite, entries))
+                                         unrecorded=unrecorded.unit_content(parts, suite, entries))
             unlisted = basis.patterns is None or (suite.entry_selection and suite.lacks_list(entries[0]))
             if unlisted:
                 # A unit without a stored list has unknown inputs, so no key: under its name, a pass holds only for the
@@ -1035,16 +1039,28 @@ class ReusedPasses(NamedTuple):
 
     taken_over: dict[str, int]  # of selected units, which therefore do not run
     carried: dict[str, int]  # of units that a landing does not select, for the new default-branch record
+    ignore_rules: dict  # the ignore rules of the tested tree and of the runs that earned these passes, for ``store``
 
 
 def reused_passes(root: Path, found: Lookup | None, units: list[KeyedUnit], every_unit: list[KeyedUnit], default: Record | None,
                   pull_request: Record | None, between: Callable[[str, str], tuple[list[str] | None, Selection]],
-                  digests: dict[str, str] | None, *, re_run: bool) -> ReusedPasses:
+                  digests: dict[str, str] | None, *, previous: str | None, re_run: bool) -> ReusedPasses:
     """What the selected ``units`` take over from the two records and, on a landing (``found``), what the rest of
     ``every_unit`` carries on. A re-run and a landing without a last passed commit take over nothing. While the
-    landing base has not passed, no pass of the pull request stands for a unit that the newer base can affect."""
+    landing base has not passed, no pass of the pull request stands for a unit that the newer base can affect. A pass
+    counts only when going from the ignore rules that it ran under to those of the tested tree affects nothing, judged as
+    the selection judges a change from ``previous``, the commit that it compares with."""
     import reuse
+    from ignore_change import affecting_change, ignore_state
 
+    tested_files = revision_files(root, "HEAD")
+    tested = ignore_state(root, "HEAD", tested_files)
+    tracked = tested_files | (revision_files(root, previous) if previous is not None else frozenset())
+    ran_under: dict = {}
+    for record in (default, pull_request):
+        ran_under |= record.ran_under if record is not None else {}
+    default, pull_request = (record.admitted(lambda state: affecting_change(state, tested, tracked) is None) if record is not None else None
+                             for record in (default, pull_request))
     if found is None:
         passes = (default.passed if default is not None else {}) | (pull_request.passed if pull_request is not None else {})
     else:
@@ -1056,8 +1072,10 @@ def reused_passes(root: Path, found: Lookup | None, units: list[KeyedUnit], ever
         passes = reuse.landing_passes(default, pull_request, blocked, reuse.tree_id(root, found.head), digests)
     takes_over = not re_run and (found is None or found.last_passed is not None)
     selected = {unit.key for unit in units}
-    return ReusedPasses({unit.key: passes[unit.key] for unit in units if takes_over and unit.key in passes},
-                        {unit.key: passes[unit.key] for unit in every_unit if unit.key in passes and unit.key not in selected})
+    taken_over = {unit.key: passes[unit.key] for unit in units if takes_over and unit.key in passes}
+    carried = {unit.key: passes[unit.key] for unit in every_unit if unit.key in passes and unit.key not in selected}
+    kept = {run: ran_under[run] for run in {*taken_over.values(), *carried.values()} if run in ran_under}
+    return ReusedPasses(taken_over, carried, {"tested": tested.document(), "taken_over": reuse.ignore_rules_document(kept)})
 
 
 def apply_reuse(selection: Selection, units: list[KeyedUnit], reused: dict[str, int]) -> tuple[Selection, dict]:
@@ -1294,7 +1312,7 @@ def run_select(options: argparse.Namespace) -> int:
     import landing_lookup
     import reuse
 
-    found = None
+    found = previous = None
     fallbacks: dict[str, int] = {}
 
     def count_fallback(reason: str, detail: str | None = None, *, emit: bool = True) -> None:
@@ -1315,8 +1333,10 @@ def run_select(options: argparse.Namespace) -> int:
             changed, selection = [], every_suite(suite_list, "every suite runs: no last passed commit was found")
             selection = dataclasses.replace(selection, started=tuple(options.language_step))
         else:
-            changed, selection = between(found.last_passed.commit, found.head)
+            previous = found.last_passed.commit
+            changed, selection = between(previous, found.head)
     elif options.base is not None:
+        previous = previous_revision(root, options.base, options.head, options.compare)
         changed, selection = selection_between(options, root, tracked, suite_list, options.base, options.head, options.compare)
     else:
         changed = [item.replace("\\", "/") for item in options.changed_file]
@@ -1347,7 +1367,7 @@ def run_select(options: argparse.Namespace) -> int:
             with options.json_output.open("a", encoding="utf-8") as handle:
                 handle.write(f"language-steps-taken-over={json.dumps(steps_taken_over, separators=(',', ':'))}\n")
     running = reused_units = None
-    reused = ReusedPasses({}, {})
+    reused = ReusedPasses({}, {}, {})
     if options.results is not None or options.default_record is not None:
         with record_errors():
             digests_map = shared_lookup.digests if shared_lookup is not None else None
@@ -1364,7 +1384,8 @@ def run_select(options: argparse.Namespace) -> int:
                     count_fallback(pr_fb, pr_detail)
             units = keyed(selection)
             every_unit = keyed(every_suite(suite_list, "")) if found is not None else []
-            reused = reused_passes(root, found, units, every_unit, default_rec, pr_record, between, digests_map, re_run=options.run_attempt > 1)
+            reused = reused_passes(root, found, units, every_unit, default_rec, pr_record, between, digests_map,
+                                   previous=previous, re_run=options.run_attempt > 1)
             selection, running = apply_reuse(selection, units, reused.taken_over)
             reused_units = {unit.key: _unit_payload(unit) for unit in units if unit.key in reused.taken_over}
     planned_shards: list[dict] | None = None
@@ -1389,6 +1410,7 @@ def run_select(options: argparse.Namespace) -> int:
             handle.write(f"units={json.dumps(running, separators=(',', ':'))}\n")
             handle.write(f"reused={json.dumps(reused.taken_over | reused.carried, separators=(',', ':'))}\n")
             handle.write(f"reused-units={json.dumps(reused_units or {}, separators=(',', ':'))}\n")
+            handle.write(f"ignore-rules={json.dumps(reused.ignore_rules, separators=(',', ':'))}\n")
     if options.summary is not None:
         with options.summary.open("a", encoding="utf-8") as handle:
             if found is not None:
@@ -1420,9 +1442,8 @@ def unit_keying(options: argparse.Namespace, root: Path, suite_list: SuiteList,
     # A pinned tool counts with what its pin holds: a passed result with another version or asset is not reused.
     versions = {tool.name: tool.pin for tool in suite_list.pinned} | versions
     tree = reuse.Tree(reuse.tree_entries(root), matches)
-    ignore_content = tree.ignore_content(ignore_rules(root, "HEAD", tree.files))
     parts = tested_parts(options, root, tree.files, suite_list)
-    return lambda chosen: reuse_units(chosen, suite_list, tree, versions, labels, digests, ignore_content=ignore_content, parts=parts)
+    return lambda chosen: reuse_units(chosen, suite_list, tree, versions, labels, digests, parts=parts)
 
 
 def selection_between(options: argparse.Namespace, root: Path, tracked, suite_list: SuiteList, base: str, head: str,
@@ -1459,10 +1480,10 @@ def selected_on(options: argparse.Namespace, root: Path, tracked, suite_list: Su
                     workflow_steps = (workflow, gate)
     previous_tracked = revision_files(root, previous) if previous is not None and changed is not None else None
     current_tracked = revision_files(root, head) if previous_tracked is not None else frozenset(tracked)
-    ignore = ignore_rules(root, head or "HEAD", current_tracked) if changed is not None else None
     if changed is not None and previous_tracked is None:
         # A list of changed files is compared with HEAD: an edited tracked .gitignore file is a change to it as well.
         changed = sorted(set(changed) | set(edited_ignore_files(root, current_tracked)))
+    ignore_cause = ignore_reason(root, changed, previous, head, previous_tracked, current_tracked) if changed is not None else None
     causes, started = unrecorded_changes(options, root, suite_list, changed, previous, head if previous_tracked is not None else None,
                                          previous_tracked, current_tracked)
     relative = list_path(options, root)
@@ -1470,7 +1491,7 @@ def selected_on(options: argparse.Namespace, root: Path, tracked, suite_list: Su
         root, relative, previous, head if previous_tracked is not None else None)
     selection = select(suite_list, [file for file in changed or () if file != relative] if estimates_only else changed, undetermined,
                        root=root, definition=definition, workflow_steps=workflow_steps, previous_tracked=previous_tracked,
-                       current_tracked=current_tracked, ignore=ignore, unrecorded_causes=causes, started=started)
+                       current_tracked=current_tracked, ignore_cause=ignore_cause, unrecorded_causes=causes, started=started)
     if estimates_only:
         # The suite list was left out of the path match, so no suite read it.
         selection = dataclasses.replace(selection, unread=tuple(file for file in changed or () if file in selection.unread or file == relative))
@@ -1788,6 +1809,7 @@ def run_store(options: argparse.Namespace) -> int:
 
 def run_store_recording(options: argparse.Namespace) -> int:
     import reuse
+    from ignore_change import ignore_state
 
     root = options.root.resolve()
     digests = reuse.parse_digests(options.digests)
@@ -1799,7 +1821,8 @@ def run_store_recording(options: argparse.Namespace) -> int:
         record, _, problem = reuse.read_default_record(options.record)
         if record is not None:
             units = unit_keying(options, root, suite_list, digests)(every_suite(suite_list, FULL_REASON))
-            added = reuse.add_recording(record, units, reuse.read_recording(options.recording), options.run_id)
+            rules = ignore_state(root, "HEAD", revision_files(root, "HEAD"))
+            added = reuse.add_recording(record, units, reuse.read_recording(options.recording), options.run_id, rules)
             print(f"The full recording passed {added} of {len(units)} units.")
             if not added:
                 record, problem = None, "no unit passed with a clean recording check"

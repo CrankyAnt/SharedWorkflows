@@ -159,14 +159,14 @@ class ClosingRunTests(unittest.TestCase):
     def test_the_stored_passes_are_those_that_the_selection_takes_over_on_the_recorded_tree(self) -> None:
         record = self.runner_temp / "default-branch-record" / "record.json"
         record.parent.mkdir()
-        landing = {"version": 2, "run_id": 5, "commit": self.b, "tree": self.b, "digests": {"platform:linux": "a" * 64}, "passed": {"c" * 64: 5},
-                   "passed_on_tree": {}}
+        landing = {"version": 3, "run_id": 5, "commit": self.b, "tree": self.b, "digests": {"platform:linux": "a" * 64}, "passed": {"c" * 64: 5},
+                   "passed_on_tree": {}, "ignore_rules": []}
         record.write_text(json.dumps(landing), encoding="utf-8")
         work = self.checkout("main")
         self.run_step(STORE_STEP, work)
         self.assertEqual(("stored=true\n", ""), ((self.base / "output").read_text(encoding="utf-8"), self.git(work, "status", "--porcelain")))
         stored = json.loads(record.read_text(encoding="utf-8"))
-        self.assertEqual(landing | {"passed": None}, stored | {"passed": None})
+        self.assertEqual(landing | {"passed": None, "ignore_rules": None}, stored | {"passed": None, "ignore_rules": None})
         recorded = {key: run for key, run in stored["passed"].items() if key not in landing["passed"]}
         self.assertEqual([9, 9, 9], list(recorded.values()))
         shared, outputs = self.base / "shared.json", self.base / "select"

@@ -35,6 +35,7 @@ jobs:
       units: ${{ steps.select.outputs.units }}
       reused: ${{ steps.select.outputs.reused }}
       reused-units: ${{ steps.select.outputs.reused-units }}
+      ignore-rules: ${{ steps.select.outputs.ignore-rules }}
       selection: ${{ steps.select.outcome }}
       shared-digests: ${{ steps.digest.outputs.shared-digests }}
       # The outcome of each light hygiene check, so that the verdict names a failed one while the parts still run.

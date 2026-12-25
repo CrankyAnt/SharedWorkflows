@@ -414,6 +414,30 @@ class UnlistedLandingTests(LandingFixture):
         self.assertEqual(self.UNLISTED, self.land(newer.commit, change).ran)
 
 
+class IgnoreRuleLandingTests(LandingFixture):
+    """What a landing takes over when the ignore rules changed since the pass."""
+
+    RULES, FEWER, MORE = "build/\ndist/\n", "build/\n", "build/\ndist/\nout/\n"
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.base = self.commit("ignore rules", {".gitignore": self.RULES})
+
+    def test_a_landing_carries_each_pass_with_the_rules_it_ran_under(self) -> None:
+        first = self.passed_base()
+        added = self.land(first.commit, {".gitignore": self.MORE})
+        self.assertEqual([], added.ran)
+        self.assertEqual([], self.land(added.commit, {".gitignore": self.RULES}).ran, "the passes ran under exactly these rules")
+        self.assertEqual({first.run}, set(self.default_passes()["passed"].values()))
+
+    def test_a_removed_pattern_lets_no_pass_under_the_former_rules_stand(self) -> None:
+        first = self.passed_base()
+        change = self.pull_request(first.commit, {".gitignore": self.FEWER})
+        self.assertEqual(self.EVERY, change.ran)
+        landing = self.land(first.commit, change)
+        self.assertEqual(([], {change.run}), (landing.ran, set(landing.reused.values())))
+
+
 class LanguageStepLandingTests(LandingFixture):
     """The Python language step, which has no reuse key: its pass holds for exactly the tested tree and digests."""
 
@@ -549,7 +573,10 @@ class FullRecordingTests(LandingFixture):
         run, stored = self.full_recording(first.commit, self.LINUX_MOVED, failing=[self.FAILED, self.PAIR[1]], with_additions=[self.ADDED])
         after = self.default_passes()
         self.assertTrue(stored)
-        self.assertEqual({**before, "passed": None}, {**after, "passed": None}, "the commit, tree, digests and passes by name stay those of the landing")
+        self.assertEqual({**before, "passed": None, "ignore_rules": None}, {**after, "passed": None, "ignore_rules": None}, "the commit, tree and digests stay those of the landing")
+
+
+        self.assertEqual({**before, "passed": None, "ignore_rules": None}, {**after, "passed": None, "ignore_rules": None}, "the commit, tree, digests and passes by name stay those of the landing")
         self.assertLessEqual(before["passed"].items() - after["passed"].items(), {(key, first.run) for key in before["passed"]})
         self.assertLessEqual(before["passed"].keys(), after["passed"].keys())
         repeated = sorted([self.FAILED, self.ADDED, *self.PAIR])
@@ -570,6 +597,14 @@ class FullRecordingTests(LandingFixture):
         landing = self.land(newer.commit, {"README.md": "read by no suite\n"}, self.LINUX_MOVED)
         self.assertEqual(["tests/test_both.py", self.FAILED], landing.ran, "the recording did not run them on the newer landing's change")
         self.assertIn(run, landing.reused.values())
+
+    def test_the_passes_of_a_recording_ran_under_the_ignore_rules_of_the_recorded_tree(self) -> None:
+        self.base = self.commit("ignore rules", {".gitignore": "build/\ndist/\n"})
+        first = self.passed_base()
+        newer = self.land(first.commit, {".gitignore": "build/\n"})
+        self.full_recording(first.commit, self.LINUX_MOVED)
+        landing = self.land(newer.commit, {"README.md": "read by no suite\n"}, self.LINUX_MOVED)
+        self.assertEqual(sorted({*self.EVERY, *self.PAIR} - {"tests/test_win.py"}), landing.ran)
 
     def test_without_a_readable_default_branch_record_a_recording_stores_nothing(self) -> None:
         first = self.passed_base()

@@ -447,7 +447,7 @@ class ExtraExistenceSelectionTests(unittest.TestCase):
             keys = []
             for files in ({"checks/one.py": "a"}, {"checks/one.py": "a", self.PATH: "b"}):
                 tree = reuse.Tree(files, suite_selection.matches)
-                keys.append([unit.key for unit in suite_selection.reuse_units(selection, parsed, tree, {}, {}, ignore_content={})
+                keys.append([unit.key for unit in suite_selection.reuse_units(selection, parsed, tree, {}, {})
                              if unit.decision.suite == "checks"])
             with self.subTest(suite=label):
                 self.assertTrue(keys[0])

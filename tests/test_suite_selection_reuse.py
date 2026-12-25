@@ -82,7 +82,7 @@ class DefaultBranchRecordTests(FixtureRepository):
                                     "--default-record", str(self.default_record), *self.LABELS)
         self.assertTrue(self.store_default(outputs, self.ALL_PASSED, 7001, self.base, self.DIGESTS))
         stored = json.loads(self.default_record.read_text(encoding="utf-8"))
-        self.assertEqual(2, stored["version"])
+        self.assertEqual(3, stored["version"])
         self.assertEqual(7001, stored["run_id"])
         self.assertEqual(self.base, stored["commit"])
         self.assertEqual(git(self.root, "rev-parse", f"{self.base}^{{tree}}"), stored["tree"])
@@ -200,7 +200,7 @@ class WholeSuiteKeyTests(unittest.TestCase):
     def key(self, files: dict[str, str]) -> str:
         suite_list = suite_selection.resolve_entries(suite_selection.parse_suite_list(json.dumps(self.SUITES)), set(files))
         units = suite_selection.reuse_units(suite_selection.every_suite(suite_list, "test"), suite_list, reuse.Tree(files, suite_selection.matches),
-                                            {}, {}, ignore_content={})
+                                            {}, {})
         self.assertEqual([unit.entries for unit in units], [tuple(sorted(file for file in files if file.startswith("tests/")))])
         return units[0].key
 

@@ -2,7 +2,8 @@
 
 The reuse key of a unit holds the content of its reads in the tested tree, its command, the versions its setups pin, the
 runner label of its job, the content of every unrecorded input that selects it (``unrecorded.py``) and the shared CI
-digests of its platform, tools and language steps.
+digests of its platform, tools and language steps. A key cannot tell an added ignore pattern from a removed one, so a
+record holds the ignore rules that its passes ran under beside them.
 ``store`` writes the record of the passed results (``Record``) of a pull-request run or, with ``--default-branch``, of a
 passed default-branch run, and ``store-recording`` adds the passes of a full recording to the latter. A landing takes
 over passes from these two records alone (``landing_passes``).
@@ -12,21 +13,24 @@ commands; ``docs/maintaining.md`` documents them.
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from ignore_change import IgnoreState, parse_state
 from landing_lookup import FULL_SHA, HEX_DIGEST, Lookup, RecordError, parse_digests
 from revisions import git
 from suite_selection import module_name
 
 if TYPE_CHECKING:
-    from suite_selection import IgnoreRules, KeyedUnit
+    from suite_selection import KeyedUnit
 
 DIGEST_STEP = "Take the shared CI digests"  # the step of plan / suite-selection.yml that prints them
-RECORD_VERSION = 2
+RECORD_VERSION = 3
 UNLISTED_PREFIX = "unlisted:"  # starts the name under which a unit without a stored list stands in place of its key
 # What starts the name of a check without a key: such a unit, a hygiene check or a language step.
 NAME_PREFIXES = (UNLISTED_PREFIX, "hygiene:", "language:")
@@ -109,12 +113,6 @@ class Tree:
         """The entry files of a unit with their objects; an entry file that the tested tree lacks has none."""
         return [[entry, self.entries.get(entry)] for entry in entries]
 
-    def ignore_content(self, rules: IgnoreRules) -> dict:
-        """The content of the ignore rules: the tracked ``.gitignore`` files and the tracked paths that they match, with
-        their objects."""
-        return {"files": [[path, self.entries[path]] for path in sorted(rules.files) if path in self.entries],
-                "matched": [[path, self.entries[path]] for path in sorted(self.entries) if rules.ignored(path)]}
-
 
 def content_digest(document: object) -> str:
     """The SHA-256 of a JSON document, independent of the order of its keys."""
@@ -122,19 +120,38 @@ def content_digest(document: object) -> str:
 
 
 def unit_context(command, setups, versions: dict[str, str], label: str, shared_digests: dict[str, str] | None = None, *,
-                 ignore_content: dict, unrecorded: dict | None = None) -> str:
+                 unrecorded: dict | None = None) -> str:
     """The part of the reuse key that the stored lists do not decide: the digest of the command, the versions the setups
-    pin, the runner label, the shared CI digests of the platform, tools and language steps the unit uses, the content
-    of the ignore rules and the content of the unit's unrecorded inputs. ``store`` takes it from ``select`` to key a
-    unit under the lists with applied additions."""
+    pin, the runner label, the shared CI digests of the platform, tools and language steps the unit uses, and the content
+    of the unit's unrecorded inputs. ``store`` takes it from ``select`` to key a unit under the lists with applied
+    additions."""
     return content_digest({"command": list(command or ()), "setups": {setup: versions.get(setup, "") for setup in setups},
                            "image": label, "digests": dict(sorted((shared_digests or {}).items())),
-                           "ignore_content": ignore_content, "unrecorded": unrecorded or {}})
+                           "unrecorded": unrecorded or {}})
 
 
 def unit_key(reads: dict, context: str) -> str:
     """The reuse key: the content of the reads, as ``Tree.reads`` gives it, with the unit's context (``unit_context``)."""
     return content_digest({"reads": reads, "context": context})
+
+
+def ignore_rules_document(ran_under: dict[int, IgnoreState]) -> list[dict]:
+    """The ignore rules of runs, each state once with the runs that tested a tree with it."""
+    runs: dict[IgnoreState, list[int]] = {}
+    for run, state in sorted(ran_under.items()):
+        runs.setdefault(state, []).append(run)
+    return [state.document() | {"runs": numbers} for state, numbers in runs.items()]
+
+
+def parse_ignore_rules(raw: object) -> dict[int, IgnoreState]:
+    """The ignore rules by run that ``ignore_rules_document`` wrote."""
+    ran_under = {}
+    for item in raw if isinstance(raw, list) else [None]:
+        state = parse_state(item)
+        if state is None or not isinstance(item.get("runs"), list) or not all(type(run) is int for run in item["runs"]):
+            raise RecordError("the ignore rules of the passed results have an invalid structure")
+        ran_under.update(dict.fromkeys(item["runs"], state))
+    return ran_under
 
 
 @dataclass(frozen=True)
@@ -149,6 +166,7 @@ class Record:
     digests: dict[str, str] | None
     passed: dict[str, int]  # by reuse key
     passed_on_tree: dict[str, int]  # by name: passes of checks without a key, valid only for this tree and these digests
+    ran_under: dict[int, IgnoreState] = field(default_factory=dict)  # by run: the ignore rules of the tree that it tested
 
     def document(self) -> dict:
         return {
@@ -159,6 +177,7 @@ class Record:
             "digests": self.digests,
             "passed": dict(sorted(self.passed.items())),
             "passed_on_tree": dict(sorted(self.passed_on_tree.items())),
+            "ignore_rules": ignore_rules_document({run: state for run, state in self.ran_under.items() if run in self.passed.values()}),
         }
 
     def add_pass(self, name: str, run: int) -> None:
@@ -169,6 +188,12 @@ class Record:
             self.passed_on_tree[name] = run
         else:
             raise RecordError(f"the pass {name!r} of run {run} has neither a reuse key nor the name of a check without one")
+
+    def admitted(self, admits: Callable[[IgnoreState], bool]) -> Record:
+        """This record with the passes by key whose ignore rules ``admits`` accepts; a pass without rules is not one of them."""
+        accepted = {state: admits(state) for state in set(self.ran_under.values())}
+        runs = {run for run, state in self.ran_under.items() if accepted[state]}
+        return dataclasses.replace(self, passed={key: run for key, run in self.passed.items() if run in runs})
 
     def named_passes(self, tree: str, digests: dict[str, str] | None) -> dict[str, int]:
         """The passes by name, when a landing has exactly this record's tree and shared CI digests."""
@@ -202,7 +227,7 @@ def read_record(path: Path) -> Record:
             or not is_run_map(passed_on_tree) or any(HEX_DIGEST.fullmatch(name) for name in passed_on_tree)):
         raise RecordError(f"{path} has an invalid structure")
     digests = parse_digests(raw.get("digests")) if raw.get("digests") is not None else None
-    return Record(version, run_id, commit, tree, digests, dict(passed), dict(passed_on_tree))
+    return Record(version, run_id, commit, tree, digests, dict(passed), dict(passed_on_tree), parse_ignore_rules(raw.get("ignore_rules")))
 
 
 def read_default_record(path: Path | None) -> tuple[Record | None, str | None, str]:
@@ -331,14 +356,30 @@ def reused_unit_outputs(needs: dict, selection_job: str) -> dict:
     return reused_units if isinstance(reused_units, dict) else {}
 
 
+def ignore_rules_output(needs: dict, selection_job: str, run_id: int) -> dict[int, IgnoreState]:
+    """The ignore rules by run from the output ``ignore-rules`` of the job that ran ``select``: those of the passes it
+    took over, and those of the tested tree for this run. Empty when the job gave none."""
+    text = (selection_job_outputs(needs, selection_job) or {}).get("ignore-rules")
+    if not text:
+        return {}
+    try:
+        raw = json.loads(text)
+    except json.JSONDecodeError:
+        raw = None
+    tested = parse_state(raw.get("tested")) if isinstance(raw, dict) else None
+    if tested is None:
+        raise RecordError("the output ignore-rules of the selection has an invalid structure")
+    return parse_ignore_rules(raw.get("taken_over")) | {run_id: tested}
+
+
 def store(needs: dict, passed: set[tuple[str, str]], run_id: int, commit: str, tree: str, digests: dict[str, str] | None,
           selection_job: str = "select", *, checks: dict[str, int] | None = None,
           with_additions: set[tuple[str, str]] = frozenset(), applied: dict[str, str] | None = None) -> Record | None:
     """The record of a run that tested ``commit``: the results ``select`` took over, every unit that ran and passed with
     all its entry files, and the passes of the other ``checks`` by key or name, each with the run that earned it.
     ``selection_job`` names the job of the needs context that ran ``select``; returns None when
-    ``selection_job_outputs`` does not accept it, so that nothing is stored. A job that failed or was cancelled, such as a shard that
-    reached its time limit, costs the record only the units whose passes no job reports. A unit without a stored list
+    ``selection_job_outputs`` does not accept it, so that nothing is stored. A job that failed or was cancelled, such as
+    a shard that reached its time limit, costs the record only the units whose passes no job reports. A unit without a stored list
     passes only for this run's tree.
 
     In a run whose checks reported additions, ``with_additions`` holds the passed entry files that the additions name,
@@ -350,7 +391,7 @@ def store(needs: dict, passed: set[tuple[str, str]], run_id: int, commit: str, t
     units, reused = selection_outputs(needs, selection_job)
     if units is None or reused is None:
         return None
-    record = Record(RECORD_VERSION, run_id, commit, tree, digests, {}, {})
+    record = Record(RECORD_VERSION, run_id, commit, tree, digests, {}, {}, ignore_rules_output(needs, selection_job, run_id))
     for name, run in (checks or {}).items():
         record.add_pass(name, run)
     taken = {key: run for key, run in reused.items() if isinstance(run, int) and not isinstance(run, bool)}
@@ -397,11 +438,12 @@ def read_recording(directory: Path) -> set[tuple[str, str]]:
     return passed - other
 
 
-def add_recording(record: Record, units: list[KeyedUnit], passed: set[tuple[str, str]], run_id: int) -> int:
+def add_recording(record: Record, units: list[KeyedUnit], passed: set[tuple[str, str]], run_id: int, rules: IgnoreState) -> int:
     """Add to the default-branch record every one of ``units`` whose entry files all ``passed`` in the full recording
-    ``run_id``, and return their number. The rest of the record stays that of the landing that wrote it. A unit without a
+    ``run_id``, which ran under the ignore ``rules`` of the recorded tree, and return their number. The rest of the record stays that of the landing that wrote it. A unit without a
     stored list gets no pass: a recording has no list to check its reads against."""
     added = 0
+    record.ran_under[run_id] = rules
     for unit in units:
         if not unit.unlisted and all((unit.decision.suite, entry) in passed for entry in unit.entries):
             record.add_pass(unit.key, max(run_id, record.passed.get(unit.key, run_id)))

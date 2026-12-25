@@ -243,7 +243,7 @@ The required check is `ci / verdict`; none of the other checks is required on it
 
 ## What selects a suite
 
-`select` compares the changed files of the event with each suite's stored lists and extra reads. A suite runs when a changed file matches its paths, changes a directory membership or an existence read it makes, or adds a module name that it looks up; a suite selected per entry file runs the entry files whose own lists match. Every suite runs when the changed files cannot be determined, a changed file matches an `always` pattern, or a change touches a tracked `.gitignore` file or adds a path that the ignore rules match. A changed file that no suite reads selects none.
+`select` compares the changed files of the event with each suite's stored lists and extra reads. A suite runs when a changed file matches its paths, changes a directory membership or an existence read it makes, or adds a module name that it looks up; a suite selected per entry file runs the entry files whose own lists match. Every suite runs when the changed files cannot be determined, a changed file matches an `always` pattern, or a change of the ignore rules can reveal or hide a file: it removes, moves or negates a pattern in a tracked `.gitignore` file, adds a pattern that matches a tracked path, or adds a path that the rules match. Adding any other pattern runs only the suites that read the `.gitignore` file. A changed file that no suite reads selects none.
 
 A change to what runs a suite selects it as well:
 
@@ -254,7 +254,7 @@ A change to what runs a suite selects it as well:
 
 A changed `on` or `concurrency`, a name or comment, the job that runs `select`, and a step after the entry files that only stores or reports results select nothing.
 
-The `select` job's summary lists every suite with its decision and reason. On a pull request, a later head reuses a passed result whose reads, command, setup versions, pins of its pinned tools, runner label, platform, tool and language-step digests and tracked ignore rules did not change; for a suite selected as a whole, its entry files are unchanged as well; a re-run reuses nothing. On the default branch, the changed files count from the last commit whose run there passed. A unit that failed on the default branch therefore runs on every merge until a run there passes it, unless the merged pull request passed it with the same inputs.
+The `select` job's summary lists every suite with its decision and reason. On a pull request, a later head reuses a passed result whose reads, command, setup versions, pins of its pinned tools, runner label, platform, tool and language-step digests did not change, and whose ignore rules are the same or gained only patterns that match no tracked path; for a suite selected as a whole, its entry files are unchanged as well; a re-run reuses nothing. On the default branch, the changed files count from the last commit whose run there passed. A unit that failed on the default branch therefore runs on every merge until a run there passes it, unless the merged pull request passed it with the same inputs.
 
 ## The recording and its check
 
