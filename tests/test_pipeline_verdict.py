@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import unittest
 
 from tests.pipeline_fixtures import CONFIGURATION, SCHEMAS, PipelineFixture, hygiene_steps, plan_program
@@ -145,24 +146,25 @@ class VerdictTests(PipelineFixture):
             return plan_output(parts={"repository-hygiene": {"run": True, "reason": "always runs", "config": {}, "job": job}})
 
         failed = {"hygiene-result": "failure", **hygiene_steps(actionlint="failure", zizmor="success", gitleaks="failure")}
-        named = ("the hygiene step `actionlint` failed", "the hygiene step `gitleaks` failed", "`repository-hygiene` ended failure")
-        for case, context, reasons in (
+        named = ("actionlint", "gitleaks", "repository-hygiene")
+        for case, context, failures in (
                 ("passed in plan", in_plan("success", **{"hygiene-result": "success"}), ()),
                 ("passed beside", beside("success", gitleaks="success"), ()),
-                ("failed in plan", in_plan("failure", **failed), ("`plan` ended failure", *named)),
+                ("failed in plan", in_plan("failure", **failed), ("plan", *named)),
                 ("failed beside", beside("failure", actionlint="failure", gitleaks="failure"), named),
-                ("plan failed before hygiene", in_plan("failure", **{"hygiene-result": "skipped"}), ("`plan` ended failure", "`repository-hygiene` never started")),
-                ("plan ran no hygiene", in_plan("success", **{"hygiene-result": "skipped"}), ("`repository-hygiene` never started",)),
-                ("plan reported none", in_plan("success"), ("`repository-hygiene` never started",)),
-                ("plan timed out", in_plan("cancelled"), ("`plan` ended cancelled",)),
-                ("the job never reported", beside(None), ("`repository-hygiene` never started",)),
-                ("the job was skipped", beside("skipped"), ("`repository-hygiene` ended skipped",)),
+                ("plan failed before hygiene", in_plan("failure", **{"hygiene-result": "skipped"}), ("plan", "repository-hygiene")),
+                ("plan ran no hygiene", in_plan("success", **{"hygiene-result": "skipped"}), ("repository-hygiene",)),
+                ("plan reported none", in_plan("success"), ("repository-hygiene",)),
+                ("plan timed out", in_plan("cancelled"), ("plan",)),
+                ("the job never reported", beside(None), ("repository-hygiene",)),
+                ("the job was skipped", beside("skipped"), ("repository-hygiene",)),
                 ("the job passed but the plan put hygiene in plan", in_plan("success") | {"repository-hygiene": {"result": "success", "outputs": {}}},
-                 ("`repository-hygiene` never started",))):
+                 ("repository-hygiene",))):
             with self.subTest(case):
                 outcome = self.verdict(context)
-                self.assertEqual(1 if reasons else 0, outcome.status, outcome.summary)
-                self.assertIn(f"**Failed.** {'; '.join(reasons)}." if reasons else "**Passed.**", outcome.summary)
+                self.assertEqual(1 if failures else 0, outcome.status, outcome.summary)
+                reasons = next((line for line in outcome.summary.splitlines() if line.startswith("**Failed.**")), "")
+                self.assertEqual(failures, tuple(re.findall(r"`([^`]+)`", reasons)))
 
     def test_only_a_failed_text_check_counts_as_a_text_failure_wherever_hygiene_ran(self) -> None:
         for job in ("plan", "repository-hygiene"):

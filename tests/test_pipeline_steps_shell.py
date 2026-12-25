@@ -1,8 +1,8 @@
-"""The shell of the pipeline's steps with logic of their own, run in Bash as `pipeline.yml` and the shared hygiene checks hold them, on a fixture
-consumer: a temporary Git repository that holds no file of this repository. The part folders lie outside it, copied
-from this checkout, and each step reaches them only through the variable that its `$/` step set, as on a runner. Where a
-step would download or install, a stand-in answers: a local release folder with stand-in tools for the tool
-installation and a stand-in `pip` module for the dependencies.
+"""The shell of the pipeline's steps with logic of their own, run in Bash as `pipeline.yml` and the shared hygiene checks
+hold them, on a fixture consumer: a temporary Git repository that holds no file of this repository. The part folders lie
+outside it, copied from this checkout, and each step reaches them only through the variable that its `$/` step set, as on
+a runner. Where a step would download or install, a stand-in answers: a local release folder with stand-in tools for the
+tool installation and a stand-in `pip` module for the dependencies.
 
 The steps: the plan step with its base and head, the tool installation, the Gitleaks step with and without
 `.gitleaks.toml`, and the install and test steps of `python-verify` and `python-test`. A step that reads a file of this

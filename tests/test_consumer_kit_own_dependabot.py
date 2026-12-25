@@ -17,7 +17,7 @@ class OwnDependabotConfigurationTest(unittest.TestCase):
         self.assertEqual(len(configuration["updates"]), len(entries), "one entry per ecosystem")
         self.assertEqual(
             {
-                "github-actions": "/",
+                "github-actions": ["/", "/actions/hygiene-checks", "/actions/python-language-step", "/actions/recording"],
                 "nuget": ["/actions/recording/etw-consumer", "/tests/fixtures/dotnet_test", "/tests/fixtures/dotnet_console", "/tests/fixtures/dotnet_reference"],
                 "dotnet-sdk": "/actions/recording/etw-consumer",
                 "npm": ["/actions/publication-checks", "/tests/fixtures/node_test"],

@@ -9,6 +9,8 @@ reruns only the checks whose digest it moves. This program holds the one registr
 - ``tool:<name>``: the steps of the suite jobs that install the tool, and what a verified download of it installs: the
   version and the SHA-256 sums of its pin. The installer's code is no part of it, as a verified download has the same
   content whichever code fetched it.
+- ``pin:node``: the version of the pinned Node.js, which has no verified download. ``tool:node`` leaves it out, because a
+  setup that names its own version of Node.js runs the same install steps.
 - ``language:<name>``: the files, the tools and the suite job's steps of a shared language step.
 - ``part:<name>``: the files that a pipeline part's job runs, its time limit and its job in the pipeline workflow.
 - ``hygiene:<name>``: the scripts and the pins of a hygiene check, and the shared steps, the pipeline job or the pipeline
@@ -193,10 +195,10 @@ def platform_entries() -> dict[str, Entries]:
 
 
 def tool_entries(pins: dict) -> dict[str, Entries]:
-    """What identifies each pinned tool of ``pins.json``. Node.js has no verified download here: its version counts."""
+    """What identifies each pinned tool of ``pins.json``."""
     entries: dict[str, Entries] = {}
     if "node" in pins:
-        entries["tool:node"] = {"pins:node": _canonical_json(pins["node"])}
+        entries["pin:node"] = {"pins:node": _canonical_json(pins["node"])}
     for name, tool in pins.get("tools", {}).items():
         platforms = {platform: {key: asset[key] for key in RELEASE_CONTENT if key in asset} for platform, asset in tool["platforms"].items()}
         entries[f"tool:{name}"] = {f"pins:tools/{name}": _canonical_json({"version": tool["version"], "platforms": platforms})}

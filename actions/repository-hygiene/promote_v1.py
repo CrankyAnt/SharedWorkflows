@@ -90,8 +90,9 @@ GITLEAKS_OPTIONS = ("--config", ".gitleaks.toml", "--baseline-path", ".gitleaks-
 SCRIPT_COMMAND = "python3 actions/repository-hygiene/promote_v1.py"
 PROMOTION, ROLLBACK, FIRST_CREATION = "promotion", "rollback", "first creation"
 SCAN_REFUSAL = "the Gitleaks scan of the tag push reports a finding or could not run"
-# What a commit's program of the shared digests reads, and the command that prints them, newest first: a commit before
-# ``digests.py`` prints them with the recording step.
+# What a commit's program of the shared digests reads, and the command that prints them, newest first. A commit from
+# before ``digests.py`` prints them with the recording step. That command stays for good, because a rollback can move
+# ``v1`` to any validated commit.
 DIGEST_TREES = ("actions", ".github/workflows")
 DIGEST_COMMANDS = (("actions/recording/digests.py",), ("actions/recording/recording.py", "digest"))
 DIGEST_LINE = re.compile(r"^shared CI digests (\{.*\})$", re.MULTILINE)

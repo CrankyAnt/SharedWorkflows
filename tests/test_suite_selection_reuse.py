@@ -280,7 +280,7 @@ class SharedDigestTests(unittest.TestCase):
         self.assertEqual(completed.returncode, 0, completed.stderr)
         (raw,) = re.findall(r"^shared CI digests (\{[^\r\n]+\})$", completed.stdout, re.MULTILINE)
         self.assertEqual(first, json.loads(raw))
-        self.assertLessEqual({"platform:linux", "platform:windows", "tool:node", "tool:gitleaks", "language:python"}, set(first))
+        self.assertLessEqual({"platform:linux", "platform:windows", "pin:node", "tool:gitleaks", "language:python"}, set(first))
 
         # Each file of the recording step moves the digests of the platforms that use it to run or check an entry file. A
         # program that decides no result, the source of the ETW consumer and the selection code move no digest at all.
@@ -327,7 +327,7 @@ class SharedDigestTests(unittest.TestCase):
         pins_path = self.shared_folder / "repository-hygiene" / "pins.json"
         linux = ("tools", "gitleaks", "platforms", "linux-x64")
         for place, value, moved in (
-            (("node", "version"), "9.9.9", {"tool:node"}),
+            (("node", "version"), "9.9.9", {"pin:node"}),
             (("tools", "gitleaks", "version"), "9.9.9", {"tool:gitleaks"}),
             ((*linux, "sha256"), "d" * 64, {"tool:gitleaks"}),
             ((*linux, "binary"), "other", {"tool:gitleaks"}),
@@ -361,6 +361,7 @@ class SharedDigestTests(unittest.TestCase):
                   "      - if: matrix.shard.tools.dotnet\n        uses: dotnet-linux\n"
                   "      - if: contains(matrix.shard.pinned, 'gitleaks')\n        run: gitleaks-linux\n"
                   "      - if: matrix.shard.tools.node || inputs.full\n        run: either-linux\n"
+                  "      - if: matrix.shard.tools.python || matrix.shard.tools.dotnet\n        run: pair-linux\n"
                   "      - run: entries-linux\n"
                   "      - if: ${{ !cancelled() && matrix.shard.shard == 1 && fromJSON(inputs.language-steps).python == 'run' }}\n        uses: language-linux\n"
                   "  windows:\n    runs-on: windows-2025\n    steps:\n      - uses: checkout-windows\n"
@@ -379,6 +380,7 @@ class SharedDigestTests(unittest.TestCase):
             ("python-linux", {"tool:python"}), ("python-windows", {"tool:python"}), ("dotnet-linux", {"tool:dotnet"}),
             ("gitleaks-linux", {"tool:gitleaks"}), ("gitleaks-windows", {"tool:gitleaks"}), ("language-linux", {"language:python"}),
             ("checkout-linux", {"platform:linux"}), ("entries-linux", {"platform:linux"}), ("either-linux", {"platform:linux"}),
+            ("pair-linux", {"tool:python", "tool:dotnet"}),
             ("ubuntu-26.04", {"platform:linux"}), ("entries-windows", {"platform:windows"}), ("windows-2025", {"platform:windows"}),
             ("type: string", both),
         ):

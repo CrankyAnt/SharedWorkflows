@@ -69,7 +69,6 @@ from suite_list import (  # noqa: E402, F401
     VERSION_FILE,
     ExistenceRead,
     IgnorePattern,
-    IgnoreRules,
     PinnedTool,
     Setup,
     Suite,
@@ -82,7 +81,6 @@ from suite_list import (  # noqa: E402, F401
     glob_entries,
     ignore_patterns,
     ignore_regex,
-    ignore_rules,
     is_ignore_file,
     load_suite_list,
     matches,
@@ -787,9 +785,9 @@ def shard_departures_summary(departures: list[tuple[str, str]]) -> str:
 
 
 def shard_document(number: int, units: Units, workers: int, suite_list: SuiteList, tools: dict[str, str], *, full: bool = False) -> dict:
-    """The number, the estimate over the measured entry files, the setups and the entry files with their suite's command and time limit of one job; for a suite
-    list that states its setups as data, also the tools that the job's setups name, each with its version from
-    ``tools``; and the pinned tools among the job's setups, when it has any."""
+    """The number, the estimate over the measured entry files, the setups and the entry files with their suite's command
+    and time limit of one job; for a suite list that states its setups as data, also the tools that the job's setups
+    name, each with its version from ``tools``; and the pinned tools among the job's setups, when it has any."""
     setups: list[str] = []
     for suite, entry, _ in units:
         setups += [setup for setup in suite.setups_of(entry) if setup not in setups]
@@ -881,17 +879,18 @@ def landing_language_steps(selected: dict[str, str], found: Lookup, shared: Shar
     return steps, taken_over
 
 
-def unit_digests(suite: Suite, tools: tuple[str, ...], digests: dict[str, str] | None,
-                 language_steps: tuple[str, ...] = ()) -> dict[str, str]:
-    """The shared CI digests that apply to one unit: those of its platform, of the tools that its setups name and of any
-    language step it uses."""
-    names = (f"platform:{suite.os}", *(f"tool:{tool}" for tool in tools), *(f"language:{step}" for step in language_steps))
-    return {name: digests[name] for name in names if name in digests} if digests else {}
+def unit_digest_names(suite_list: SuiteList, suite: Suite, setups: tuple[str, ...], language_steps: tuple[str, ...] = ()) -> tuple[str, ...]:
+    """The names of the shared CI digests that apply to a unit with ``setups``: those of its platform, of the tools that
+    its setups name, of the pin of a pinned tool that a setup can also install at its own version, and of any language
+    step it uses. A moved digest selects the unit by these names, and its reuse key holds them."""
+    return (f"platform:{suite.os}", *(f"tool:{tool}" for tool in suite_list.tools_of(setups)),
+            *(f"pin:{tool.name}" for tool in suite_list.pinned if tool.name in setups and tool.name in TOOLS),
+            *(f"language:{step}" for step in language_steps))
 
 
 def select_for_moved_digests(selection: Selection, suite_list: SuiteList, moved: frozenset[str], reason: str,
                              language_names: list[str]) -> Selection:
-    """``selection`` with every unit and language step whose platform, tool or language-step digest is in ``moved``."""
+    """``selection`` with every unit and language step that a digest in ``moved`` applies to."""
     by_name = {suite.name: suite for suite in suite_list.suites}
     decisions: list[Decision] = []
     for decision in selection.decisions:
@@ -902,9 +901,9 @@ def select_for_moved_digests(selection: Selection, suite_list: SuiteList, moved:
             continue
         affected: dict[str, str] = {}
         for entry in suite.entries:
-            tool_key = next((f"tool:{tool}" for tool in suite_list.tools_of(suite.setups_of(entry)) if f"tool:{tool}" in moved), None)
-            if tool_key is not None:
-                affected[entry] = tool_key
+            moved_name = next((name for name in unit_digest_names(suite_list, suite, suite.setups_of(entry)) if name in moved), None)
+            if moved_name is not None:
+                affected[entry] = moved_name
         if not affected:
             decisions.append(decision)
             continue
@@ -932,8 +931,7 @@ def reuse_units(selection: Selection, suite_list: SuiteList, tree, versions: dic
     file of a suite selected per entry file. The reads are the unit's patterns with the always-run patterns, its
     directory memberships and existence reads, and the files of the CI definition counted as read by its suite; for a
     suite selected as a whole also each of its entry files with its content, whether its lists match it or not;
-    ``shared_digests`` holds the shared CI digests (from which each unit takes its platform, tool and language-step
-    digests) and ``parts`` the unrecorded parts of the tested tree (``unrecorded.parts``), of which the key holds those
+    ``shared_digests`` holds the shared CI digests (from which each unit takes those of ``unit_digest_names``) and ``parts`` the unrecorded parts of the tested tree (``unrecorded.parts``), of which the key holds those
     of the unit."""
     import reuse
     import unrecorded
@@ -951,7 +949,8 @@ def reuse_units(selection: Selection, suite_list: SuiteList, tree, versions: dic
         groups = [(entry,) for entry in decision.entries] if suite.entry_selection else [decision.entries]
         for entries in groups:
             setups = tuple(dict.fromkeys(setup for entry in entries for setup in suite.setups_of(entry)))
-            digests_for_unit = unit_digests(suite, suite_list.tools_of(setups), shared_digests, (unit_language_steps or {}).get(suite.name, ()))
+            digest_names = unit_digest_names(suite_list, suite, setups, (unit_language_steps or {}).get(suite.name, ()))
+            digests_for_unit = {name: shared_digests[name] for name in digest_names if name in shared_digests} if shared_digests else {}
             context = reuse.unit_context(suite.command, setups, versions, labels.get(suite.os, ""), digests_for_unit,
                                          unrecorded=unrecorded.unit_content(parts, suite, entries))
             unlisted = basis.patterns is None or (suite.entry_selection and suite.lacks_list(entries[0]))
@@ -1346,9 +1345,12 @@ def run_select(options: argparse.Namespace) -> int:
             selection = select_for_moved_digests(selection, suite_list, moved, shared_lookup.reason, options.language_step)
     steps = language_steps(options.language_step, selection, changed)
     if found is not None:
-        if shared_lookup is not None and found.case == "behind" and found.tested_digests is None and options.language_step:
-            count_fallback("unreadable-tested-digests", f"the shared CI digests of run {found.tested_run} of pull request #{found.pull_request} could not be read")
-        steps, steps_taken_over = landing_language_steps(steps, found, shared_lookup, between)
+        selected_steps = steps
+        steps, steps_taken_over = landing_language_steps(selected_steps, found, shared_lookup, between)
+        if shared_lookup is not None and found.case == "behind" and found.tested_digests is None:
+            readable = dataclasses.replace(found, tested_digests=shared_lookup.digests)
+            if landing_language_steps(selected_steps, readable, shared_lookup, between)[0] != steps:
+                count_fallback("unreadable-tested-digests", f"the shared CI digests of run {found.tested_run} of pull request #{found.pull_request} could not be read")
         if options.json_output is not None and steps_taken_over:
             with options.json_output.open("a", encoding="utf-8") as handle:
                 handle.write(f"language-steps-taken-over={json.dumps(steps_taken_over, separators=(',', ':'))}\n")
@@ -1788,9 +1790,9 @@ def run_store_recording(options: argparse.Namespace) -> int:
             units = unit_keying(options, root, suite_list, digests)(every_suite(suite_list, FULL_REASON))
             rules = ignore_state(root, "HEAD", revision_files(root, "HEAD"))
             added = reuse.add_recording(record, units, reuse.read_recording(options.recording), options.run_id, rules)
-            print(f"The full recording passed {added} of {len(units)} units.")
+            print(f"The full recording adds {added} of {len(units)} units to the record.")
             if not added:
-                record, problem = None, "no unit passed with a clean recording check"
+                record, problem = None, "no unit that the record lacks passed with a clean recording check"
     return write_record(options, record, problem, options.record)
 
 

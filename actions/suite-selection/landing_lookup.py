@@ -18,6 +18,7 @@ This module does not load ``reuse.py``, which computes on trees and records and 
 
 from __future__ import annotations
 
+import http.client
 import io
 import json
 import os
@@ -175,7 +176,7 @@ class Api:
             if error.code in (301, 302, 303, 307, 308) and error.headers.get("Location"):
                 return b"", error.headers["Location"]
             raise ApiError(f"GET {path} answered {error.code}") from error
-        except (urllib.error.URLError, OSError) as error:
+        except (http.client.HTTPException, OSError) as error:
             raise ApiError(f"GET {path} failed: {error}") from error
 
     def json(self, path: str):
@@ -194,7 +195,7 @@ class Api:
             try:
                 with urllib.request.urlopen(urllib.parse.urljoin(self.base + path, location), timeout=API_TIMEOUT) as response:
                     body = response.read()
-            except (urllib.error.URLError, OSError) as error:
+            except (http.client.HTTPException, OSError) as error:
                 if isinstance(error, urllib.error.HTTPError):
                     error.close()
                 raise ApiError(f"GET {path} failed after its redirect: {error}") from error

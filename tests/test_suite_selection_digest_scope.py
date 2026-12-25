@@ -31,7 +31,8 @@ class SharedDigestScopeTests(unittest.TestCase):
                            "actions/recording/stdlib_module_names.json", "actions/recording/toolchain_probes.json", "actions/suite-selection/suite_list.py"},
         "platform:windows": {".github/workflows/suite-jobs.yml#windows", "actions/recording/action.yml", "actions/recording/recording.py",
                              "actions/recording/etw_recording.py", "actions/recording/etw-consumer/build/EtwConsumer.dll", "actions/suite-selection/suite_list.py"},
-        "tool:node": {".github/workflows/suite-jobs.yml#tool:node", "pins:node"},
+        "tool:node": {".github/workflows/suite-jobs.yml#tool:node"},
+        "pin:node": {"pins:node"},
         "tool:python": {".github/workflows/suite-jobs.yml#tool:python"},
         "tool:dotnet": {".github/workflows/suite-jobs.yml#tool:dotnet"},
         "tool:gitleaks": {".github/workflows/suite-jobs.yml#tool:gitleaks", "pins:tools/gitleaks"},
@@ -58,7 +59,7 @@ class SharedDigestScopeTests(unittest.TestCase):
     }
     # Per digest, what it must not cover.
     ELSEWHERE = {"platform:linux": ("etw", "pipeline.yml", "pins"), "platform:windows": ("strace", "etw-consumer/Program.cs", "etw_consumer_build", "pipeline.yml", "pins"),
-                 "tool:": ("install_tools.py", "pins.py")}
+                 "tool:": ("install_tools.py", "pins.py"), "tool:node": ("pins",), "pin:node": ("suite-jobs.yml",)}
     UNCOVERED = ("actions/pipeline/plan.py", "actions/pipeline/release.py", "actions/repository-hygiene/promote_v1.py",
                  "actions/recording/digests.py", "actions/recording/stdlib_names.py", "actions/recording/etw_consumer_build.py",
                  "actions/recording/etw-consumer/Program.cs", "actions/suite-selection/recording_modules.py",

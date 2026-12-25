@@ -13,6 +13,7 @@ from tests.stand_in_server import StandInServer
 
 NOTICE = "::notice title=red-default-branch::"
 OTHER_COMMIT = "f" * 40
+CUT_OFF = object()  # an answer whose connection closes inside its body
 
 
 def job(name: str, conclusion: str | None = "success") -> dict:
@@ -35,9 +36,9 @@ class RedBaseTests(PipelineFixture):
             def do_GET(self) -> None:
                 test.requests.append(self.path)
                 answer = test.answers.get(self.path)
-                body = answer if isinstance(answer, bytes) else json.dumps(answer).encode()
+                body = answer if isinstance(answer, bytes) else b'{"total' if answer is CUT_OFF else json.dumps(answer).encode()
                 self.send_response(502 if answer is None else 200)
-                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Content-Length", str(500 if answer is CUT_OFF else len(body)))
                 self.end_headers()
                 self.wfile.write(body)
 
@@ -124,6 +125,7 @@ class RedBaseTests(PipelineFixture):
         table: dict[str, dict[str, object]] = {
             "no list of runs": {},
             "no JSON": {self.runs_path: b"<html>"},
+            "a list of runs that is cut off": {self.runs_path: CUT_OFF},
             "another document": {self.runs_path: []},
             "no list of jobs": {self.runs_path: {"total_count": 1, "workflow_runs": [run]}},
         }

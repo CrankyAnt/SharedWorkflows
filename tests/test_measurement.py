@@ -1833,6 +1833,23 @@ class MeasurementRedDefaultBranchTests(MeasurementFixture):
             self.assertEqual(1, len(self.measure()))
         self.assertEqual([], self.measure())
 
+    def test_a_failed_request_for_the_verdict_keeps_the_listing_and_leaves_the_issue_as_it_is(self) -> None:
+        self.landing(self.FIRST, "failure")
+        issue, = self.measure()
+        self.landing(self.SECOND, "success")
+
+        def refuse(method: str, path: str, query: dict[str, str]) -> tuple[int, str, bytes, dict[str, str]] | None:
+            return (500, "application/json", b"{}", {}) if path.endswith("/runs") and "branch" in query else None
+
+        store = self.directory / "store.json"
+        with mock.patch.object(self.stand_in, "on_request", refuse):
+            outcome = self.run_measurement("measure", "--own-repository", MANAGEMENT, "--store-out", str(store))
+        self.assertEqual((0, "open"), (outcome.status, issue["state"]), outcome.stderr)
+        self.assertEqual(2, len(json.loads(store.read_text(encoding="utf-8"))["repositories"][CONSUMER]["records"]))
+        self.assertTrue(outcome.report["repositories"][CONSUMER]["coverage"]["complete"])
+        self.assertRegex(outcome.stderr, f"{CONSUMER}: .*500")
+        self.assertEqual([], self.measure())
+
     def test_only_a_red_default_branch_opens_an_issue_again_within_the_cooldown(self) -> None:
         def open_issues(key: str) -> int:
             return sum(issue["state"] == "open" and f"measurement-finding: {key} " in issue["body"] for issue in self.management.issues)

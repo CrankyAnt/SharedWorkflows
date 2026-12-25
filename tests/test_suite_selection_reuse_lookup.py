@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest import mock
 
 from tests.suite_selection_fixtures import git
-from tests.suite_selection_lookup_support import LookupFixture
+from tests.suite_selection_lookup_support import CUT_OFF, LookupFixture
 from tests.suite_selection_reuse_support import (
     FixtureRepository,
     landing_lookup,
@@ -231,6 +231,13 @@ class PushLookupTests(LookupFixture):
                 self.assertTrue(decisions_doc["shards"])
                 self.assertTrue(all(set(item) == {"shard", "estimate"} for item in decisions_doc["shards"]))
 
+    def test_an_artifact_that_is_cut_off_after_its_redirect_counts_as_a_failed_lookup(self) -> None:
+        self.pushed = self.squash_onto(self.base)
+        self.record()
+        self.api.responses[f"/artifact-storage/{self.ARTIFACT}"] = CUT_OFF
+        found, _ = self.lookup(self.pushed, self.base)
+        self.assertEqual(("pull-request", ["push-lookup-api-error"]), (found["case"], list(found["fallbacks"])), found)
+
     def test_a_push_without_a_pull_request_selects_over_every_change_since_the_last_passed_commit(self) -> None:
         self.pushed = self.commit("direct push", {"src/moved.py": "moved v3\n"})
         self.record(pulls=[])
@@ -337,12 +344,14 @@ class PushLookupTests(LookupFixture):
         for label, path, answer in (
                 ("no pull request", self.PULLS.format(pushed=self.pushed), []),
                 ("a failed pull request lookup", self.PULLS.format(pushed=self.pushed), None),
+                ("a pull request lookup cut off inside its body", self.PULLS.format(pushed=self.pushed), CUT_OFF),
                 ("no run of the pull request", head_runs, nothing),
                 ("no run on the default branch", self.BRANCH_RUNS, nothing),
                 ("fewer runs than counted", self.BRANCH_RUNS, {"total_count": 2, "workflow_runs": [self.own_run()]}),
                 ("a list without the run that asks", self.BRANCH_RUNS,
                  {"total_count": 1, "workflow_runs": [green | {"status": "in_progress", "conclusion": None}]}),
                 ("a failed list", self.BRANCH_RUNS, None),
+                ("a list cut off inside its body", self.BRANCH_RUNS, CUT_OFF),
                 ("no job", "actions/runs/5100/jobs?per_page=100&page=1", {"total_count": 0, "jobs": []})):
             with self.subTest(case=label):
                 self.record()
@@ -435,23 +444,38 @@ class SharedLookupTests(SharedLookupFixture):
         outputs, _, _ = self.select("--head", first, *arguments, "--shared-lookup", str(self.shared_lookup(gitleaks_moved)))
         self.assertEqual(self.runs(outputs), ["pr-only"], "units not using gitleaks are reused")
 
-    def test_a_tool_digest_move_runs_the_units_whose_setup_names_the_tool_under_another_name(self) -> None:
-        suites_doc = json.loads((self.root / "suites.json").read_text(encoding="utf-8"))
-        suites_doc["setups"] = {"commit-rules": {"script": "ci/setup.sh", "tool": "node", "version": "24.0.0"},
-                                "node": {"script": "ci/setup.sh"}, "python": {"script": "ci/setup.sh"}}
-        for item in suites_doc["suites"]:
-            if item["name"] in ("pr-only", "both"):
-                item["setups"] = ["commit-rules" if item["name"] == "pr-only" else "node"]
-        self.commit("add setups", {"suites.json": json.dumps(suites_doc, indent=2) + "\n", "ci/setup.sh": "exit 0\n"})
-        tip = git(self.root, "rev-parse", "HEAD")
-        digests = dict(self.DIGESTS, **{"tool:node": "7" * 64})
-        self.write_default_record(commit=tip, digests=digests)
-        head = self.commit("head", {"README.md": "a change no suite reads\n"})
-        node_moved = dict(digests, **{"tool:node": "8" * 64})
-        outputs, printed, _ = self.select("--base", tip, "--head", head, "--compare", "merge-base",
-                                          "--shared-lookup", str(self.shared_lookup(node_moved)))
-        self.assertEqual(self.runs(outputs), ["pr-only"], "a setup of the tool's name whose script installs it itself takes no digest of the tool")
-        self.assertIn("pr-only: run (`tool:node` digest moved:", printed)
+    def test_a_moved_digest_of_node_js_runs_and_rekeys_only_the_units_that_use_what_it_covers(self) -> None:
+        own = {"commit-rules": {"script": "ci/setup.sh", "tool": "node", "version": "24.0.0"}, "node": {"script": "ci/setup.sh"}}
+        pins = self.root.parent / "pins.json"
+        pins.write_text(json.dumps({"node": {"version": "24.1.0"}}), encoding="utf-8")
+        pinned = ("--pinned-tool", "node", "--pins", str(pins))
+        before = self.DIGESTS | {"tool:node": "7" * 64, "pin:node": "6" * 64}
+        base = json.loads((self.root / "suites.json").read_text(encoding="utf-8"))
+        for label, setups, stated, extra, moved, expected in (
+                ("the install steps, a setup of its own version", own, "commit-rules", (), "tool:node", ["pr-only"]),
+                ("the pin, a setup of its own version", own, "commit-rules", (), "pin:node", []),
+                ("the install steps, a setup of the tool's name that installs it itself", own, "node", (), "tool:node", []),
+                ("the install steps, the pinned tool", {}, "node", pinned, "tool:node", ["pr-only"]),
+                ("the pin, the pinned tool", {}, "node", pinned, "pin:node", ["pr-only"])):
+            with self.subTest(moved=label):
+                suites = [{key: value for key, value in item.items() if key not in ("setups", "entry_setups")} for item in base["suites"]]
+                next(item for item in suites if item["name"] == "pr-only")["setups"] = [stated]
+                document = base | {"suites": suites, "setups": setups | {"python": {"script": "ci/setup.sh"}}}
+                tip = self.commit(label, {"suites.json": json.dumps(document, indent=2) + "\n", "ci/setup.sh": "exit 0\n"})
+                self.write_default_record(commit=tip, digests=before)
+                after = before | {moved: "8" * 64}
+
+                def selected(head: str, digests: dict[str, str]) -> tuple[dict[str, str], str]:
+                    outputs, printed, _ = self.select("--base", tip, "--head", head, "--compare", "merge-base", *extra, "--results", str(self.record),
+                                                      "--shared-lookup", str(self.shared_lookup(digests)))
+                    return outputs, printed
+
+                outputs, printed = selected(self.commit("head", {"README.md": label + "\n"}), after)
+                self.assertEqual(expected, self.runs(outputs))
+                self.assertEqual(bool(expected), f"pr-only: run (`{moved}` digest moved:" in printed)
+                read = self.commit("a change that pr-only reads", {"src/feature.py": label + "\n"})
+                keys, moved_keys = (set(json.loads(selected(read, digests)[0]["units"])) for digests in (before, after))
+                self.assertEqual(len(expected), len(keys - moved_keys), "the key changes for the units that the move selects, and for no other")
 
     def test_a_language_step_digest_move_runs_only_that_language_step_and_not_suites(self) -> None:
         self.write_default_record()
@@ -469,12 +493,16 @@ class SharedLookupTests(SharedLookupFixture):
         lookup, decisions = self.root.parent / "lookup.json", self.root.parent / "decisions.json"
         newer = self.commit("the newer base", {"README.md": "read by no language step\n"})
         head = self.commit("the landing", {"src/feature.py": "feature v2\n"})
-        for label, tested, expected, fallbacks in (("the same digest", self.DIGESTS, "skip", {}), ("a moved digest", moved, "run", {}),
-                                                   ("unknown digests", None, "run", {"unreadable-tested-digests": 1})):
+        other = self.commit("a landing that no language step reads", {"README.md": "read by no language step either\n"})
+        for label, landed, tested, expected, fallbacks in (
+                ("the same digest", head, self.DIGESTS, "skip", {}), ("a moved digest", head, moved, "run", {}),
+                ("unknown digests", head, None, "run", {"unreadable-tested-digests": 1}),
+                ("unknown digests of a landing that selects no language step", other, None, "skip", {})):
             with self.subTest(label):
                 lookup.write_text(json.dumps({
-                    "case": "behind", "head": head, "landing_base": newer, "tested_base": self.base, "reason": "tested", "pull_request": 7,
-                    "tested_run": 4100, "tested_digests": tested, "last_passed": {"commit": newer, "run": 5100}}), encoding="utf-8")
+                    "case": "behind", "head": landed, "landing_base": newer if landed == head else head, "tested_base": self.base,
+                    "reason": "tested", "pull_request": 7, "tested_run": 4100, "tested_digests": tested,
+                    "last_passed": {"commit": newer if landed == head else head, "run": 5100}}), encoding="utf-8")
                 outputs, _, _ = self.select("--lookup", str(lookup), "--language-step", "python", "--unit-decisions", str(decisions),
                                             "--shared-lookup", str(self.shared_lookup(self.DIGESTS)))
                 self.assertEqual({"python": expected}, json.loads(outputs["language-steps"]))

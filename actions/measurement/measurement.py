@@ -106,7 +106,8 @@ VERDICT_CONCLUSIONS = frozenset({"success", "failure"})
 MANUAL_EVENTS = frozenset({"workflow_dispatch"})
 ENTRY_FILE_STEP = "Run the shard's entry files under the recording, two at a time"
 PYTHON_LANGUAGE_STEP = "Run the Python language step outside the recording"
-# Older runs named a Linux shard job ``shard <n>`` and had one Windows job, ``windows``.
+# Runs from before the promotion that numbered the shard jobs per platform named a Linux shard job ``shard <n>`` and had
+# one Windows job, ``windows``. ``FormerNamesTests`` fails when no run in the window can have these names any more.
 LINUX_SHARD_JOB_PATTERN = re.compile(r"(?:linux )?shard (\d+)")
 WINDOWS_SHARD_JOB_PATTERN = re.compile(r"windows(?: shard \d+)?")
 PR_PLAN_JOB_PATTERN = re.compile(r"plan \(PR #[0-9]+\)")
@@ -1526,15 +1527,26 @@ class _MeasureSession:
                 f"pending={pending_left} kept={len(records)} ({elapsed:.1f}s)"
             )
 
+    def _read_default_branch(self, repo: str) -> None:
+        """Read the verdict of the default branch. A failed request leaves it unknown, so the issue about a red default
+        branch stays as it is, and keeps the listing of the repository."""
+        try:
+            verdict = read_default_branch_verdict(self.api, repo, self.default_branches[repo], self.workflow)
+        except RateLimitError:
+            raise
+        except MeasurementError as error:
+            print(f"::warning::{repo}: the verdict of the default branch could not be read: {error}", file=sys.stderr)
+            return
+        if verdict is not None:
+            self.default_branch_verdicts[repo] = verdict
+
     def _list_one(self, repo: str) -> None:
         self.progress_by_repo[repo].started_at = time.monotonic()
         try:
             has_workflow, seen = list_repository_runs(self.api, repo, self.workflow, self.staged_repos[repo], self.window)
             self.seen_in_overlap[repo] = seen
             if has_workflow and repo in self.default_branches:
-                verdict = read_default_branch_verdict(self.api, repo, self.default_branches[repo], self.workflow)
-                if verdict is not None:
-                    self.default_branch_verdicts[repo] = verdict
+                self._read_default_branch(repo)
         except RateLimitError as error:
             self.budget.handle_rate_limit(error)
         except BudgetStoppedError:

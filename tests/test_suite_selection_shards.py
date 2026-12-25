@@ -80,7 +80,7 @@ class ShardTests(unittest.TestCase):
         return [(shard["estimate"], [item["entry"].removeprefix("checks/test_").removesuffix(".py") for item in shard["entries"]]) for shard in shards]
 
     def test_the_fewest_shards_keep_each_shard_s_two_worker_time_within_the_bound_assigned_longest_first(self) -> None:
-        # SHARD_BOUND is 90 s (180 s goal minus 90 s fixed cost).
+        # The bound of a Linux shard is 90 s (180 s goal minus 90 s fixed cost).
         # Entries 70, 50, 45, 35, 30, 20: one shard takes 130 s on two workers, two shards fit within 90 s.
         # Greedy longest-first over two shards: 70 -> s1, 50 -> s2, 45 -> s2, 35 -> s1, 30 -> s2, 20 -> s1.
         shards = self.shards([self.suite("unit", {"a": 70, "b": 50, "c": 45, "d": 35, "e": 30, "f": 20})])

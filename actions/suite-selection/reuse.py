@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
 from ignore_change import IgnoreState, parse_state
-from landing_lookup import FULL_SHA, HEX_DIGEST, Lookup, RecordError, parse_digests
+from landing_lookup import FAILED_JOB_CONCLUSIONS, FULL_SHA, HEX_DIGEST, Lookup, RecordError, parse_digests
 from revisions import git
 from suite_selection import module_name
 
@@ -35,7 +35,6 @@ RECORD_VERSION = 3
 UNLISTED_PREFIX = "unlisted:"  # starts the name under which a unit without a stored list stands in place of its key
 # What starts the name of a check without a key: such a unit, a hygiene check or a language step.
 NAME_PREFIXES = (UNLISTED_PREFIX, "hygiene:", "language:")
-FAILING_JOB_RESULTS = ("failure", "cancelled", "timed_out")
 
 
 def fallback_notice(reason: str, detail: str) -> str:
@@ -293,7 +292,7 @@ def reused_passes(root: Path, found: Lookup | None, selected: Collection[str], e
 
 def has_failing_job(needs: dict) -> bool:
     """Whether any job in ``needs`` failed, was cancelled, or timed out."""
-    return any(isinstance(job, dict) and job.get("result") in FAILING_JOB_RESULTS for job in needs.values())
+    return any(isinstance(job, dict) and job.get("result") in FAILED_JOB_CONCLUSIONS for job in needs.values())
 
 
 # --- the store ------------------------------------------------------------------------------------------------
@@ -459,13 +458,14 @@ def read_recording(directory: Path) -> set[tuple[str, str]]:
 
 
 def add_recording(record: Record, units: list[KeyedUnit], passed: set[tuple[str, str]], run_id: int, rules: IgnoreState) -> int:
-    """Add to the default-branch record every one of ``units`` whose entry files all ``passed`` in the full recording
-    ``run_id``, which ran under the ignore ``rules`` of the recorded tree, and return their number. The rest of the record stays that of the landing that wrote it. A unit without a
-    stored list gets no pass: a recording has no list to check its reads against."""
+    """Add to the default-branch record every one of ``units`` that it lacks and whose entry files all ``passed`` in the
+    full recording ``run_id``, which ran under the ignore ``rules`` of the recorded tree, and return their number. The
+    rest of the record stays that of the landing that wrote it, with each pass that this landing admitted under its own
+    ignore rules. A unit without a stored list gets no pass: a recording has no list to check its reads against."""
     added = 0
     record.ran_under[run_id] = rules
     for unit in units:
-        if not unit.unlisted and all((unit.decision.suite, entry) in passed for entry in unit.entries):
-            record.add_pass(unit.key, max(run_id, record.passed.get(unit.key, run_id)))
+        if not unit.unlisted and unit.key not in record.passed and all((unit.decision.suite, entry) in passed for entry in unit.entries):
+            record.add_pass(unit.key, run_id)
             added += 1
     return added

@@ -573,12 +573,8 @@ class FullRecordingTests(LandingFixture):
         run, stored = self.full_recording(first.commit, self.LINUX_MOVED, failing=[self.FAILED, self.PAIR[1]], with_additions=[self.ADDED])
         after = self.default_passes()
         self.assertTrue(stored)
-        self.assertEqual({**before, "passed": None, "ignore_rules": None}, {**after, "passed": None, "ignore_rules": None}, "the commit, tree and digests stay those of the landing")
-
-
         self.assertEqual({**before, "passed": None, "ignore_rules": None}, {**after, "passed": None, "ignore_rules": None}, "the commit, tree, digests and passes by name stay those of the landing")
-        self.assertLessEqual(before["passed"].items() - after["passed"].items(), {(key, first.run) for key in before["passed"]})
-        self.assertLessEqual(before["passed"].keys(), after["passed"].keys())
+        self.assertLessEqual(before["passed"].items(), after["passed"].items())
         repeated = sorted([self.FAILED, self.ADDED, *self.PAIR])
         change = self.pull_request(first.commit, {"README.md": "read by no suite\n"}, self.LINUX_MOVED)
         self.assertEqual(repeated, change.ran, "the digest that moved before the recording still selects every Linux unit")
@@ -593,7 +589,7 @@ class FullRecordingTests(LandingFixture):
         run, _ = self.full_recording(first.commit, self.LINUX_MOVED)
         after = self.default_passes()
         self.assertEqual((newer.commit, newer.run, before["tree"], before["digests"]), tuple(after[name] for name in ("commit", "run_id", "tree", "digests")))
-        self.assertLessEqual(before["passed"].keys(), after["passed"].keys())
+        self.assertLessEqual(before["passed"].items(), after["passed"].items(), "a pass that the landing holds keeps its run, and so its ignore rules")
         landing = self.land(newer.commit, {"README.md": "read by no suite\n"}, self.LINUX_MOVED)
         self.assertEqual(["tests/test_both.py", self.FAILED], landing.ran, "the recording did not run them on the newer landing's change")
         self.assertIn(run, landing.reused.values())

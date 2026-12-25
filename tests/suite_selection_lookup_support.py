@@ -17,6 +17,7 @@ from tests.suite_selection_reuse_support import FixtureRepository, landing_looku
 
 FULL_ID = re.compile(r"[0-9a-f]{40}")
 NOT_FOUND = (404, b'{"message": "Not Found"}', {})
+CUT_OFF = (200, b'{"total', {"Content-Length": "500"})  # the connection closes inside the body
 
 
 class RecordedApi:
@@ -41,7 +42,8 @@ class RecordedApi:
                 self.send_response(status)
                 for name, value in headers.items():
                     self.send_header(name, value.replace("{url}", api.url))
-                self.send_header("Content-Length", str(len(body)))
+                if "Content-Length" not in headers:
+                    self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
 
@@ -61,10 +63,11 @@ class RecordedApi:
         self.responses["/repos/owner/repository/" + path] = (200, json.dumps(document).encode(), headers)
 
     def first_answer(self, path: str, document) -> None:
-        """Answer ``path`` once with ``document``, or with a server error for None, before its recorded answer."""
+        """Answer ``path`` once with ``document``, with a server error for None or with ``CUT_OFF``, before its recorded answer."""
         full = "/repos/owner/repository/" + path
         self.later.setdefault(full, []).insert(0, self.responses[full])
-        self.responses[full] = (502, b"", {}) if document is None else (200, json.dumps(document).encode(), {})
+        self.responses[full] = ((502, b"", {}) if document is None else CUT_OFF if document is CUT_OFF
+                                else (200, json.dumps(document).encode(), {}))
 
     def artifact(self, run: int, artifact_id: int, name: str, files: dict[str, bytes] | bytes, *, expired: bool = False) -> None:
         """Serve a workflow run artifact list and redirected zip archive (read without token)."""

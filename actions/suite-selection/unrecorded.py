@@ -26,8 +26,8 @@ holds the parts of the tested tree.
   ``select`` and also reaches suite jobs, as the caller job of the pipeline does, is above those suite jobs.
 - A step of a suite job with a suite or entry-file gate belongs to the units of its gate, one whose condition names setups
   to the entry files of the job that state any of them, one whose condition requires a tool of the job to the entry files
-  whose setups name that tool, and one whose condition names a language step to that language step. A step after the last step that runs entry files and that uses no recording step only stores or reports results
-  and belongs to no unit. Every other step, and the job's other keys, belong to every unit of the job.
+  whose setups name that tool, and one whose condition names a language step to that language step. A step after the last
+  step that runs entry files and that uses no recording step only stores or reports results and belongs to no unit. Every other step, and the job's other keys, belong to every unit of the job.
 - ``permissions``, ``env`` and ``defaults`` of a workflow that holds suite jobs belong to every unit of its suite jobs,
   and ``permissions`` of the calling workflow to every unit it reaches. ``on``, ``concurrency``, names and comments
   belong to no unit.
@@ -161,8 +161,9 @@ def removed_lookups(previous, current, old, suite, entry: str) -> bool:
 def suite_list_changes(previous, current, list_path: str) -> dict[EntryFile, str]:
     """The entry files that a change of the suite list selects, with the reason: every entry file of a suite whose
     command, setups, operating system or selection per entry file changed, or the job of whose operating system changed;
-    an entry file that the change adds, whose own setups it changes, or the definition of one of whose setups it changes; and an entry file from whose lists, or from whose suite's lists, the change removes a read,
-    a module lookup of a directory in which it looks up modules included."""
+    an entry file that the change adds, whose own setups it changes, or the definition of one of whose setups it changes;
+    and an entry file from whose lists, or from whose suite's lists, the change removes a read, a module lookup of a
+    directory in which it looks up modules included."""
     before = {suite.name: suite for suite in previous.suites}
     selected: dict[EntryFile, str] = {}
     if set(previous.always) - set(current.always):
@@ -225,21 +226,6 @@ def uses_recording(step: object) -> bool:
     return isinstance(step, dict) and uses_path(step.get("uses")).endswith(RECORDING_ACTION)
 
 
-def _safe_narrow_terms(condition: str, pattern: re.Pattern[str]) -> frozenset[str] | None:
-    """Extract narrowed names from ``condition`` only when the condition is not negated or disjoined with an
-    unevaluable branch; otherwise return None so the step falls back to selecting more."""
-    if not pattern.search(condition):
-        return None
-    # A negated match or an OR branch that does not match the pattern can run outside the named set.
-    if re.search(r"!\s*" + pattern.pattern, condition, re.IGNORECASE):
-        return None
-    if "||" in condition:
-        branches = [branch.strip() for branch in condition.split("||")]
-        if not all(pattern.search(branch) and not re.search(r"!\s*" + pattern.pattern, branch, re.IGNORECASE) for branch in branches):
-            return None
-    return frozenset(pattern.findall(condition))
-
-
 def step_role(step: dict, index: int, last_entry_step: int) -> tuple[str, frozenset[str] | ci_definition.Gate | None]:
     """What a step of a suite job belongs to: ``gate`` (its suite or entry-file gate), ``setups`` (the setups its
     condition names), ``tools`` (the tools its condition requires), ``language`` (the language steps its condition
@@ -254,9 +240,9 @@ def step_role(step: dict, index: int, last_entry_step: int) -> tuple[str, frozen
         return "gate", gate
     if tools := ci_definition.required_names(condition, ci_definition.TOOL_TERM):
         return "tools", tools
-    if setups := _safe_narrow_terms(condition, SETUP_TERM):
+    if setups := ci_definition.required_names(condition, SETUP_TERM):
         return "setups", setups
-    if languages := _safe_narrow_terms(condition, ci_definition.LANGUAGE_TERM):
+    if languages := ci_definition.required_names(condition, ci_definition.LANGUAGE_RUN_TERM):
         return "language", languages
     if index > last_entry_step and not uses_recording(step):
         return "result", None
