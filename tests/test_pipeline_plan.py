@@ -1343,6 +1343,118 @@ class PartInputsAndDeparturesTests(PipelineFixture):
         for part in ("custom", "dotnet-test", "node-test", "python-test", "python-verify"):
             self.assertIs(False, outcome.plan["parts"][part]["run"], part)
 
+    IMPLIED_INPUTS_CONFIGURATION = """\
+        version: 1
+        parts:
+          dotnet-test:
+            projects:
+              - sdk-version: "10.0.x"
+                project: services/shop/Shop.Tests.csproj
+              - sdk-version: "10.0.x"
+                project: services/shop/Shop.slnx
+            paths: [src/]
+          python-test:
+            projects:
+              - python-version: "3.14"
+                working-directory: services/shop
+            paths: [src/]
+          python-verify:
+            projects:
+              - python-version: "3.13"
+                working-directory: services/shop
+            paths: [src/]
+          node-test:
+            projects:
+              - working-directory: services/shop
+            paths: [src/]
+        """
+
+    def selected(self, base: str, head: str) -> dict[str, str]:
+        """The project parts that run for the change, each with its reason."""
+        outcome = self.plan("--base", base, "--head", head)
+        self.assertEqual(0, outcome.status, outcome.summary)
+        self.assertEqual({}, outcome.plan["unmatched-paths"])
+        parts = {name: outcome.plan["parts"][name] for name in ("dotnet-test", "python-test", "python-verify", "node-test")}
+        return {name: part["reason"] for name, part in parts.items() if part["run"]}
+
+    def test_a_configuration_file_that_a_tool_finds_by_itself_selects_the_parts_that_run_the_tool(self) -> None:
+        names = {
+            "dotnet-test": ["global.json", "nuget.config", "NuGet.Config", ".editorconfig", ".globalconfig", "Directory.Build.props",
+                            "Directory.Build.targets", "Directory.Build.rsp", "Directory.Packages.props", "Directory.Solution.props",
+                            "Directory.Solution.targets"],
+            # The two files that both Python parts read come first in both lists, so that one commit holds each of them once.
+            "python-test": ["pyproject.toml", "setup.cfg", "pytest.toml", ".pytest.toml", "pytest.ini", ".pytest.ini", "tox.ini", "conftest.py"],
+            "python-verify": ["pyproject.toml", "setup.cfg", "ruff.toml", ".ruff.toml", "mypy.ini", ".mypy.ini"],
+            "node-test": ["package.json", ".browserslistrc", "browserslist", ".postcssrc", ".postcssrc.json", ".postcssrc.yaml", ".postcssrc.yml",
+                          ".postcssrc.ts", ".postcssrc.cts", ".postcssrc.mts", ".postcssrc.js", ".postcssrc.cjs", ".postcssrc.mjs",
+                          "postcss.config.ts", "postcss.config.cts", "postcss.config.mts", "postcss.config.js", "postcss.config.cjs",
+                          "postcss.config.mjs", "postcss.config.json"],
+        }
+        base = self.commit({CONFIGURATION: self.IMPLIED_INPUTS_CONFIGURATION, "src/a.txt": "1\n"})
+        for index in range(max(map(len, names.values()))):
+            added = {part: f"services/{files[index]}" for part, files in names.items() if index < len(files)}
+            with self.subTest(added=added):
+                head = self.commit(dict.fromkeys(added.values(), "1\n"))
+                self.assertEqual({part: f"{path} changed" for part, path in added.items()}, self.selected(base, head))
+                git(self.repository, "reset", "--quiet", "--hard", base)
+        head = self.commit({"services/eslint.config.js": "1\n", "services/ci.runsettings": "1\n"})
+        self.assertEqual({}, self.selected(base, head))
+
+    def test_an_implied_input_selects_its_part_from_the_project_s_folder_up_to_the_root_and_nowhere_else(self) -> None:
+        names = {"dotnet-test": "Directory.Build.props", "python-test": "pytest.ini", "python-verify": "ruff.toml", "node-test": ".browserslistrc"}
+        base = self.commit({CONFIGURATION: self.IMPLIED_INPUTS_CONFIGURATION, "src/a.txt": "1\n"})
+        for folder in ("", "services/", "services/shop/"):
+            for change, text in (("added", "1\n"), ("changed", "2\n"), ("removed", None)):
+                with self.subTest(folder=folder, change=change):
+                    head = self.commit({folder + name: text for name in names.values()})
+                    self.assertEqual(set(names), set(self.selected(base, head)))
+                    base = head
+        head = self.commit({folder + name: "1\n" for folder in ("other/", "services/shopping/", "services/other/", "docs/services/shop/")
+                            for name in names.values()})
+        self.assertEqual({}, self.selected(base, head))
+
+    def test_the_target_files_named_after_a_solution_select_its_part_from_the_solution_s_folder_only(self) -> None:
+        base = self.commit({CONFIGURATION: self.IMPLIED_INPUTS_CONFIGURATION, "src/a.txt": "1\n"})
+        for path, runs in (
+            ("services/shop/before.Shop.sln.targets", True),
+            ("services/shop/after.Shop.slnx.targets", True),
+            ("after.Shop.sln.targets", False),
+        ):
+            with self.subTest(path=path):
+                head = self.commit({path: "<Project />\n"})
+                self.assertIs(runs, "dotnet-test" in self.selected(base, head))
+                base = head
+
+    def test_the_python_language_step_selects_a_python_test_part_only_when_that_part_runs_it(self) -> None:
+        def configuration(verify: str) -> str:
+            return ("version: 1\nparts:\n  python-test:\n    projects:\n"
+                    "      - {python-version: \"3.14\", working-directory: backend, install: dev}\n    paths: [src/]\n" + verify)
+
+        def verify(project: str) -> str:
+            return f"  python-verify:\n    projects:\n      - {{{project}}}\n    paths: [src/]\n"
+
+        same = {"part:python-test": "a" * 64, "part:python-verify": "b" * 64, "language:python": "c" * 64}
+        shared = self.directory / "shared-lookup.json"
+        for case, text, runs in (
+            ("no verification", configuration(""), False),
+            ("another version", configuration(verify('python-version: "3.13", working-directory: backend, install: dev')), False),
+            ("another folder", configuration(verify('python-version: "3.14", working-directory: cli')), False),
+            ("the same project", configuration(verify('python-version: "3.14", working-directory: backend')), True),
+        ):
+            base = self.commit({CONFIGURATION: text, "README.md": f"{case}\n"})
+            for source, files, current in (
+                ("digest", {"README.md": "2\n"}, {**same, "language:python": "d" * 64}),
+                ("shared code", {"actions/python-language-step/python_language_step.py": f"{case}\n"}, same),
+                ("pins", {"actions/repository-hygiene/pins.json": f"{case}\n"}, same),
+            ):
+                with self.subTest(case=case, source=source):
+                    shared.write_text(json.dumps({"digests": current, "previous": same}), encoding="utf-8")
+                    head = self.commit(files)
+                    outcome = self.plan("--base", base, "--head", head, "--shared-lookup", str(shared))
+                    self.assertEqual(0, outcome.status, outcome.summary)
+                    self.assertIs(runs, outcome.plan["parts"]["python-test"]["run"])
+                    base = head
+
     def test_a_paths_pattern_that_matches_no_tracked_file_is_reported_by_the_plan(self) -> None:
         base = self.commit({
             CONFIGURATION: """\

@@ -47,7 +47,7 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
@@ -76,6 +76,10 @@ SUITE_SELECTION_WINDOWS = "suite-selection-windows"
 POWERSHELL_TEST = "powershell-test"
 FS25_VERIFY = "fs25-verify"
 DOTNET_VERIFY = "dotnet-verify"
+DOTNET_TEST = "dotnet-test"
+NODE_TEST = "node-test"
+PYTHON_TEST = "python-test"
+PYTHON_VERIFY = "python-verify"
 DEFAULT_JOB_TIMEOUT_MINUTES = 10
 TIMEOUTS_FILE = PART_FOLDER / "timeouts.json"
 
@@ -101,37 +105,32 @@ POLL_SECONDS = 10
 DISCOVERY_SECONDS = 30
 FAILING_RESULTS = ("failure", "cancelled", "timed_out")
 INPUTS_UNKNOWN_REASON = "inputs unknown"
+LANGUAGE_STEP_SHARED_INPUTS = (
+    "actions/python-language-step/",
+    "actions/repository-hygiene/pins.json",
+    "actions/repository-hygiene/install_tools.py",
+)
 # Each pipeline part's own shared code and pin files in SharedWorkflows, which select the part where this repository
 # calls the pipeline by local path. The pipeline's own folder and workflow are not among them: each part's job in the
 # workflow and the files it runs make up its part digest (``PART_DIGESTS``). A folder's consumer kit
 # (``PART_SHARED_EXCLUDED``), which no job runs, selects no part, as it moves no part digest.
 PART_SHARED_INPUTS: dict[str, tuple[str, ...]] = {
-    "python-verify": (
-        "actions/python-language-step/",
-        "actions/python-tests/",
-        "actions/repository-hygiene/pins.json",
-        "actions/repository-hygiene/install_tools.py",
-    ),
-    "python-test": (
-        "actions/python-tests/",
-        "actions/python-language-step/",
-        "actions/repository-hygiene/pins.json",
-        "actions/repository-hygiene/install_tools.py",
-    ),
-    "dotnet-test": ("actions/dotnet-test/",),
+    PYTHON_VERIFY: ("actions/python-tests/", *LANGUAGE_STEP_SHARED_INPUTS),
+    PYTHON_TEST: ("actions/python-tests/", *LANGUAGE_STEP_SHARED_INPUTS),
+    DOTNET_TEST: ("actions/dotnet-test/",),
     DOTNET_VERIFY: ("actions/dotnet-verify/",),
     FS25_VERIFY: ("actions/fs25-verify/",),
-    "node-test": ("actions/node-test/",),
+    NODE_TEST: ("actions/node-test/",),
     POWERSHELL_TEST: ("actions/powershell-test/",),
 }
 PART_SHARED_EXCLUDED = ("consumer-kit",)
 
 
-def shared_input_changed(name: str, changed: list[str]) -> str | None:
-    """The first changed file of a part's own shared code that its job runs: under one of its ``PART_SHARED_INPUTS``
-    and, under a folder, outside the folder's consumer kit; None when there is none."""
+def shared_input_changed(patterns: tuple[str, ...], changed: list[str]) -> str | None:
+    """The first changed file of a part's own shared code that its job runs: under one of ``patterns``, as
+    ``shared_code`` gives them, and, under a folder, outside the folder's consumer kit; None when there is none."""
     for path in changed:
-        for pattern in PART_SHARED_INPUTS.get(name, ()):
+        for pattern in patterns:
             if pattern.endswith("/"):
                 if path.startswith(pattern) and path.removeprefix(pattern).split("/")[0] not in PART_SHARED_EXCLUDED:
                     return path
@@ -140,16 +139,18 @@ def shared_input_changed(name: str, changed: list[str]) -> str | None:
     return None
 
 
-# Shared CI digests (from shared-lookup.json) that select a pipeline part when moved.
+LANGUAGE_STEP_DIGEST = "language:python"
+# Shared CI digests (from shared-lookup.json) that select a pipeline part when moved. ``shared_code`` leaves the
+# language step out for a python-test part that does not run it.
 PART_DIGESTS: dict[str, tuple[str, ...]] = {
     "custom": ("part:custom",),
-    "dotnet-test": ("part:dotnet-test",),
+    DOTNET_TEST: ("part:dotnet-test",),
     DOTNET_VERIFY: ("part:dotnet-verify",),
     FS25_VERIFY: ("part:fs25-verify", "tool:luau-compile"),
-    "node-test": ("part:node-test",),
+    NODE_TEST: ("part:node-test",),
     POWERSHELL_TEST: ("part:powershell-test",),
-    "python-verify": ("part:python-verify", "language:python"),
-    "python-test": ("part:python-test", "language:python"),
+    PYTHON_VERIFY: ("part:python-verify", LANGUAGE_STEP_DIGEST),
+    PYTHON_TEST: ("part:python-test", LANGUAGE_STEP_DIGEST),
 }
 ALL_ZERO = re.compile(r"^0+$")
 VERSION_FOLDER = re.compile(r"^v([1-9][0-9]*)$")
@@ -779,7 +780,7 @@ def declared_input_patterns(name: str, config: dict) -> list[str]:
             cleaned_wd = wd.strip("/") if isinstance(wd, str) else ""
             if cleaned_wd and cleaned_wd != ".":
                 patterns.append(cleaned_wd + "/")
-            elif name == "node-test":
+            elif name == NODE_TEST:
                 patterns.extend(("package.json", "package-lock.json", ".nvmrc"))
             install = project.get("install")
             if isinstance(install, str) and install:
@@ -789,6 +790,51 @@ def declared_input_patterns(name: str, config: dict) -> list[str]:
                 else:
                     patterns.extend(prefix + manifest for manifest in ("pyproject.toml", "setup.py", "setup.cfg"))
     return list(dict.fromkeys(patterns))
+
+
+# The configuration files that a part's tools find by themselves in a project's folder or a parent of it, in lower
+# case: Windows runners ignore the case of a name, and NuGet accepts several spellings on Linux.
+POSTCSS_SCRIPT_EXTENSIONS = ("ts", "cts", "mts", "js", "cjs", "mjs")
+IMPLIED_INPUT_NAMES: dict[str, frozenset[str]] = {
+    DOTNET_TEST: frozenset({
+        "global.json", "nuget.config", ".editorconfig", ".globalconfig",
+        "directory.build.props", "directory.build.targets", "directory.build.rsp", "directory.packages.props",
+        "directory.solution.props", "directory.solution.targets",
+    }),
+    PYTHON_TEST: frozenset({
+        "pytest.toml", ".pytest.toml", "pytest.ini", ".pytest.ini", "pyproject.toml", "tox.ini", "setup.cfg", "conftest.py",
+    }),
+    PYTHON_VERIFY: frozenset({"pyproject.toml", "ruff.toml", ".ruff.toml", "mypy.ini", ".mypy.ini", "setup.cfg"}),
+    NODE_TEST: frozenset({
+        "package.json", ".browserslistrc", "browserslist",
+        ".postcssrc", ".postcssrc.json", ".postcssrc.yaml", ".postcssrc.yml", "postcss.config.json",
+        *(f"{stem}.{extension}" for stem in (".postcssrc", "postcss.config") for extension in POSTCSS_SCRIPT_EXTENSIONS),
+    }),
+}
+
+
+def implied_inputs(name: str, project: dict) -> set[tuple[str, str]]:
+    """The files that the tools of part ``name`` look for by themselves for ``project``, whether they exist or not:
+    each as its folder and its name in lower case."""
+    file = project.get("project")
+    folder = normalize_working_directory(file.rpartition("/")[0] if isinstance(file, str) else project.get("working-directory"))
+    found = {(ancestor, implied) for ancestor in directory_ancestors(folder) for implied in IMPLIED_INPUT_NAMES.get(name, ())}
+    if isinstance(file, str) and file.lower().endswith((".sln", ".slnx")):
+        solution = file.rpartition("/")[2].lower().rpartition(".")[0]
+        found |= {(folder, f"{hook}.{solution}.{extension}.targets") for hook in ("before", "after") for extension in ("sln", "slnx")}
+    return found
+
+
+def part_inputs(name: str, config: dict, paths: Iterable[str]) -> list[str]:
+    """Those of ``paths`` that are inputs of the part: they match its ``paths``, or its projects declare or imply them."""
+    expressions = [pattern_expression(pattern) for pattern in (*config.get("paths", ()), *declared_input_patterns(name, config))]
+    implied = set().union(*(implied_inputs(name, project) for project in config.get("projects", ())))
+    found = []
+    for path in paths:
+        folder, _, file = path.rpartition("/")
+        if (folder, file.lower()) in implied or any(expression.fullmatch(path) for expression in expressions):
+            found.append(path)
+    return found
 
 
 def tracked_files(root: Path) -> set[str] | None:
@@ -966,6 +1012,17 @@ def moved_part_digests(path: str | None, *, lookup_case: str | None = None,
     return moved_digest_names(digests, previous), DIGEST_FALLBACK_SUFFIX
 
 
+def shared_code(name: str, parts: dict) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """The digests and the shared files of what the job of part ``name`` runs under the configuration ``parts``."""
+    digests, inputs = PART_DIGESTS.get(name, ()), PART_SHARED_INPUTS.get(name, ())
+    if name == PYTHON_TEST:
+        test_projects, _ = fold_python_projects(parts.get(PYTHON_VERIFY, {}).get("projects", []), parts[name]["projects"])
+        if not any(project.get("verify") for project in test_projects):
+            digests = tuple(digest for digest in digests if digest != LANGUAGE_STEP_DIGEST)
+            inputs = tuple(path for path in inputs if path not in LANGUAGE_STEP_SHARED_INPUTS)
+    return digests, inputs
+
+
 def decide(name: str, version: SchemaVersion, parts: dict, base_parts: dict, changed: list[str] | None,
            identical_reason: str | None = None, tested_base_parts: dict | None = None,
            moved_digests: set[str] | None = None,
@@ -976,7 +1033,7 @@ def decide(name: str, version: SchemaVersion, parts: dict, base_parts: dict, cha
         return True, "always runs", False
     if name not in parts:
         return False, "switched off", False
-    part_digests = PART_DIGESTS.get(name, ())
+    part_digests, shared_inputs = shared_code(name, parts)
     if part_digests:
         if moved_digests is None:
             return True, f"`{part_digests[0]}` {digest_fallback_suffix}", False
@@ -992,7 +1049,7 @@ def decide(name: str, version: SchemaVersion, parts: dict, base_parts: dict, cha
         if base_parts.get(name) != parts[name] or (tested_base_parts is not None and tested_base_parts.get(name) != parts[name]):
             return True, "its configuration changed", False
         directory = normalize_working_directory(config.get("working-directory", "."))
-        matched = dotnet_verify_input_match(changed, directory) or shared_input_changed(name, changed)
+        matched = dotnet_verify_input_match(changed, directory) or shared_input_changed(shared_inputs, changed)
         if matched:
             return True, f"{matched} changed", False
         fallback = dotnet_verify_config_fallback(root, directory, tracked)
@@ -1014,9 +1071,9 @@ def decide(name: str, version: SchemaVersion, parts: dict, base_parts: dict, cha
         matched = next((path for path in changed if path in checkout_paths), None)
         unchanged = "no declared package file changed"
     else:
-        matched = first_match([*patterns, *declared_input_patterns(name, config)], changed)
+        matched = next(iter(part_inputs(name, config, changed)), None)
         unchanged = "no changed path matches its paths"
-    matched = matched or shared_input_changed(name, changed)
+    matched = matched or shared_input_changed(shared_inputs, changed)
     return (True, f"{matched} changed", False) if matched else (False, unchanged, False)
 
 
@@ -1060,7 +1117,7 @@ def powershell_script_reason(root: Path, script: str, entry: dict, before: dict,
     except (OSError, RuntimeError, ValueError):
         target = script
     matched = next((path for path in changed if path in (script, target) or script.startswith(path + "/")), None)
-    matched = matched or first_match(entry["paths"], changed) or shared_input_changed(POWERSHELL_TEST, changed)
+    matched = matched or first_match(entry["paths"], changed) or shared_input_changed(PART_SHARED_INPUTS[POWERSHELL_TEST], changed)
     return (True, f"{matched} changed") if matched else (False, "no changed path matches its inputs")
 
 
@@ -1133,40 +1190,42 @@ def read_unit_decisions(path: str | None) -> dict | None:
     return raw
 
 
+def fold_python_projects(verify_projects: list[dict], test_projects: list[dict]) -> tuple[list[dict], list[dict]]:
+    """The python-test projects, each with ``verify`` where its job also runs the language step for a matching
+    python-verify project, and the python-verify projects that match none."""
+    folded = [dict(project) for project in test_projects]
+    remaining = []
+    for verify_project in verify_projects:
+        for test_project in folded:
+            if (
+                not test_project.get("verify")
+                and test_project.get("runner-label", "ubuntu-26.04") == "ubuntu-26.04"
+                and test_project.get("python-version") == verify_project.get("python-version")
+                and test_project.get("working-directory", ".") == verify_project.get("working-directory", ".")
+                and verify_project.get("install", "") in ("", test_project.get("install", ""))
+            ):
+                test_project["verify"] = True
+                test_project["format-check"] = bool(verify_project.get("format-check", False))
+                break
+        else:
+            remaining.append(verify_project)
+    return folded, remaining
+
+
 def combine_python_projects(decisions: dict) -> None:
     """Fold matching python-verify projects into python-test so each Python project installs once per run."""
-    verify, test = decisions.get("python-verify"), decisions.get("python-test")
+    verify, test = decisions.get(PYTHON_VERIFY), decisions.get(PYTHON_TEST)
     if not (verify and verify.get("run") and test and test.get("run")):
         return
     verify_projects = verify.get("config", {}).get("projects")
     test_projects = test.get("config", {}).get("projects")
     if not isinstance(verify_projects, list) or not isinstance(test_projects, list):
         return
-    updated_test = [dict(project) for project in test_projects]
-    remaining_verify = []
-    for verify_project in verify_projects:
-        verify_dir = verify_project.get("working-directory", ".")
-        verify_version = verify_project.get("python-version")
-        verify_install = verify_project.get("install", "")
-        matched = False
-        for test_project in updated_test:
-            if (
-                not test_project.get("verify")
-                and test_project.get("runner-label", "ubuntu-26.04") == "ubuntu-26.04"
-                and test_project.get("python-version") == verify_version
-                and test_project.get("working-directory", ".") == verify_dir
-                and verify_install in ("", test_project.get("install", ""))
-            ):
-                test_project["verify"] = True
-                test_project["format-check"] = bool(verify_project.get("format-check", False))
-                matched = True
-                break
-        if not matched:
-            remaining_verify.append(verify_project)
-    if len(remaining_verify) != len(verify_projects):
-        test["config"] = {**test["config"], "projects": updated_test}
-        verify["config"] = {**verify["config"], "projects": remaining_verify}
-        if not remaining_verify:
+    folded, remaining = fold_python_projects(verify_projects, test_projects)
+    if len(remaining) != len(verify_projects):
+        test["config"] = {**test["config"], "projects": folded}
+        verify["config"] = {**verify["config"], "projects": remaining}
+        if not remaining:
             verify["run"] = False
             verify["reason"] = "combined into python-test"
 
