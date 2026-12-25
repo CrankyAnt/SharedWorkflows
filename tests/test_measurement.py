@@ -1516,7 +1516,7 @@ class MeasurementBudgetsRateLimitsAndCapSplitTests(MeasurementFixture):
             "--workers",
             "1",
             "--request-budget",
-            "4",
+            "5",
         )
         self.assertEqual(0, first.status, first.stderr)
         self.assertTrue(store_path.is_file())
@@ -1734,6 +1734,127 @@ class MeasurementBudgetsRateLimitsAndCapSplitTests(MeasurementFixture):
         self.assertEqual(1, len(self.management.issues), [i["title"] for i in self.management.issues])
         self.assertIn(OTHER, self.management.issues[0]["title"])
         self.assertIn("No ci.yml workflow", self.management.issues[0]["title"])
+
+
+class MeasurementRedDefaultBranchTests(MeasurementFixture):
+    FIRST, SECOND, THIRD = "a" * 40, "b" * 40, "c" * 40
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.consumer = self.stand_in.repository(CONSUMER)
+        self.minute = 0
+
+    def landing(self, commit: str, verdict: str | None, **fields) -> int:
+        """A run on the default branch, each started after the one before it; ``verdict`` None is a run that goes on."""
+        self.minute += 1
+        started = f"2026-04-01T08:{self.minute:02d}:00Z"
+        if verdict is None:
+            state = {"status": "in_progress", "conclusion": None, "verdict_job_name": None}
+        else:
+            state = {"conclusion": verdict, "verdict_conclusion": verdict, "verdict_completed_at": started.replace("T08", "T09"),
+                     "extra_jobs": [{"name": "ci / custom", "status": "completed", "conclusion": verdict, "completed_at": started}]}
+        return self.consumer.add_run(started, **{"event": "push", "head_sha": commit, **state, **fields})
+
+    def dispatched(self, commit: str, verdict: str | None, tip: str, **fields) -> int:
+        """A dispatch run for ``commit``, started while ``tip`` was the newest commit."""
+        return self.landing(tip, verdict, event="repository_dispatch", display_title=f"dependabot-merged {commit}", **fields)
+
+    def measure(self) -> list[dict]:
+        """The open issues about a red default branch after a measurement."""
+        outcome = self.run_measurement("measure", "--own-repository", MANAGEMENT)
+        self.assertEqual(0, outcome.status, outcome.stderr)
+        return [issue for issue in self.management.issues if issue["state"] == "open" and "red-default-branch:" in issue["body"]]
+
+    def test_a_red_default_branch_has_one_issue_until_a_newer_commit_is_green(self) -> None:
+        run = self.landing(self.FIRST, "failure")
+        issue, = self.measure()
+        for named in (CONSUMER, self.FIRST, f"/actions/runs/{run}", "ci / custom"):
+            self.assertIn(named, issue["body"])
+        self.landing(self.SECOND, "failure")
+        self.assertEqual([issue], self.measure())
+        self.landing(self.THIRD, None)
+        self.assertEqual([issue], self.measure())
+        self.landing(self.THIRD, "success")
+        self.assertEqual([], self.measure())
+        self.assertEqual("closed", issue["state"])
+
+    def test_a_green_later_attempt_of_the_red_run_closes_the_issue(self) -> None:
+        run = self.landing(self.FIRST, "failure")
+        self.assertEqual(1, len(self.measure()))
+        for job in self.consumer.jobs[run]:
+            job["conclusion"] = "success"
+        self.consumer.runs[-1]["conclusion"] = "success"
+        self.assertEqual([], self.measure())
+
+    def test_the_newest_commit_with_a_finished_verdict_decides(self) -> None:
+        first, second, third = self.FIRST, self.SECOND, self.THIRD
+        late, early = {"verdict_completed_at": "2026-04-01T11:00:00Z"}, {"verdict_completed_at": "2026-04-01T09:00:00Z"}
+        table = {
+            "green, and an older commit's red run finished last": (False, lambda: (
+                self.landing(first, "failure", **late), self.landing(second, "success", **early))),
+            "red, and an older commit's green run finished last": (True, lambda: (
+                self.landing(first, "success", **late), self.landing(second, "failure", **early))),
+            "a newer commit whose run goes on": (True, lambda: (self.landing(first, "failure"), self.landing(second, None))),
+            "a cancelled run": (True, lambda: (self.landing(first, "failure"), self.landing(second, "success", conclusion="cancelled"))),
+            "a red cancelled run": (False, lambda: (self.landing(first, "success"), self.landing(second, "failure", conclusion="cancelled"))),
+            "a full recording": (False, lambda: (self.landing(first, "success"), self.landing(second, "failure", event="schedule"))),
+            "a pull request from a branch of the same name": (False, lambda: (
+                self.landing(first, "success"), self.landing(second, "failure", event="pull_request"))),
+            "a dispatch run without a commit": (False, lambda: (
+                self.landing(first, "success"),
+                self.landing(second, "failure", event="repository_dispatch", display_title="dependabot-merged"))),
+            "a dispatch run on the commit in its title": (True, lambda: (
+                self.landing(first, "success"), self.dispatched(second, "failure", tip=second))),
+            "a red dispatch run for an older commit, started after the newest landed": (False, lambda: (
+                self.landing(second, "success"), self.dispatched(first, "failure", tip=second))),
+            "a green dispatch run for an older commit, started after the newest landed": (True, lambda: (
+                self.landing(second, "failure"), self.dispatched(first, "success", tip=second))),
+            "a dispatch run for a commit between two others": (True, lambda: (
+                self.landing(first, "success"), self.landing(third, None), self.dispatched(second, "failure", tip=third))),
+            "a newer run of the same commit": (False, lambda: (
+                self.dispatched(first, "failure", tip=first), self.dispatched(first, "success", tip=first))),
+            "a newer commit whose run gave no verdict": (True, lambda: (
+                self.landing(first, "failure"), self.landing(second, "failure", verdict_conclusion="skipped"))),
+        }
+        for name, (red, runs) in table.items():
+            with self.subTest(name):
+                self.consumer.runs.clear()
+                self.management.issues.clear()
+                runs()
+                self.assertEqual(red, len(self.measure()) == 1)
+
+    def test_an_answer_that_shows_no_verdict_leaves_the_issue_open(self) -> None:
+        self.landing(self.FIRST, "failure")
+        self.assertEqual(1, len(self.measure()))
+        run = self.landing(self.SECOND, "success")
+        with mock.patch.dict(self.consumer.jobs, {run: []}):
+            self.assertEqual(1, len(self.measure()))
+        with mock.patch.object(self.consumer, "runs", []):
+            self.assertEqual(1, len(self.measure()))
+        self.assertEqual([], self.measure())
+
+    def test_only_a_red_default_branch_opens_an_issue_again_within_the_cooldown(self) -> None:
+        def open_issues(key: str) -> int:
+            return sum(issue["state"] == "open" and f"measurement-finding: {key} " in issue["body"] for issue in self.management.issues)
+
+        red, slow = f"red-default-branch:{CONSUMER}", f"miss:{CONSUMER}:within-3m"
+        self.landing(self.FIRST, "failure")
+        self.measure()
+        self.assertEqual({red: 1, slow: 1}, {key: open_issues(key) for key in (red, slow)})
+        for issue in self.management.issues:
+            issue.update(state="closed", closed_at="2026-03-31T12:00:00Z", updated_at="2026-03-31T12:00:00Z")
+        self.landing(self.SECOND, "failure")
+        for measurement in ("the first after the closure", "the next"):
+            self.measure()
+            for key, count in {red: 1, slow: 0}.items():
+                with self.subTest(measurement, key=key):
+                    self.assertEqual(count, open_issues(key))
+
+    def test_a_removed_repository_closes_the_issue(self) -> None:
+        self.landing(self.FIRST, "failure")
+        self.assertEqual(1, len(self.measure()))
+        self.stand_in.installed.remove(CONSUMER)
+        self.assertEqual([], self.measure())
 
 
 class MeasurementCooldownReportAndProgressTests(MeasurementFixture):

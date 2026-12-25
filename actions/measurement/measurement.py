@@ -34,9 +34,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 _SCRIPT_DIR = str(Path(__file__).resolve().parent)
-if _SCRIPT_DIR not in sys.path:
-    sys.path.insert(0, _SCRIPT_DIR)
+_SUITE_SELECTION_DIR = str(Path(__file__).resolve().parent.parent / "suite-selection")
+for _folder in (_SUITE_SELECTION_DIR, _SCRIPT_DIR):
+    if _folder not in sys.path:
+        sys.path.insert(0, _folder)
 
+from landing_lookup import RUNS_PER_PAGE, CommitVerdict, default_branch_commit, listed, newest_verdict  # noqa: E402
 from measurement_api import (  # noqa: E402
     API_TIMEOUT,
     DEFAULT_MAX_RPS,
@@ -119,7 +122,7 @@ OWN_MARKER_PATTERN = re.compile(rf"^{MARKER_PATTERN.pattern}\r?$", re.MULTILINE)
 WORKFLOW_BOT = "github-actions[bot]"
 REPOSITORY_NAME = r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+"
 REPOSITORY_FINDING_PATTERN = re.compile(
-    rf"(?:no-workflow|no-verdict):({REPOSITORY_NAME})|"
+    rf"(?:no-workflow|no-verdict|red-default-branch):({REPOSITORY_NAME})|"
     rf"miss:({REPOSITORY_NAME}):(?:within-3m|no-tests-median-1m|fixed-cost|language-step)"
 )
 
@@ -641,6 +644,30 @@ def list_repository_runs(
     return True, seen_ids
 
 
+def landing_ages(runs: list[dict]) -> dict[str, tuple[int, int]]:
+    """The commits that ``runs`` on the default branch count for, lower for a newer commit. The Measurement App may not
+    read commits, so the runs give the order: a run starts with the then newest commit as its head, so a commit is as new
+    as the first run with it as head. A commit that only dispatch runs name, after a newer one landed, is just older than
+    the head of its first run."""
+    first_run: dict[str, int] = {}
+    counted = sorted(((run["id"], commit, str(run.get("head_sha"))) for run in runs if (commit := default_branch_commit(run))))
+    for run_id, _, head in counted:
+        first_run.setdefault(head, run_id)
+    ages: dict[str, tuple[int, int]] = {}
+    for _, commit, head in counted:
+        ages.setdefault(commit, (-first_run[commit], 0) if commit in first_run else (-first_run[head], 1))
+    return ages
+
+
+def read_default_branch_verdict(api: Api, repository: str, branch: str, workflow: str) -> CommitVerdict | None:
+    """The verdict on the newest default-branch commit that has one, among the newest runs. It reads the latest attempt
+    of a run and not the records, which hold the first, so a passed re-run counts."""
+    runs = listed(api.get(f"repos/{repository}/actions/workflows/{urllib.parse.quote(workflow)}/runs"
+                          f"?branch={urllib.parse.quote(branch, safe='')}&per_page={RUNS_PER_PAGE}"), "workflow_runs")
+    return newest_verdict(runs, landing_ages(runs),
+                          lambda run_id: api.pages(f"repos/{repository}/actions/runs/{run_id}/jobs", "jobs", allow_missing=True) or [])
+
+
 def _latest_job_completed_at(jobs: list[dict] | None) -> datetime.datetime | None:
     latest: datetime.datetime | None = None
     for job in jobs or ():
@@ -1135,6 +1162,7 @@ class Finding:
     key: str
     title: str
     body: str
+    cooldown: bool = True  # whether a recently closed issue with this key keeps a new one from opening
 
 
 def misses_of(
@@ -1249,6 +1277,27 @@ def misses_of(
     return findings
 
 
+def red_default_branch_key(repository: str) -> str:
+    return f"red-default-branch:{repository}"
+
+
+def red_default_branch_finding(repository: str, found: CommitVerdict) -> Finding:
+    return Finding(
+        key=red_default_branch_key(repository),
+        title=f"Red default branch: {repository}",
+        body="\n".join([
+            f"The newest default-branch commit of `{repository}` with a finished verdict is red.",
+            "",
+            f"- Commit: {found.commit}",
+            f"- Run: {found.run_url}",
+            f"- Failed: {found.failed_text}",
+            "",
+            "The first daily measurement that finds a newer verdict green closes this issue.",
+        ]),
+        cooldown=False,
+    )
+
+
 def recovery_reasons(item: RepositoryMetrics, workflow: str, active_keys: set[str]) -> dict[str, str]:
     """Use the existing miss checks once each target has current data to compare."""
     if item.error is not None or not item.has_workflow or not item.coverage.complete:
@@ -1281,7 +1330,8 @@ def report_findings(
     if not findings and not resolutions and installation is None:
         return []
     open_issues = api.pages(f"repos/{repository}/issues?state=open") or []
-    suppressed = {key for issue in open_issues for key in MARKER_PATTERN.findall(issue.get("body") or "")}
+    opened = {key for issue in open_issues for key in MARKER_PATTERN.findall(issue.get("body") or "")}
+    cooling: set[str] = set()
     if findings and cooldown_days > 0 and now is not None:
         cooldown_cutoff = now - datetime.timedelta(days=cooldown_days)
         since = urllib.parse.quote(format_moment(cooldown_cutoff), safe="")
@@ -1293,16 +1343,16 @@ def report_findings(
                 except ValueError:
                     continue
                 if closed_at >= cooldown_cutoff:
-                    suppressed.update(MARKER_PATTERN.findall(issue.get("body") or ""))
+                    cooling.update(MARKER_PATTERN.findall(issue.get("body") or ""))
     changes: list[str] = []
     for finding in findings:
-        if finding.key in suppressed:
+        if finding.key in opened or (finding.cooldown and finding.key in cooling):
             continue
         created = api.send("POST", f"repos/{repository}/issues", {
             "title": finding.title,
             "body": f"{finding.body}\n\n{MARKER.format(key=finding.key)}\n",
         })
-        suppressed.add(finding.key)
+        opened.add(finding.key)
         changes.append(f"Opened issue #{created.get('number')}: {finding.title}")
 
     if resolutions or installation is not None:
@@ -1411,6 +1461,7 @@ class _MeasureSession:
         window: MeasurementWindow,
         workers: int,
         store_out_path: Path | None,
+        default_branches: dict[str, str],
     ) -> None:
         self.api = api
         self.budget = budget
@@ -1420,6 +1471,8 @@ class _MeasureSession:
         self.window = window
         self.workers = max(1, workers)
         self.store_out_path = store_out_path
+        self.default_branches = default_branches
+        self.default_branch_verdicts: dict[str, CommitVerdict] = {}
         self.pre_run_snapshots: dict[str, dict | None] = {
             repo: copy.deepcopy(store["repositories"].get(repo)) for repo in repositories
         }
@@ -1476,8 +1529,12 @@ class _MeasureSession:
     def _list_one(self, repo: str) -> None:
         self.progress_by_repo[repo].started_at = time.monotonic()
         try:
-            _, seen = list_repository_runs(self.api, repo, self.workflow, self.staged_repos[repo], self.window)
+            has_workflow, seen = list_repository_runs(self.api, repo, self.workflow, self.staged_repos[repo], self.window)
             self.seen_in_overlap[repo] = seen
+            if has_workflow and repo in self.default_branches:
+                verdict = read_default_branch_verdict(self.api, repo, self.default_branches[repo], self.workflow)
+                if verdict is not None:
+                    self.default_branch_verdicts[repo] = verdict
         except RateLimitError as error:
             self.budget.handle_rate_limit(error)
         except BudgetStoppedError:
@@ -1645,6 +1702,7 @@ def run_measure(options: argparse.Namespace) -> int:
         prune_store(store, now, DEFAULT_RETENTION_DAYS)
 
         installation: set[str] | None = None
+        default_branches: dict[str, str] = {}
         if options.local:
             if not options.repository:
                 raise SetupError("the local mode names its repositories with --repository")
@@ -1672,6 +1730,7 @@ def run_measure(options: argparse.Namespace) -> int:
                 for item in found
                 if not item.get("archived") and str(item["full_name"]) != options.own_repository
             ]
+            default_branches = {str(item["full_name"]): str(item["default_branch"]) for item in found}
 
         session = _MeasureSession(
             api=api,
@@ -1682,6 +1741,7 @@ def run_measure(options: argparse.Namespace) -> int:
             window=window,
             workers=int(options.workers),
             store_out_path=store_out_path,
+            default_branches=default_branches,
         )
         session.list_all()
         session.fetch_details()
@@ -1699,6 +1759,7 @@ def run_measure(options: argparse.Namespace) -> int:
             for item in results
             for finding in misses_of(item, window.window_days, thresholds, workflow=options.workflow)
         ]
+        findings += [red_default_branch_finding(repo, found) for repo, found in sorted(session.default_branch_verdicts.items()) if not found.passed]
         changes: list[str] = []
         if own_api is not None:
             active_keys = {finding.key for finding in findings}
@@ -1706,6 +1767,10 @@ def run_measure(options: argparse.Namespace) -> int:
             for item in results:
                 if item.repository in session.seen_in_overlap and session.progress_by_repo[item.repository].remaining == 0:
                     resolutions.update(recovery_reasons(item, options.workflow, active_keys))
+            resolutions.update({
+                red_default_branch_key(repo): f"The default branch of `{repo}` is green again at {branch_verdict.commit}, in {branch_verdict.run_url}."
+                for repo, branch_verdict in session.default_branch_verdicts.items() if branch_verdict.passed
+            })
             changes = report_findings(
                 own_api, options.own_repository, findings, now=now, cooldown_days=FINDING_COOLDOWN_DAYS,
                 resolutions=resolutions, installation=installation,

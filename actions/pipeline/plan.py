@@ -3,6 +3,7 @@
 
     python3 plan.py plan    [--root DIR] [--schemas DIR] [--shared-workflow FILE] [--base SHA --head SHA [--compare merge-base|direct]]
                             [--workflow NAME] [--event NAME] [--pull-request NUMBER] [--run-id ID] [--github-output FILE] [--summary FILE]
+                            [--default-branch NAME --workflow-ref REF]
     python3 plan.py verdict --needs FILE [--summary FILE]
     python3 plan.py schema  [--schemas DIR] [--check]
     python3 plan.py setting --part NAME --setting NAME [--root DIR] [--schemas DIR]
@@ -24,6 +25,8 @@ configuration names ``paths``, a changed path matches them, its own configuratio
 files are unknown. The plan is one JSON document, the output ``plan``: per part ``run``, ``reason`` and ``config``, and
 for a stated part with the setting ``setups`` the tool and the version of each setup it names, in the listed order, the
 parts switched off and the local workflows registered compared with the base, and whether that comparison was made.
+On a pull request with ``--default-branch`` and ``--workflow-ref`` it also reports a base whose own run on the default
+branch is red, in a notice and in the summary and not in the plan document.
 
 ``verdict`` reads the ``needs`` context of the job that needs ``plan`` and every part, as ``toJSON(needs)`` renders it.
 It fails when ``plan`` did not succeed, its plan output is missing or invalid, or a planned check failed, ended skipped,
@@ -52,6 +55,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from time import monotonic, sleep
+from types import ModuleType
 
 PART_FOLDER = Path(__file__).resolve().parent
 sys.path.insert(0, str(PART_FOLDER.parent / "repository-hygiene"))
@@ -1414,22 +1418,38 @@ def read_code_result(api_url: str, repository: str, token: str | None, path: str
     return None, "", None
 
 
+def load_landing_lookup() -> ModuleType:
+    """The module of the suite selection that asks GitHub about runs, loaded only by a run that asks."""
+    sys.path.insert(0, str(PART_FOLDER.parent / "suite-selection"))
+    try:
+        import landing_lookup
+
+        return landing_lookup
+    finally:
+        sys.path.pop(0)
+
+
+def red_base_text(workflow_ref: str, branch: str, base: str) -> str | None:
+    """What a pull request says about its red base, or None when the base is not known to be red."""
+    landing_lookup = load_landing_lookup()
+    found = landing_lookup.base_verdict(landing_lookup.environment_api(), Path(workflow_ref.split("@", 1)[0]).name, branch, base)
+    if found is None or found.passed:
+        return None
+    return (f"The base {found.commit} of this pull request is red on `{branch}`. Its run {found.run_url} failed in {found.failed_text}. "
+            "The verdict of this pull request does not cover these failures.")
+
+
 def verify_legacy_code_run(api_url: str, repository: str, token: str | None,
                            run_id: int, pull_request: int, head: str) -> str:
     """Runs from before the plan name carried the PR number can prove it with their tested state."""
-    sys.path.insert(0, str(PART_FOLDER.parent / "suite-selection"))
+    landing_lookup = load_landing_lookup()
     try:
-        from landing_lookup import Api, ApiError, read_tested_state_artifact
-
-        try:
-            state, _, detail = read_tested_state_artifact(Api(api_url, repository, token), run_id, pull_request, head)
-            if state is not None and state.get("run_id") != run_id:
-                detail = f"the tested state of code run {run_id} names a different run"
-        except ApiError as error:
-            detail = f"the tested state of code run {run_id} could not be read: {error}"
-        return detail
-    finally:
-        sys.path.pop(0)
+        state, _, detail = landing_lookup.read_tested_state_artifact(landing_lookup.Api(api_url, repository, token), run_id, pull_request, head)
+        if state is not None and state.get("run_id") != run_id:
+            detail = f"the tested state of code run {run_id} names a different run"
+    except landing_lookup.ApiError as error:
+        detail = f"the tested state of code run {run_id} could not be read: {error}"
+    return detail
 
 
 def code_wait_minutes() -> int:
@@ -1658,6 +1678,11 @@ def run_plan(options: argparse.Namespace) -> int:
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_text(json.dumps(plan, separators=(",", ":")) + "\n", encoding="utf-8", newline="\n")
     append(options.summary, plan_markdown(plan))
+    if options.event == "pull_request" and options.base and options.default_branch and options.workflow_ref:
+        red_base = red_base_text(options.workflow_ref, options.default_branch, options.base)
+        if red_base is not None:
+            print(f"::notice title=red-default-branch::{red_base}")
+            append(options.summary, f"\n{red_base}\n")
     return 0
 
 
@@ -2052,6 +2077,8 @@ def parser() -> argparse.ArgumentParser:
     planning.add_argument("--event", default="", help="the name of the event of the run")
     planning.add_argument("--event-action", default="", help="the action of the event, such as edited on pull_request")
     planning.add_argument("--pull-request", default="", help="the number of the pull request of the run, empty on another event")
+    planning.add_argument("--default-branch", help="the default branch, to report a red base of a pull request")
+    planning.add_argument("--workflow-ref", help="the github.workflow_ref of the calling workflow, to report a red base of a pull request")
     planning.add_argument("--run-id", default="0", help="the id of the run")
     planning.add_argument("--iso-week", type=int, default=None, help="override the UTC ISO week number used for scheduled cadence checks")
     planning.add_argument("--github-output", help="the file that receives the output plan")

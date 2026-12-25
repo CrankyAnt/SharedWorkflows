@@ -162,6 +162,8 @@ class MeasuredRepository:
         workflow: str = "ci.yml",
         updated_at: str | None = None,
         head_branch: str = "main",
+        head_sha: str = "0" * 40,
+        display_title: str = "a change",
     ) -> int:
         run_id = self._next_run
         self._next_run += 1
@@ -173,6 +175,8 @@ class MeasuredRepository:
             "conclusion": conclusion,
             "run_attempt": run_attempt,
             "head_branch": head_branch,
+            "head_sha": head_sha,
+            "display_title": display_title,
             "created_at": created_at,
             "updated_at": updated_at or verdict_completed_at or created_at,
             "html_url": f"https://github.example/{self.full_name}/actions/runs/{run_id}",
@@ -392,6 +396,8 @@ class MeasurementStandIn:
                 return self._json(404, {"message": "Not Found"})
             workflow = wf_match.group(1)
             matching = [r for r in repo.runs if r["path"] == f".github/workflows/{workflow}"]
+            if "branch" in query:
+                matching = sorted((r for r in matching if r["head_branch"] == query["branch"]), key=lambda r: r["id"], reverse=True)
             if "created" in query:
                 matching = [r for r in matching if _matches_created_filter(r["created_at"], query["created"])]
             total_count = len(matching)

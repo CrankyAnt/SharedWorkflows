@@ -7,6 +7,8 @@ verifies the tested merge commit from its parents through ``git/commits/<merge>`
 state, or no pull request counts. In every case it names the last passed commit (``last_passed_commit``) from the default
 branch's own runs of the calling workflow and their verdict jobs, never from the default-branch record.
 ``spared`` states which checks without a reuse key the landing's pull request spares it.
+``newest_verdict`` gives the verdict on the newest of some commits by the same rule, for the notice of a red base
+(``base_verdict``) and for the Measurement.
 The shared lookup (``shared_lookup``) compares the shared CI digests with those of the default-branch record. On a
 landing it takes them from the plan of the last passed commit's run when the record is gone or belongs to another commit.
 Every answer that is missing or unreadable is a counted fallback by reason.
@@ -25,7 +27,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -47,6 +49,8 @@ PLAN_FILE = "ci-plan.json"
 DISPATCH_TITLE = re.compile(r"dependabot-merged ([0-9a-f]{40})")  # the title that the fixed caller gives a dispatch run
 VERDICT_JOB = "verdict"
 VERDICT_RUN_CONCLUSIONS = ("success", "failure", "timed_out")  # a run with another conclusion reached no verdict
+FAILED_JOB_CONCLUSIONS = ("failure", "timed_out", "cancelled")  # a job that reaches its time limit ends cancelled
+NAMED_CHECKS = 5  # the most failed checks that a text names
 RUNS_PER_PAGE = 30  # a page of 100 runs takes GitHub almost a second longer
 JOBS_PER_PAGE = 100
 PULL_REQUEST_RUNS_PER_PAGE = 20
@@ -254,20 +258,80 @@ def default_branch_commit(run: dict) -> str | None:
     return None
 
 
-def run_verdict(api: Api, run_id: int) -> str | None:
-    """The conclusion of the verdict job in the latest attempt of a completed run, or None when it gave no verdict."""
+def verdict_runs(runs: list[dict], age: Mapping[str, int | tuple[int, int]]) -> list[tuple[str, dict]]:
+    """The runs that can have given a verdict on a commit of ``age``, each with that commit. ``age`` is lower for a newer
+    commit. The newest commit comes first and, of one commit, the newest run, so the first run with a verdict decides."""
+    found = [(commit, run) for run in runs
+             if run.get("conclusion") in VERDICT_RUN_CONCLUSIONS and (commit := default_branch_commit(run)) in age]
+    return sorted(found, key=lambda item: (age[item[0]], -item[1]["id"]))
+
+
+def is_verdict_job(job: dict) -> bool:
+    return str(job.get("name")).rsplit(" / ", 1)[-1] == VERDICT_JOB
+
+
+def jobs_verdict(jobs: list[dict]) -> str | None:
+    """The conclusion of the verdict job among the jobs of a completed run, or None when it gave no verdict."""
+    conclusion = next((job.get("conclusion") for job in jobs if is_verdict_job(job)), None)
+    return conclusion if conclusion in ("success", "failure") else None
+
+
+def run_jobs(api: Api, run_id: int) -> list[dict]:
+    """The jobs in the latest attempt of a run."""
+    jobs: list[dict] = []
     page = 1
     while True:
         path = f"actions/runs/{run_id}/jobs?per_page={JOBS_PER_PAGE}&page={page}"
         answer, complete = ask(api, path, lambda answer: full_page(answer, "jobs", JOBS_PER_PAGE, page))
-        for job in listed(answer, "jobs"):
-            if str(job.get("name")).rsplit(" / ", 1)[-1] == VERDICT_JOB:
-                return job.get("conclusion") if job.get("conclusion") in ("success", "failure") else None
         if not complete:
             raise ApiError(f"GET {path} stayed incomplete")
+        jobs += listed(answer, "jobs")
         if page * JOBS_PER_PAGE >= total_count(answer):
-            return None
+            return jobs
         page += 1
+
+
+@dataclass(frozen=True)
+class CommitVerdict:
+    """The verdict on a commit of the default branch, from its newest run that gave one."""
+
+    commit: str
+    run_url: str
+    passed: bool
+    failed_checks: tuple[str, ...]  # the names of the failed jobs under the verdict, as the run shows them
+
+    @property
+    def failed_text(self) -> str:
+        if not self.failed_checks:
+            return "no job but the verdict"
+        named = ", ".join(f"`{name}`" for name in self.failed_checks[:NAMED_CHECKS])
+        more = len(self.failed_checks) - NAMED_CHECKS
+        return f"{named} and {more} more" if more > 0 else named
+
+
+def newest_verdict(runs: list[dict], age: Mapping[str, int | tuple[int, int]], jobs_of: Callable[[int], list[dict]]) -> CommitVerdict | None:
+    """The verdict on the newest commit of ``age`` that has one, or None. ``jobs_of`` gives the jobs of a run by its id.
+    A run that lists no job is an incomplete answer, so nothing is known."""
+    for commit, run in verdict_runs(runs, age):
+        jobs = jobs_of(run["id"])
+        if not jobs:
+            return None
+        verdict = jobs_verdict(jobs)
+        if verdict is not None:
+            failed = tuple(str(job.get("name")) for job in jobs if job.get("conclusion") in FAILED_JOB_CONCLUSIONS and not is_verdict_job(job))
+            return CommitVerdict(commit, str(run.get("html_url")), verdict == "success", failed)
+    return None
+
+
+def base_verdict(api: Api, workflow: str, branch: str, base: str) -> CommitVerdict | None:
+    """The verdict on ``base`` as a commit of ``branch``, the default branch, or None without one or when an answer
+    fails. Most bases of another branch have no run here, so an empty list is not asked again."""
+    try:
+        answer = api.json(f"actions/workflows/{urllib.parse.quote(workflow)}/runs?branch={urllib.parse.quote(branch, safe='')}"
+                          f"&head_sha={base}&per_page={RUNS_PER_PAGE}")
+        return newest_verdict(listed(answer, "workflow_runs"), {base: 0}, lambda run_id: run_jobs(api, run_id))
+    except ApiError:
+        return None
 
 
 def last_passed_commit(root: Path, api: Api, workflow: str, branch: str, landing: str, own_run: int) -> tuple[LastPassed | None, dict[str, str]]:
@@ -299,16 +363,14 @@ def last_passed_commit(root: Path, api: Api, workflow: str, branch: str, landing
                                      f"&per_page={RUNS_PER_PAGE}&page={page}", complete)
             if not whole:
                 fallbacks["incomplete-default-branch-runs"] = f"GitHub's list of the runs of `{workflow}` on `{branch}` stayed empty or incomplete"
-            candidates = sorted((age[commit], -run["id"], commit) for run in listed(answer, "workflow_runs")
-                                if run.get("conclusion") in VERDICT_RUN_CONCLUSIONS and (commit := default_branch_commit(run)) in age)
-            for _, negative_id, commit in candidates:
+            for commit, run in verdict_runs(listed(answer, "workflow_runs"), age):
                 if commit in red:
                     continue
                 if exhausted():
                     return None, fallbacks | limit
-                verdict = run_verdict(api, -negative_id)
+                verdict = jobs_verdict(run_jobs(api, run["id"]))
                 if verdict == "success":
-                    return LastPassed(commit, -negative_id), fallbacks
+                    return LastPassed(commit, run["id"]), fallbacks
                 if verdict == "failure":
                     red.add(commit)
             if page * RUNS_PER_PAGE >= total_count(answer):
