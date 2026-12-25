@@ -14,7 +14,9 @@ from dataclasses import dataclass
 from html.entities import html5
 from typing import Literal
 
-GENERATED_HEADING = "What's Changed"  # the heading of the release notes that GitHub generates
+# The heading and the start of the last line of the release notes that GitHub generates.
+GENERATED_HEADING = "What's Changed"
+GENERATED_LAST_LINE = "**Full Changelog**: "
 
 # Blocks. An indent of four spaces or more is no block start.
 QUOTE = re.compile(r" {0,3}> ?")
@@ -78,7 +80,7 @@ class Bracket:
 
 def plain_text(notes: str, version: str) -> str:
     """The changelog of ``notes``: each line under a heading starts with that heading, apart from the title of the notes,
-    a heading that names ``version`` and the heading that GitHub generates."""
+    a heading that names ``version`` and the heading that GitHub generates. GitHub's line "Full Changelog" stands alone."""
     blocks, definitions = _blocks(notes.removeprefix("\ufeff").replace("\r\n", "\n").replace("\r", "\n").replace(REMOVED, ""))
     unprefixed = {"", version, f"v{version}", GENERATED_HEADING}
     lines, prefix = [], ""
@@ -88,7 +90,7 @@ def plain_text(notes: str, version: str) -> str:
         if block.kind == "heading":
             prefix = "" if block.level == 1 or text in unprefixed else text.removesuffix(":") + ": "
         elif text:
-            lines.append(prefix + text)
+            lines.append(text if block.text.startswith(GENERATED_LAST_LINE) else prefix + text)
     return "\n".join(lines)
 
 

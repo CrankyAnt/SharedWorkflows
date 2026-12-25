@@ -663,6 +663,12 @@ class NexusReleaseUploadTests(ReleaseFixture):
                 "## A\nb\n# C\nd\n## A\ne\n## v1.2.3\nf\n## A\ng\n## 1.2.3\nh\n## A\ni\n## What's Changed\n* j\n## A\nk\n\nL\n===\nm\n",
                 "A: b\nd\nA: e\nf\nA: g\nh\nA: i\nj\nA: k\nm",
             ),
+            "GitHub's generated notes": (
+                "## What's Changed\n### New\n* a by @b in https://example.com/1\n\n## New Contributors\n* @b made their first contribution\n\n"
+                "**Full Changelog**: https://example.com/compare/v1.2.2...v1.2.3",
+                "New: a by @b in https://example.com/1\nNew Contributors: @b made their first contribution\n"
+                "Full Changelog: https://example.com/compare/v1.2.2...v1.2.3",
+            ),
             "other versions": ("## 1.2.2\na\n", "1.2.2: a"),
             "separators": ("a\n\n---\n* * *\nb\n", "a\nb"),
             "own release verification section": ("- a\n\n## Release verification\n\nChecked by hand.\n", "a\nRelease verification: Checked by hand."),

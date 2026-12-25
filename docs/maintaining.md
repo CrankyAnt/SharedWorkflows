@@ -868,7 +868,7 @@ Nexus Mods stores each line of a changelog that is not empty as an entry, shows 
 
 - `repository_notes` in `release.py` leaves out the section "Release verification" and the publication marker that `release.py` appends. It compares with the text that `release.py` appends, so a section with that heading in the repository's own notes stays.
 - `changelog.py` writes one line per list item, paragraph and line of code. It follows CommonMark to remove list, heading, emphasis, code, quote and link syntax, and it leaves out images and HTML comments. Tables and other raw HTML get no conversion.
-- Each line under a heading starts with the text of the nearest heading and a colon. A level 1 heading, a heading that equals the version with or without `v`, and `What's Changed` give no prefix and end the previous one.
+- Each line under a heading starts with the text of the nearest heading and a colon. A level 1 heading, a heading that equals the version with or without `v`, and `What's Changed` give no prefix and end the previous one. The line "Full Changelog" of GitHub's generated notes gets no prefix.
 
 A changelog of more than 65535 characters fails the job before any write, and an empty one is not posted. The conversion has no setting.
 
