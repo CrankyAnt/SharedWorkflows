@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import time
+import uuid
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -47,6 +48,23 @@ def dos_devices() -> dict[str, str]:
     return devices
 
 
+def running_processes() -> set[int]:
+    """The ids of the processes that run now."""
+    import ctypes
+    from ctypes import wintypes
+
+    enumerate_processes = ctypes.WinDLL("kernel32", use_last_error=True).K32EnumProcesses  # type: ignore[attr-defined]
+    enumerate_processes.argtypes = (ctypes.POINTER(wintypes.DWORD), wintypes.DWORD, ctypes.POINTER(wintypes.DWORD))
+    size, used = 4096, wintypes.DWORD()
+    while True:
+        ids = (wintypes.DWORD * size)()
+        if not enumerate_processes(ids, ctypes.sizeof(ids), ctypes.byref(used)):
+            raise RecordingError(f"the running processes cannot be listed: {ctypes.FormatError(ctypes.get_last_error())}")  # type: ignore[attr-defined]
+        if used.value < ctypes.sizeof(ids):
+            return set(ids[:used.value // ctypes.sizeof(wintypes.DWORD)])
+        size *= 2
+
+
 def device_path(path: str, devices: dict[str, str]) -> str:
     drives = {drive.upper(): device for device, drive in devices.items()}
     device = drives.get(path[:2].upper())
@@ -58,7 +76,8 @@ def device_path(path: str, devices: dict[str, str]) -> str:
 def start_session(output: Path, root: Path, dotnet: str, environment: dict[str, str], git_directories: list[str]) -> dict:
     """Start the ETW consumer on the checkout, its Git directories and the output directory, wait until its session runs
     and return the settings of the recording. The checkout counts in its given and in its resolved form, since a process
-    names a path in the form it was given."""
+    names a path in the form it was given. The session gets a name that no other recording has: a session that starts
+    under the name of a running one ends it, and this process ends while the session runs, so its process id can return."""
     if not CONSUMER.is_file():
         raise RecordingError(f"the committed ETW consumer {CONSUMER} is missing")
     devices = dos_devices()
@@ -67,8 +86,11 @@ def start_session(output: Path, root: Path, dotnet: str, environment: dict[str, 
     outside = [directory for directory in git_directories
                if not any(directory.lower().startswith(path.lower() + os.sep) for path in roots)]
     ready, stop, log = output / "logs" / "etw.ready", output / "logs" / "etw.stop", output / "logs" / "etw.log"
-    command = [dotnet, str(CONSUMER), f"{ETW_SESSION}-{os.getpid()}", str(output / ETW_EVENTS), str(ready), str(stop),
+    session = f"{ETW_SESSION}-{uuid.uuid4().hex}"
+    command = [dotnet, str(CONSUMER), session, str(output / ETW_EVENTS), str(ready), str(stop),
                *(device_path(path, devices) for path in roots + outside), device_path(str(output), devices)]
+    # The processes without a start in the event file: those that ran before the session or started while it began.
+    processes = running_processes()
     flags = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS  # type: ignore[attr-defined]
     with log.open("wb") as handle:
         process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=handle, stderr=subprocess.STDOUT, creationflags=flags, env=environment)
@@ -81,13 +103,15 @@ def start_session(output: Path, root: Path, dotnet: str, environment: dict[str, 
         if time.monotonic() > deadline:
             raise RecordingError(f"the ETW session did not start within {ETW_WAIT_SECONDS} s")
         time.sleep(0.05)
-    return {"trace_set": "etw", "roots": roots, "git_directories": outside, "devices": devices, "events": ETW_EVENTS, "consumer": process.pid,
-            "consumer_started": process_started(process.pid)}
+    return {"trace_set": "etw", "roots": roots, "git_directories": outside, "devices": devices, "events": ETW_EVENTS, "session": session,
+            "processes": sorted(processes | running_processes()),
+            "consumer": process.pid, "consumer_started": process_started(process.pid)}
 
 
-def process_started(pid: int) -> int | None:
-    """The start time of the running process ``pid``, in the system's own unit, or None when no process runs under it. A
-    process id comes back after its process ends; the start time tells the processes that held it apart."""
+def process_started(pid: int, *, ended: bool = False) -> int | None:
+    """The start time of the running process ``pid``, in the system's own unit, or None when no process runs under it;
+    with ``ended``, on Windows, also that of an ended process whose handle this process still holds. A process id comes back after its
+    process ends; the start time tells the processes that held it apart."""
     if sys.platform == "win32":
         import ctypes
         from ctypes import wintypes
@@ -103,8 +127,8 @@ def process_started(pid: int) -> int | None:
             return None
         try:
             code, times = wintypes.DWORD(), [wintypes.FILETIME() for _ in range(4)]
-            # An ended process whose handle another process still holds can be opened; its exit code is no longer 259.
-            if not kernel.GetExitCodeProcess(handle, ctypes.byref(code)) or code.value != 259:  # STILL_ACTIVE
+            # An ended process whose handle a process still holds can be opened; its exit code is no longer 259.
+            if not ended and (not kernel.GetExitCodeProcess(handle, ctypes.byref(code)) or code.value != 259):  # STILL_ACTIVE
                 return None
             if not kernel.GetProcessTimes(handle, *(ctypes.byref(time) for time in times)):
                 return None
@@ -166,20 +190,26 @@ class EtwLine:
     operation: str  # start, stop, open, openattr, opendir, write, absent, enum, enum-absent
     path: str  # an NT device path
     command: str | None = None  # of a start: the command line, None when the consumer did not receive it
+    started: str | None = None  # of a start: the process's start time, None in an event file of an earlier consumer
+
+
+def parse_line(raw: str) -> EtwLine | None:
+    """A line of a neutral event file, None for one of another form. A start's command line has its backslashes, tabs and
+    line breaks escaped, and is empty when the consumer did not receive it; a start of an earlier consumer then has no
+    fifth column, and never a sixth."""
+    parts = raw.rstrip("\r\n").split("\t")
+    if len(parts) not in (4, 5, 6) or not parts[0].isdigit():
+        return None
+    pid, ppid, operation, path, *start = parts
+    command = unescape_field(start[0]) if start else None
+    started = start[1] if len(start) == 2 else None
+    return EtwLine(pid, ppid, operation, path, None if started and not command else command, started)
 
 
 def read_events(path: Path) -> list[EtwLine]:
-    """The lines of a neutral event file, in stream order. A start's command line has its backslashes, tabs and line
-    breaks escaped; a start without it has no fifth column."""
-    lines = []
+    """The lines of a neutral event file, in stream order."""
     with path.open("r", encoding="utf-8", errors="replace") as handle:
-        for raw in handle:
-            parts = raw.rstrip("\n").split("\t", 4)
-            if len(parts) in (4, 5) and parts[0].isdigit():
-                if len(parts) == 5:
-                    parts[4] = unescape_field(parts[4])
-                lines.append(EtwLine(*parts))
-    return lines
+        return [line for line in map(parse_line, handle) if line is not None]
 
 
 def windows_argv(command: str) -> list[str]:
@@ -299,66 +329,113 @@ def windows_arguments(command: list[str], convert=dos_form) -> list[str]:
     return converted
 
 
-def root_units(records: list[dict]) -> dict[tuple[str, str], str]:
-    """The unit of each root process, by its process id and that of the process that started it."""
-    return {(str(record["pid"]), str(record["launcher"])): record["unit"] for record in records}
+def starts_root(line: EtwLine, record: dict) -> bool:
+    """Whether a start is that of the root process of a unit, given that it has its process id: it has the start time of
+    that process, or, for a record or an event file without start times, the process id of its launcher."""
+    if "started" in record and line.started is not None:
+        return line.started == str(record["started"])
+    return line.ppid == str(record["launcher"])
 
 
-def attribute(lines: list[EtwLine], records: list[dict]) -> dict[str, list[tuple[int, EtwLine]]]:
-    """The lines of each unit, by its unit name. A process belongs to the unit whose root process it descends from,
-    by the latest start of each process id before the line until its stop; a root process whose id no other unit
-    reuses forms its own group even without a start event."""
-    roots = root_units(records)
-    pid_counts: dict[str, int] = {}
+@dataclass
+class Holder:
+    """The process that a process id names at a point of the event file."""
+
+    unit: str | None  # the unit it belongs to, None for a process of no unit
+    running: bool = True
+    # The index of the line since which this may be another process, whose start is missing, or a descendant of one; None
+    # when the event file shows which process it is.
+    unclear_since: int | None = None
+
+
+def root_starts(lines: list[EtwLine], records: list[dict]) -> tuple[dict[int, str], dict[str, str]]:
+    """The unit of each start of a root process, by the index of its line, and by unit name why the event file does not
+    show the start of its root process: it has none, or it has several candidates, which only records without a start
+    time leave."""
+    by_pid: dict[str, list[dict]] = {}
     for record in records:
-        pid = str(record["pid"])
-        pid_counts[pid] = pid_counts.get(pid, 0) + 1
-    unstarted = {str(record["pid"]): record["unit"] for record in records if pid_counts[str(record["pid"])] == 1}
-    current: dict[str, str | None] = {}
-    parent_unit: dict[str, str | None] = {}
-    grouped: dict[str, list[tuple[int, EtwLine]]] = {record["unit"]: [] for record in records}
+        by_pid.setdefault(str(record["pid"]), []).append(record)
+    starts: dict[str, list[int]] = {record["unit"]: [] for record in records}
+    claims: dict[int, list[str]] = {}
     for index, line in enumerate(lines):
         if line.operation == "start":
-            parent = parent_unit[line.ppid] if line.ppid in parent_unit else unstarted.get(line.ppid)
-            unit = roots.get((line.pid, line.ppid), parent)
-            current[line.pid] = parent_unit[line.pid] = unit
-        elif line.operation == "stop":
-            if line.pid in current:
-                current[line.pid] = None
-            elif (line.pid, line.ppid) in roots or (line.pid in unstarted and not line.ppid):
-                current[line.pid] = None
-            continue
-        elif (line.pid, line.ppid) in roots:
-            unit = current[line.pid] = parent_unit[line.pid] = roots[(line.pid, line.ppid)]
+            for record in by_pid.get(line.pid, ()):
+                if starts_root(line, record):
+                    starts[record["unit"]].append(index)
+                    claims.setdefault(index, []).append(record["unit"])
+    roots, reasons = {}, {}
+    for unit, indices in starts.items():
+        if not indices:
+            reasons[unit] = "the event file has no start of its root process"
+        elif len(indices) > 1 or len(claims[indices[0]]) > 1:
+            reasons[unit] = "the event file does not show which process start is that of its root process"
         else:
-            unit = current[line.pid] if line.pid in current else unstarted.get(line.pid)
-        if unit is not None:
-            grouped[unit].append((index, line))
-    return grouped
+            roots[indices[0]] = unit
+    return roots, reasons
 
 
-def incomplete_roots(lines: list[EtwLine], records: list[dict]) -> dict[str, str]:
-    """By unit name, why the event file lacks lines of the unit's root process: it has no start of that process, or file
-    events under its process id after its stop and before the next start of that id. ``attribute`` can lose the reads of
-    such a unit, and nothing else in the event file shows it."""
-    roots = root_units(records)
-    ids = {pid for pid, _ in roots}
-    running: dict[str, str | None] = {}  # process id -> the unit whose root process started last under it, if one did
-    started, stopped = set(), set()
-    reasons: dict[str, str] = {}
-    for line in lines:
-        if line.pid not in ids:
+def attribute(lines: list[EtwLine], records: list[dict],
+              processes: list[int] | None = None) -> tuple[dict[str, list[tuple[int, EtwLine]]], dict[str, str]]:
+    """The lines of each unit, by its unit name, and by unit name why its recording is incomplete. A process belongs to
+    the unit whose root process it descends from, each process id by its latest start before the line. A process id can
+    name a process whose start is missing: after the process that held it stopped, when a root process without a start
+    has it, and when it has no start and is none of ``processes``, those that ran when the recording began. File events
+    of such a process or of its descendants leave the unit of the last known holder incomplete, and every unit that had
+    a running process since. A root process without a start takes the lines under its process id while no other process
+    holds that id and no other unit lacks its start."""
+    roots, reasons = root_starts(lines, records)
+    unstarted: dict[str, str | None] = {}
+    for record in records:
+        if record["unit"] in reasons:
+            pid = str(record["pid"])
+            unstarted[pid] = None if pid in unstarted else record["unit"]
+    earlier = None if processes is None else {str(pid) for pid in processes}
+    holders: dict[str, Holder] = {}
+    running = {record["unit"]: 0 for record in records}  # by unit, how many of its processes run
+    ended: dict[str, int] = {}  # by unit, the index of the line at which its last running process stopped
+    unclear: set[str] = set()
+    grouped: dict[str, list[tuple[int, EtwLine]]] = {record["unit"]: [] for record in records}
+
+    def holder_of(pid: str) -> Holder:
+        if pid in holders:
+            return holders[pid]
+        known = earlier is None or pid in earlier or pid in unstarted
+        return Holder(unstarted.get(pid), unclear_since=None if known else 0)
+
+    def release(pid: str, index: int) -> None:
+        holder = holders.get(pid)
+        if holder is not None and holder.running and holder.unit is not None:
+            running[holder.unit] -= 1
+            if not running[holder.unit]:
+                ended[holder.unit] = index
+
+    for index, line in enumerate(lines):
+        if line.operation == "stop":
+            unit = holder_of(line.pid).unit
+            release(line.pid, index)
+            holders[line.pid] = Holder(unit, running=False, unclear_since=index)
             continue
         if line.operation == "start":
-            unit = running[line.pid] = roots.get((line.pid, line.ppid))
-            stopped.discard(line.pid)
+            parent = holder_of(line.ppid)
+            unit = roots.get(index, parent.unit)
+            since = None if index in roots else parent.unclear_since
+            if since is None and line.pid in unstarted:
+                since = index
+            release(line.pid, index)
+            holders[line.pid] = Holder(unit, unclear_since=since)
             if unit is not None:
-                started.add(unit)
-        elif line.operation == "stop":
-            stopped.add(line.pid)
-        elif line.pid in stopped and (unit := running.get(line.pid)) is not None:
-            reasons[unit] = "the event file has file events of its root process after that process stopped"
-    return reasons | {record["unit"]: "the event file has no start of its root process" for record in records if record["unit"] not in started}
+                running[unit] += 1
+        else:
+            holder = holder_of(line.pid)
+            unit = holder.unit
+            if holder.unclear_since is not None:
+                unclear.update(name for name, count in running.items() if count or name == unit or ended.get(name, -1) >= holder.unclear_since)
+                if not holder.running:
+                    continue
+        if unit is not None:
+            grouped[unit].append((index, line))
+    late = "the event file has file events that one of its processes may have made, of a process that stopped or whose start is missing"
+    return grouped, dict.fromkeys(sorted(unclear), late) | reasons
 
 
 def file_of_main_stream(path: str) -> str | None:
@@ -391,7 +468,7 @@ def windows_events(lines: list[tuple[int, EtwLine]], record: dict, paths: Window
             line = replace(line, path=file_path)
         if line.operation == "start":
             executable[line.pid] = program_name(line.path)
-            workdirs[line.pid] = cwd if (line.pid, line.ppid) == (root_pid, str(record["launcher"])) else None
+            workdirs[line.pid] = cwd if line.pid == root_pid and starts_root(line, record) else None
             arguments = None if line.command is None else tuple(windows_arguments(windows_argv(line.command), paths.convert))
             events.append(Event(line.pid, executable[line.pid], "exec", paths.convert(line.path), workdirs[line.pid], arguments))
             continue

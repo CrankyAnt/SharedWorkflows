@@ -297,10 +297,11 @@ class RecordedJobTests(unittest.TestCase):
                     if full:
                         recordings.append(named(steps[self.order(system)["start"]]["env"]["JOB"]))
                     else:
-                        artifacts.append(named(steps[-1]["with"]["name"]))
+                        artifacts += [named(step["with"]["name"]) for step in steps if str(step.get("uses", "")).startswith("actions/upload-artifact@")]
         self.assertEqual(sorted(set(artifacts)), sorted(artifacts))
-        self.assertEqual([f"{mode}-{system}-shard-{number}" for mode in ("full-recording", "recording-additions", "suite-results")
-                          for system in ("linux", "windows") for number in (1, 2)], sorted(artifacts))
+        self.assertEqual(sorted([f"{mode}-{system}-shard-{number}" for mode in ("full-recording", "recording-additions", "suite-results")
+                                 for system in ("linux", "windows") for number in (1, 2)]
+                                + [f"incomplete-recordings-windows-shard-{number}" for number in (1, 2)]), sorted(artifacts))
         self.assertEqual(["linux-shard-1", "linux-shard-2", "windows-shard-1", "windows-shard-2"], recordings,
                          "the full recording's close expects these names")
 

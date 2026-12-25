@@ -396,7 +396,7 @@ The periodic run that records every entry file of a repository, replaces the sto
 _Avoid_: Re-seed, seeding, full trace
 
 **Incomplete recording**:
-A Windows recording of a setup or an entry file that shows that reads are missing from it, or one of an entry file whose stated setup has such a recording; it is no evidence about the entry file.
+A Windows recording of a setup or an entry file that shows that reads are missing from it or leaves open whether a read is its own, or one of an entry file whose stated setup has such a recording; it is no evidence about the entry file.
 _Avoid_: Partial recording, lossy recording
 
 **Clean entry file**:

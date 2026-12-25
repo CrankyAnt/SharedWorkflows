@@ -3,8 +3,9 @@
 //
 //   dotnet EtwConsumer.dll <session> <event file> <ready file> <stop file> <path prefix> ...
 //
-// Operations: start (a process start; the path is its image, and a fifth column holds its command line with
-// backslashes, tabs and line breaks escaped; a start written before its command line came has no fifth column), stop
+// Operations: start (a process start; the path is its image, a fifth column holds its command line with backslashes,
+// tabs and line breaks escaped, empty in a start written before its command line came, and a sixth column holds the
+// process's start time as Windows keeps it, which tells the processes that held one process id apart), stop
 // (a process stop; its path is empty), open and opendir (a successful open of an existing file or directory), openattr
 // (a successful attribute-only open of an existing path: one without FILE_DIRECTORY_FILE and FILE_NON_DIRECTORY_FILE,
 // with FILE_OPEN_REPARSE_POINT, as CPython's stat makes it), write (a successful create or overwrite open on a DOS
@@ -146,6 +147,7 @@ public sealed class EventProcessor
     readonly Dictionary<ulong, string> nameByKey = new Dictionary<ulong, string>();
     readonly Dictionary<ulong, Pending> pending = new Dictionary<ulong, Pending>();
     readonly Dictionary<uint, uint> parentOf = new Dictionary<uint, uint>();
+    readonly Dictionary<uint, ulong> startTimeOf = new Dictionary<uint, ulong>();
     readonly Dictionary<uint, ulong> sequenceOf = new Dictionary<uint, ulong>();
     readonly Dictionary<uint, HashSet<string>> written = new Dictionary<uint, HashSet<string>>();
     readonly HashSet<ulong> enumerated = new HashSet<ulong>();  // the file objects enumerated since their open
@@ -305,6 +307,7 @@ public sealed class EventProcessor
         Flush(pid);
         startedWithoutCommandLine.Remove(pid);
         parentOf[pid] = parent;
+        startTimeOf[pid] = ReadUInt64(payload, 12);
         if (version >= 1) sequenceOf[pid] = ReadUInt64(payload, 4);
         else sequenceOf.Remove(pid);
         written.Remove(pid);
@@ -331,8 +334,12 @@ public sealed class EventProcessor
             if (sequenceOf.TryGetValue(pid, out active) && active != sequence) return;
         }
         Flush(pid);
+        // A child whose start still waits started before this stop; after it, check could not tell whose child that is.
+        foreach (uint child in new List<uint>(imageOf.Keys))
+            if (imageOf[child].Parent == pid) Flush(child);
         if (parentOf.ContainsKey(pid) || written.ContainsKey(pid)) Write(pid, "stop", "", true);
         parentOf.Remove(pid);
+        startTimeOf.Remove(pid);
         sequenceOf.Remove(pid);
         written.Remove(pid);
         commandLineOf.Remove(pid);
@@ -366,21 +373,21 @@ public sealed class EventProcessor
         foreach (uint pid in new List<uint>(imageOf.Keys)) Flush(pid);
     }
 
-    // Write a start that still waits for its command line, without its fifth column, before any other line of the
+    // Write a start that still waits for its command line, with an empty fifth column, before any other line of the
     // process or its children; check fails on such a start of a git process.
     void Flush(uint pid)
     {
         StartInfo info;
         if (!imageOf.Remove(pid, out info)) return;
         startedWithoutCommandLine[pid] = info.Parent;
-        WriteStart(pid, info.Value, null);
+        WriteStart(pid, info.Value, "");
     }
 
     void WriteStart(uint pid, string image, string commandLine)
     {
         uint parent;
         if (parentOf.TryGetValue(pid, out parent)) Flush(parent);
-        Write(pid, "start", commandLine == null ? image : image + "\t" + Escape(commandLine));
+        Write(pid, "start", image + "\t" + Escape(commandLine) + "\t" + startTimeOf[pid]);
     }
 
     static string Escape(string text) => text.Replace("\\", "\\\\").Replace("\t", "\\t").Replace("\n", "\\n").Replace("\r", "\\r");

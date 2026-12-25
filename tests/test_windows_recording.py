@@ -7,6 +7,8 @@ set."""
 from __future__ import annotations
 
 import ast
+import contextlib
+import io
 import json
 import os
 import re
@@ -15,6 +17,8 @@ import subprocess
 import sys
 import time
 import unittest
+import warnings
+from collections.abc import Iterator
 from pathlib import Path
 from typing import NamedTuple
 from unittest import mock
@@ -64,12 +68,30 @@ def run_entries(fixture: RecordingFixture, entries: list[str] = ENTRIES) -> None
         assert ran.returncode == 0, ran.stdout + ran.stderr
 
 
+@contextlib.contextmanager
+def kept_on_failure(*outputs: Path) -> Iterator[None]:
+    """On a runner, copy the raw recording in each of ``outputs`` to where a failed Windows shard of this repository
+    uploads it, when an assertion on it in the block fails."""
+    try:
+        yield
+    except AssertionError:
+        if "RUNNER_TEMP" in os.environ:
+            for output in outputs:
+                kept = Path(os.environ["RUNNER_TEMP"]) / "incomplete-recordings" / output.parent.name / output.name
+                (kept / "logs").mkdir(parents=True, exist_ok=True)
+                for name in ("recording.json", "events.tsv", "logs/etw.log"):
+                    shutil.copyfile(output / name, kept / name)
+                shutil.copytree(output / "units", kept / "units", dirs_exist_ok=True)
+        raise
+
+
 def check_complete(fixture: RecordingFixture) -> subprocess.CompletedProcess[str]:
     """Check the full recording of ``fixture``, which holds every read of its entry files, and return the check."""
     checked = fixture.check()
-    assert checked.returncode == 0, checked.stdout + checked.stderr
-    incomplete = {item["entry"]: item["incomplete_recording"] for item in fixture.full_result()["entries"] if item["incomplete_recording"] is not None}
-    assert not incomplete, incomplete
+    with kept_on_failure(fixture.output):
+        assert checked.returncode == 0, checked.stdout + checked.stderr
+        incomplete = {item["entry"]: item["incomplete_recording"] for item in fixture.full_result()["entries"] if item["incomplete_recording"] is not None}
+        assert not incomplete, incomplete
     return checked
 
 
@@ -175,6 +197,7 @@ class LiveEtwClassificationTests(ClassificationRules, unittest.TestCase):
         (fixture.root / "listed").mkdir(exist_ok=True)
         (fixture.root / "listed" / "one.txt").touch()
         run_entries(fixture)
+        check_complete(fixture)
         return fixture
 
     def linked(self) -> RecordingFixture:
@@ -206,10 +229,51 @@ class ConcurrentEtwAttributionTests(unittest.TestCase):
         outputs = [process.communicate(timeout=120)[0] for process in processes]
         self.assertEqual([0, 0], [process.returncode for process in processes], outputs)
         check_complete(fixture)
-        for name, other in (("a", "b"), ("b", "a")):
-            paths = fixture.reads_of(f"tests/{name}.py")["paths"]
-            self.assertLessEqual({f"tests/{name}.py", f"data/{name}.txt", f"data/{name}-child.txt", f"data/{name}-after.txt"}, set(paths))
-            self.assertEqual([], [path for path in paths if path.startswith(f"data/{other}") or path == f"tests/{other}.py"], paths)
+        with kept_on_failure(fixture.output):
+            for name, other in (("a", "b"), ("b", "a")):
+                paths = fixture.reads_of(f"tests/{name}.py")["paths"]
+                self.assertLessEqual({f"tests/{name}.py", f"data/{name}.txt", f"data/{name}-child.txt", f"data/{name}-after.txt"}, set(paths))
+                self.assertEqual([], [path for path in paths if path.startswith(f"data/{other}") or path == f"tests/{other}.py"], paths)
+
+
+@requires_etw
+class ParallelRecordingTests(unittest.TestCase):
+    def test_two_recordings_started_from_one_process_each_hold_the_reads_between_their_own_start_and_stop(self) -> None:
+        times = ("before", "first", "both", "second", "after")
+        fixture = RecordingFixture(self.addCleanup, {f"data/{time}.txt": "" for time in times}, [suite("a", ["data/both.txt"], paths=[])])
+        recording = load_recording()
+        etw = recording.platform_recording(etw=True)
+        outputs = {name: fixture.base / name for name in ("one", "two")}
+        settings, summaries = {}, {}
+
+        def read(time: str) -> None:
+            (fixture.root / "data" / f"{time}.txt").read_text(encoding="utf-8")
+
+        def start(name: str) -> None:
+            with contextlib.redirect_stdout(io.StringIO()), warnings.catch_warnings():
+                warnings.simplefilter("ignore", ResourceWarning)  # start leaves its consumer running
+                self.assertEqual(0, recording.main(["start", "--root", str(fixture.root), "--output", str(outputs[name])]))
+            settings[name] = json.loads((outputs[name] / "recording.json").read_text(encoding="utf-8"))
+            self.addCleanup(stop_trace, settings[name]["session"])
+
+        def stop(name: str) -> None:
+            _, summaries[name] = etw.stop_session(outputs[name], settings[name])
+
+        read("before")
+        start("one")
+        read("first")
+        start("two")
+        read("both")
+        stop("one")
+        read("second")
+        stop("two")
+        read("after")
+        self.assertNotEqual(settings["one"]["session"], settings["two"]["session"])
+        held = {name: [time for time in times if any(line.operation == "open" and line.path.endswith(f"\\data\\{time}.txt")
+                                                     for line in etw.read_events(output / "events.tsv"))] for name, output in outputs.items()}
+        with kept_on_failure(*outputs.values()):
+            self.assertEqual({"one": ["first", "both"], "two": ["both", "second"]}, held)
+            self.assertEqual({"one": "0", "two": "0"}, {name: summary.group(4) for name, summary in summaries.items()})
 
 
 # A pytest-shaped collection: the entry file lists tests/ and stats each other test file there, as CPython's is_dir,
@@ -359,13 +423,6 @@ class LiveEtwNotADirectoryAndWriteTests(unittest.TestCase):
         self.assertNotIn("leaked.txt", reads["paths"])
 
 
-def recording_sessions() -> set[str]:
-    """The names of the running ETW sessions of the recording step."""
-    listed = subprocess.run([recording_fixtures.system_tool("logman.exe"), "query", "-ets"], capture_output=True, text=True,
-                            errors="replace", check=False, timeout=recording_fixtures.ETW_PROBE_SECONDS).stdout
-    return set(re.findall(r"(?m)^(shared-ci-recording-\d+)\s", listed))
-
-
 def stop_trace(session: str) -> None:
     """Stop the ETW session ``session`` through the ETW API, which an account with the ETW access of tests/etw_access.ps1
     may call without elevation where ``logman stop`` asks for it."""
@@ -385,13 +442,10 @@ class EndedConsumerTests(unittest.TestCase):
 
     def test_a_consumer_ended_by_another_process_fails_the_check_at_once_and_is_named(self) -> None:
         fixture = RecordingFixture(self.addCleanup, {"tests/a.py": ""}, [suite("a", ["tests/a.py"], paths=[])])
-        before = recording_sessions()
         started = fixture.start()
         self.assertEqual(0, started.returncode, started.stdout + started.stderr)
-        # An ended consumer leaves its session running.
-        for session in recording_sessions() - before:
-            self.addCleanup(stop_trace, session)
         settings = json.loads((fixture.output / "recording.json").read_text(encoding="utf-8"))
+        self.addCleanup(stop_trace, settings["session"])  # an ended consumer leaves its session running
         pid = settings["consumer"]
         self.assertEqual(load_recording().platform_recording(etw=True).process_started(pid), settings["consumer_started"])
         # As a process that took the consumer for its own child would end it.
