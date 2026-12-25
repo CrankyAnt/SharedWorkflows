@@ -14,9 +14,10 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 
-from causes import INPUTS_UNKNOWN_KINDS, MOVED_DIGEST, SUBJECTS, read_causes
+from causes import DIGESTS_UNKNOWN, INPUTS_UNKNOWN_KINDS, MOVED_DIGEST, SUBJECTS, read_causes
 
 PLAN_FORMAT = 2  # the first format of the plan document that names every cause
+UNCOMPARED_DIGESTS_LABEL = "digests not compared"
 UNKNOWN_INPUTS_LABEL = "unknown inputs"
 SECOND_RUN_LABEL = "second run of the same event"
 SINGLE_RUN_EVENTS = frozenset({"push", "repository_dispatch"})  # a commit needs one run of these; a pull request can get several of one head
@@ -59,16 +60,21 @@ def _moved_label(digests: Iterable[str]) -> str:
 
 
 def _avoidable_label(row: dict, compared_with_last_passed: bool) -> str | None:
-    """The cause that makes a running check avoidable work, or None: only moved shared CI digests kept it from a pass with
-    the same inputs of its own, or it started only through unknown inputs."""
+    """What makes a running check avoidable work, or None: only moved shared CI digests kept it from a pass with the same
+    inputs of its own, or each of its causes is avoidable on its own. Those are a digest that moved since the last passed
+    commit, digests that could not be compared, and unknown inputs. One label names all of them, so the check counts once."""
     passed = row.get("passed-under-other-digests")
     if passed is not None:
         return _moved_label(passed["digests"])
     causes = read_causes(row)
     kinds = {cause.kind for cause in causes}
-    if kinds == {MOVED_DIGEST} and compared_with_last_passed:
-        return _moved_label(cause.subject for cause in causes)
-    return UNKNOWN_INPUTS_LABEL if kinds and kinds <= INPUTS_UNKNOWN_KINDS else None
+    avoidable = INPUTS_UNKNOWN_KINDS | {DIGESTS_UNKNOWN} | ({MOVED_DIGEST} if compared_with_last_passed else set())
+    if not kinds or not kinds <= avoidable:
+        return None
+    labels = [_moved_label(cause.subject for cause in causes if cause.kind == MOVED_DIGEST)] if MOVED_DIGEST in kinds else []
+    labels += [UNCOMPARED_DIGESTS_LABEL] if DIGESTS_UNKNOWN in kinds else []
+    labels += [UNKNOWN_INPUTS_LABEL] if kinds & INPUTS_UNKNOWN_KINDS else []
+    return " and ".join(labels)
 
 
 def _is_judged(row: dict) -> bool:
@@ -186,6 +192,7 @@ class WorkTotals:
 
     judged_runs: int = 0
     not_judged_runs: int = 0
+    second_runs: int = 0
     checks: dict = field(default_factory=empty_count)
     causes: dict[str, dict] = field(default_factory=dict)
 
@@ -194,8 +201,7 @@ class WorkTotals:
             self.not_judged_runs += 1
             return
         self.judged_runs += 1
-        if not work["checks"]["checks"]:
-            return
+        self.second_runs += second_run
         add_count(self.checks, work["checks"])
         for label, count in ({SECOND_RUN_LABEL: work["checks"]} if second_run else work["avoidable"]).items():
             add_count(self.causes.setdefault(label, empty_count()), count)
@@ -216,7 +222,7 @@ class WorkTotals:
         def rounded(count: dict) -> dict:
             return count | {"seconds": round(count["seconds"], 1)}
 
-        return {"judged_runs": self.judged_runs, "not_judged_runs": self.not_judged_runs, "share": self.share, "checks": rounded(self.checks),
+        return {"judged_runs": self.judged_runs, "not_judged_runs": self.not_judged_runs, "second_runs": self.second_runs, "share": self.share, "checks": rounded(self.checks),
                 "avoidable": rounded(self.avoidable), "causes": {label: rounded(count) for label, count in sorted(self.causes.items())}}
 
     @property
@@ -229,7 +235,10 @@ class WorkTotals:
             unmeasured = f", {count['unmeasured']} without a time" if count["unmeasured"] else ""
             return f"{count['checks']} in {count['seconds']:.0f}s{unmeasured}"
 
+        def named(label: str) -> str:
+            return f"{label} ({self.second_runs} run{'' if self.second_runs == 1 else 's'})" if label == SECOND_RUN_LABEL else label
+
         share = "n/a" if self.share is None else f"{self.share * 100:.1f}%"
         parts = [f"{share} of measured seconds ({measured(self.avoidable)}; all checks: {measured(self.checks)})",
-                 *(f"{label}: {measured(count)}" for label, count in sorted(self.causes.items()))]
+                 *(f"{named(label)}: {measured(count)}" for label, count in sorted(self.causes.items()))]
         return "; ".join([*parts, not_judged] if self.not_judged_runs else parts)

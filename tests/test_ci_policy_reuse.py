@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import fnmatch
 import json
+import re
 import unittest
+from pathlib import Path
 
+from tests import temporary_support
 from tests.ci_policy_support import REPOSITORY_ROOT, condition_holds, expression_value, hygiene_check_steps, passed_list_steps, read_workflow
+from tests.suite_selection_reuse_support import reuse
 
 WORKFLOWS = REPOSITORY_ROOT / ".github" / "workflows"
 PREFIX = "suite-results-${{ github.event.pull_request.number }}-run-"
@@ -243,7 +248,7 @@ class StoreStepTests(unittest.TestCase):
     def test_store_keys_the_passed_units_under_the_run_s_additions_in_a_checkout_of_the_tested_tree(self) -> None:
         _, pipeline = read_workflow(WORKFLOWS / "pipeline.yml")
         steps = {step["id"]: step for step in steps_of(pipeline, "verdict") if "id" in step}
-        self.assertEqual({"pattern": "suite-results-*", "path": "${{ runner.temp }}/suite-results/passed"}, steps["passed"]["with"])
+        self.assertEqual({"pattern": "suite-results-${{ needs.plan.outputs.attempt }}-*", "path": "${{ runner.temp }}/suite-results/passed"}, steps["passed"]["with"])
         self.assertEqual({"pattern": "recording-additions-*", "path": "${{ runner.temp }}/suite-results/additions"}, steps["additions-artifacts"]["with"],
                          "the artifacts that the additions workflow applies")
         self.assertIn("-name additions.json", steps["additions"]["run"])
@@ -312,10 +317,10 @@ class SuiteJobTests(unittest.TestCase):
 
     def test_each_job_that_runs_units_uploads_its_passed_entry_files_after_its_check_without_those_with_additions(self) -> None:
         for job, name, keep, expected_env in (
-                ("linux", "suite-results-linux-shard-${{ matrix.shard.shard }}",
+                ("linux", "suite-results-${{ inputs.plan-attempt }}-linux-shard-${{ matrix.shard.shard }}-attempt-${{ github.run_attempt }}",
                  'PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" python3 "$RECORDING/recording.py" keep --additions "$ADDITIONS" "$RUNNER_TEMP/suite-results/passed.json"',
                  {"RECORDING": "${{ steps.recording.outputs.path }}", "ADDITIONS": "${{ steps.check.outputs.additions }}"}),
-                ("windows", "suite-results-windows-shard-${{ matrix.shard.shard }}",
+                ("windows", "suite-results-${{ inputs.plan-attempt }}-windows-shard-${{ matrix.shard.shard }}-attempt-${{ github.run_attempt }}",
                  'python "$env:RECORDING\\recording.py" keep --additions "$env:ADDITIONS" "$env:RUNNER_TEMP\\suite-results\\passed.json"\n'
                  "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }",
                  {"RECORDING": "${{ steps.recording.outputs.path }}", "ADDITIONS": "${{ steps.check.outputs.additions }}",
@@ -324,7 +329,7 @@ class SuiteJobTests(unittest.TestCase):
                 steps = steps_of(self.workflow, job)
                 check = next(index for index, step in enumerate(steps) if step.get("id") == "check")
                 kept = next(index for index, step in enumerate(steps) if step.get("id") == "keep")
-                upload = next(index for index, step in enumerate(steps) if str(step.get("uses", "")).startswith("actions/upload-artifact@"))
+                upload = next(index for index, step in enumerate(steps) if step.get("name") == "Upload the entry files that passed")
                 self.assertLess(check, kept)
                 self.assertEqual(kept + 1, upload)
                 self.assertEqual(KEPT, steps[kept]["if"])
@@ -361,6 +366,77 @@ class SuiteJobTests(unittest.TestCase):
                 with self.subTest(job=job, case=case):
                     ran = passed_list_steps(steps, outcome, additions, event_name=event, ref_name=ref_name)
                     self.assertEqual((listed[job] if expected else []) + expected, ran)
+
+
+class RunAttemptTests(unittest.TestCase):
+    """Which passes the record of a run holds after some of its jobs ran again, over the conditions and the artifact names
+    of the workflows. As GitHub does it, a job keeps its outputs until it runs again, and a job that runs again also
+    starts every job that needs it."""
+
+    UNITS = {"a" * 64: ("unit", "test_a.py"), "b" * 64: ("unit", "test_b.py")}
+    A, B = UNITS.values()
+
+    def setUp(self) -> None:
+        _, self.pipeline = read_workflow(WORKFLOWS / "pipeline.yml")
+        _, self.jobs = read_workflow(WORKFLOWS / "suite-jobs.yml")
+
+    @staticmethod
+    def rendered(text: str, context: dict) -> str:
+        return re.sub(r"\$\{\{.*?\}\}", lambda found: str(expression_value(found.group(0), context)), text)
+
+    def lists_of(self, system: str, shard: int, plan_attempt: str, attempt: str, passed: list | None) -> list[tuple[str, list]]:
+        """The passed lists that a shard uploads in ``attempt``; ``passed`` is None when it ends before its last upload."""
+        steps = {step.get("name"): step for step in steps_of(self.jobs, system)}
+        context = {"github": {"run_attempt": attempt}, "inputs": {"full": False, "plan-attempt": plan_attempt}, "matrix": {"shard": {"shard": shard}}}
+        first, last = steps["Upload the empty passed list"], steps["Upload the entry files that passed"]
+        again = expression_value(steps["Write an empty passed list for a shard that runs again"]["if"], context)
+        uploads = [(first, [])] if expression_value(first["if"], {"steps": {"again": {"outcome": "success" if again else "skipped"}}}) else []
+        if passed is not None:
+            uploads.append((last, passed))
+        return [(self.rendered(step["with"]["name"], context), items) for step, items in uploads]
+
+    def test_a_shard_that_runs_again_uploads_its_empty_list_before_its_entry_files_run(self) -> None:
+        for system in ("linux", "windows"):
+            with self.subTest(system=system):
+                steps = steps_of(self.jobs, system)
+                emptied, uploaded = (next(index for index, step in enumerate(steps) if step.get("name") == name)
+                                     for name in ("Write an empty passed list for a shard that runs again", "Upload the empty passed list"))
+                entries = next(index for index, step in enumerate(steps) if " exec --entry " in str(step.get("run", "")))
+                self.assertLess(emptied, uploaded)
+                self.assertLess(uploaded, entries)
+
+    def test_the_record_holds_a_pass_only_from_the_newest_attempt_that_ran_the_unit(self) -> None:
+        one, both = [self.A], [self.A, self.B]
+        for case, runs, expected in (
+                ("one attempt", [("1", "1", 1, both)], both),
+                ("every job again, and the unit fails", [("1", "1", 1, both), ("2", "2", 1, [self.B])], [self.B]),
+                ("every job again, and the unit fails in another shard",
+                 [("1", "1", 1, one), ("1", "1", 2, [self.B]), ("2", "2", 1, [self.B]), ("2", "2", 2, [])], [self.B]),
+                ("every job again on fewer shards, and the unit fails", [("1", "1", 1, [self.B]), ("1", "1", 2, one), ("2", "2", 1, [self.B])], [self.B]),
+                ("every job again, and the unit's shard reaches its time limit", [("1", "1", 1, both), ("2", "2", 1, None)], []),
+                ("only the failed shard again", [("1", "1", 1, one), ("1", "1", 2, []), ("1", "2", 2, [self.B])], both),
+                ("only the failed shard again, where the other unit now fails", [("1", "1", 1, one), ("1", "2", 1, [self.B])], [self.B]),
+                ("only the failed shard again, which reaches its time limit", [("1", "1", 1, one), ("1", "1", 2, [self.B]), ("1", "2", 2, None)], one),
+                ("only the failed shard again until its tenth attempt, where the other unit fails", [("1", "1", 1, one), ("1", "9", 1, both), ("1", "10", 1, [self.B])], [self.B]),
+                ("the failed shard again after every job", [("1", "1", 1, both), ("2", "2", 1, one), ("2", "2", 2, []), ("2", "3", 2, [self.B])], both)):
+            for system in ("linux", "windows"):
+                with self.subTest(case, system=system), temporary_support.Directory() as directory:
+                    uploaded: dict[str, list] = {}
+                    for plan_attempt, attempt, shard, passed in runs:
+                        for name, items in self.lists_of(system, shard, plan_attempt, attempt, passed):
+                            self.assertNotIn(name, uploaded, "an artifact of a run is never replaced, whichever attempt uploaded it")
+                            uploaded[name] = items
+                    outputs = {"attempt": self.rendered(self.pipeline["jobs"]["plan"]["outputs"]["attempt"], {"github": {"run_attempt": runs[-1][0]}}),
+                               "units": json.dumps({key: {"suite": suite, "entries": [entry]} for key, (suite, entry) in self.UNITS.items()})}
+                    needs = {"plan": {"result": "success", "outputs": outputs}}
+                    download = next(step for step in steps_of(self.pipeline, "verdict") if step.get("id") == "passed")
+                    pattern = self.rendered(download["with"]["pattern"], {"needs": needs})
+                    for name in fnmatch.filter(uploaded, pattern):
+                        folder = Path(directory) / name
+                        folder.mkdir()
+                        (folder / "passed.json").write_text(json.dumps([{"suite": suite, "entry": entry} for suite, entry in uploaded[name]]), encoding="utf-8")
+                    record = reuse.store(needs, reuse.read_passed(Path(directory))[0], 7, "c" * 40, "d" * 40, None, "plan")
+                    self.assertEqual(sorted(expected), sorted(self.UNITS[key] for key in record.passed))
 
 
 if __name__ == "__main__":

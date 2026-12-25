@@ -31,6 +31,11 @@ on:
         type: string
         required: false
         default: ''
+      plan-attempt:
+        description: The attempt of the run in which the job that took this selection ran; it names the passed lists. A full recording, which uploads none, leaves it empty.
+        type: string
+        required: false
+        default: ''
       full:
         description: The full-recording mode, which records every entry file under the wide trace set and uploads the results for apply.
         type: boolean
@@ -104,6 +109,22 @@ jobs:
         env:
           HYGIENE: ${{ steps.hygiene.outputs.path }}
         run: PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" python3 "$HYGIENE/install_tools.py" --pins "$HYGIENE/pins.json" --destination "$RUNNER_TEMP/setups/gitleaks" --tool gitleaks
+      # A shard that runs again under the same plan uploads an empty list before its entry files run: store counts only a
+      # shard's newest attempt, so no earlier pass stands for an entry file that fails or reaches a time limit now.
+      - name: Write an empty passed list for a shard that runs again
+        id: again
+        if: ${{ !inputs.full && github.run_attempt != inputs.plan-attempt }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/suite-results"
+          echo '[]' > "$RUNNER_TEMP/suite-results/passed.json"
+      - name: Upload the empty passed list
+        if: ${{ steps.again.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: suite-results-${{ inputs.plan-attempt }}-linux-shard-${{ matrix.shard.shard }}-attempt-${{ github.run_attempt }}-started
+          path: ${{ runner.temp }}/suite-results/passed.json
+          retention-days: 1
+          if-no-files-found: error
       - name: Run the setups that start before the recording
         if: matrix.shard.entries[0] != null
         env:
@@ -222,7 +243,7 @@ jobs:
         if: ${{ !cancelled() && !inputs.full && ((github.event_name == 'pull_request' && (steps.check.outcome == 'success' || steps.keep.outcome == 'success')) || ((github.event_name == 'repository_dispatch' || (github.event_name == 'push' && github.ref_type == 'branch' && github.ref_name == github.event.repository.default_branch)) && steps.check.outcome == 'success')) }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: suite-results-linux-shard-${{ matrix.shard.shard }}
+          name: suite-results-${{ inputs.plan-attempt }}-linux-shard-${{ matrix.shard.shard }}-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/suite-results/passed.json
           retention-days: 1
           if-no-files-found: error
@@ -285,6 +306,23 @@ jobs:
         run: |
           python "$env:HYGIENE\install_tools.py" --pins "$env:HYGIENE\pins.json" --destination "$env:RUNNER_TEMP\setups\gitleaks" --tool gitleaks
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      # A shard that runs again under the same plan uploads an empty list before its entry files run: store counts only a
+      # shard's newest attempt, so no earlier pass stands for an entry file that fails or reaches a time limit now.
+      - name: Write an empty passed list for a shard that runs again
+        id: again
+        if: ${{ !inputs.full && github.run_attempt != inputs.plan-attempt }}
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\suite-results" | Out-Null
+          Set-Content -Path "$env:RUNNER_TEMP\suite-results\passed.json" -Value '[]' -Encoding utf8
+      - name: Upload the empty passed list
+        if: ${{ steps.again.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: suite-results-${{ inputs.plan-attempt }}-windows-shard-${{ matrix.shard.shard }}-attempt-${{ github.run_attempt }}-started
+          path: ${{ runner.temp }}/suite-results/passed.json
+          retention-days: 1
+          if-no-files-found: error
       - name: Run the setups that start before the recording
         shell: pwsh
         env:
@@ -389,7 +427,7 @@ jobs:
         if: ${{ !cancelled() && !inputs.full && ((github.event_name == 'pull_request' && (steps.check.outcome == 'success' || steps.keep.outcome == 'success')) || ((github.event_name == 'repository_dispatch' || (github.event_name == 'push' && github.ref_type == 'branch' && github.ref_name == github.event.repository.default_branch)) && steps.check.outcome == 'success')) }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: suite-results-windows-shard-${{ matrix.shard.shard }}
+          name: suite-results-${{ inputs.plan-attempt }}-windows-shard-${{ matrix.shard.shard }}-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/suite-results/passed.json
           retention-days: 1
           if-no-files-found: error

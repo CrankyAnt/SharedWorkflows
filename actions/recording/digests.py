@@ -14,7 +14,8 @@ reruns only the checks whose digest it moves. This program holds the one registr
 - ``language:<name>``: the files, the tools and the suite job's steps of a shared language step.
 - ``part:<name>``: the files that a pipeline part's job runs, its time limit and its job in the pipeline workflow.
 - ``hygiene:<name>``: the scripts and the pins of a hygiene check, and the shared steps, the pipeline job or the pipeline
-  step that runs it.
+  step that runs it. For a check that a setting of the configuration file lets leave files out, also the programs and the
+  schema that read that setting.
 
 It decides no check's result, so no platform digest covers it. A suite job runs it with ``--expect`` before anything
 else, because ``v1`` may move during a run. "A move of v1 in a consumer" in ``docs/maintaining.md`` states who reads the
@@ -86,6 +87,12 @@ HYGIENE_DIGEST_SCRIPTS: dict[str, tuple[str, ...]] = {
     "markdown": ("hygiene.py", "link_check.py"),
     "reuse": ("hygiene.py", "install_tools.py", "pins.py"),
 }
+# The checks that leave out what a list setting of the configuration file names. ``plan.py setting`` reads that list and
+# gives none when the file does not match the schema, so its programs and the schema decide what the check reads.
+CONFIGURED_HYGIENE_CHECKS = ("packages", "markdown")
+SETTING_PROGRAMS = (*(SHARED_FOLDER / "pipeline" / name for name in ("plan.py", "local_submission.py")),
+                    SUITE_SELECTION / "causes.py", HYGIENE_FOLDER / "dependabot_coverage.py")
+SETTING_SCHEMAS = SHARED_FOLDER / "pipeline" / "schema"
 HYGIENE_DIGEST_PINS: dict[str, tuple[tuple[str, str], ...]] = {
     "actionlint": (("tools", "actionlint"), ("tools", "shellcheck")),
     "zizmor": (("tools", "zizmor"),),
@@ -334,6 +341,8 @@ def hygiene_entries(pins: dict) -> dict[str, Entries]:
     entries: dict[str, Entries] = {}
     for name, scripts in sorted(HYGIENE_DIGEST_SCRIPTS.items()):
         files = [HYGIENE_FOLDER / script for script in scripts if (HYGIENE_FOLDER / script).is_file()]
+        if name in CONFIGURED_HYGIENE_CHECKS:
+            files += [path for path in (*SETTING_PROGRAMS, *SETTING_SCHEMAS.rglob("*.json")) if path.is_file()]
         extra: Entries = {}
         for section, tool in HYGIENE_DIGEST_PINS.get(name, ()):
             if tool in pins.get(section, {}):

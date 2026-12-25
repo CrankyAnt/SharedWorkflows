@@ -12,6 +12,7 @@ import os
 import shutil
 import subprocess
 import sys
+import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -20,12 +21,14 @@ from unittest import mock
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from tests import temporary_support
-from tests.pipeline_fixtures import CONFIGURATION, PART_FOLDER, SCHEMAS, PipelineFixture, git, read_outputs
+from tests.ci_policy_support import read_workflow
+from tests.pipeline_fixtures import CONFIGURATION, PART_FOLDER, REPOSITORY_ROOT, SCHEMAS, PipelineFixture, git, read_outputs
 from tests.stand_in_server import StandInServer
 
 SCRIPT = PART_FOLDER / "release.py"
 import release  # noqa: E402  (tests.pipeline_fixtures puts the part folder on the module path)
 
+RELEASE_WORKFLOW = REPOSITORY_ROOT / ".github" / "workflows" / "release.yml"
 PART = "github-release"
 OWNER = "example-owner"
 CONSUMER = f"{OWNER}/consumer"
@@ -40,6 +43,15 @@ SSH_KEYGEN = shutil.which("ssh-keygen")
 def configuration(settings: str = "", tags: str = '["v*"]', files: str = "[dist/tool.zip]") -> str:
     """A configuration file with the release part; ``settings`` holds further lines of the part, each indented four spaces."""
     return f"version: 1\nparts:\n  {PART}:\n    tags: {tags}\n    allowed-signers: {SIGNERS}\n    files: {files}\n{settings}"
+
+
+def kinds_configuration(*items: dict, **settings: object) -> str:
+    values = {"allowed-signers": SIGNERS, "release-kinds": items, **settings}
+    return f"version: 1\nparts:\n  {PART}: {json.dumps(values)}\n"
+
+
+def release_kind(name: str, tag_pattern: str, **settings: object) -> dict:
+    return {"name": name, "tags": [tag_pattern], "files": ["LICENSE.md"], **settings}
 
 
 @dataclass(frozen=True)
@@ -344,4 +356,64 @@ class ReleaseFixture(PipelineFixture):
         return self.run_program("plan", "--ref", ref, *arguments)
 
 
-__all__ = ["CHANGES", "CONFIGURATION", "CONSUMER", "FULL_CHANGELOG", "OWNER", "PART", "SIGNERS", "SSH_KEYGEN", "TOKEN", "GitHubStandIn", "Outcome", "ReleaseFixture", "configuration", "release"]
+@unittest.skipUnless(SSH_KEYGEN and shutil.which("bash"), "a signed fixture tag needs ssh-keygen, and the job's commands run in Bash")
+class FixtureRelease(ReleaseFixture):
+    """A release of a fixture consumer from the pushed tag to the published files: the plan, then the commands of the
+    job that collects the files, then the publishing, as the workflow chains them."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.github = GitHubStandIn()
+        self.addCleanup(self.github.close)
+        self.maintainer, line = self.key()
+        self.builds = 0
+        self.commit({SIGNERS: line, "ci/build-release.sh": "mkdir -p dist\nprintf 'built from %s\\n' \"$(cat VERSION)\" > dist/tool.txt\n", "VERSION": "1.4.0\n", "LICENSE.md": "A licence.\n",
+                     CONFIGURATION: configuration('    script: ci/build-release.sh\n    title: "Tool {version}"\n', files="[dist/tool.txt, LICENSE.md]")})
+        self.publish_main()
+
+    def release_run(self, tag: str, *, build_exit: int = 0, verdict: str = "success") -> tuple[Outcome, Outcome | None]:
+        """The run of the release workflow for a pushed tag: the plan, and the publishing when the plan decides on it."""
+        commit = git(self.repository, "rev-parse", f"refs/tags/{tag}^{{commit}}")
+        self.github.hold_verdict(commit, conclusion=verdict, run_id=len(self.github.check_runs.get(commit, [])) + 1)
+        planned = self.start_program("plan", "--ref", f"refs/tags/{tag}", "--repository", CONSUMER, "--api-url", self.github.url)
+        if planned.status != 0 or not planned.part["run"]:
+            return planned, None
+        part = planned.part
+        jobs = read_workflow(RELEASE_WORKFLOW)[1]["jobs"]
+        self.builds += 1
+        collected = self.directory / f"release-files-{self.builds}"
+        git(self.repository, "checkout", "--quiet", "--detach", part["commit"])
+        for step in jobs["github-release-files"]["steps"]:
+            values = {"SCRIPT": part["script"], "FILES": part["files"], "COLLECTED": collected.as_posix()}
+            if "run" in step and (step["name"].startswith("Collect") or part["script"]):
+                completed = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", step["run"]], cwd=self.repository, capture_output=True, text=True, encoding="utf-8",
+                                           env={**os.environ, **{name: values[name] for name in step["env"]}})
+                if completed.returncode != 0:
+                    self.assertEqual(build_exit, completed.returncode, completed.stdout + completed.stderr)
+                    return planned, None
+        self.assertEqual(0, build_exit, "file collection and the package script both succeeded")
+        path = self.directory / "release-plan.json"
+        path.write_text(planned.outputs["plan"], encoding="utf-8")
+        self.github.hold_tag(tag, commit, tag_object=part["tag-object"])
+        if part["notes"]:  # GitHub holds the file as the tagged commit has it, whatever the job's script did to the working tree
+            shown = subprocess.run(["git", "-C", str(self.repository), "cat-file", "blob", f"{part['commit']}:{part['notes']}"], capture_output=True, check=True)
+            self.github.contents[(part["commit"], part["notes"])] = shown.stdout
+        return planned, self.start_program("publish", "--plan", str(path), "--files", str(collected), "--repository", CONSUMER, "--api-url", self.github.url)
+
+    def use_kinds(self, *items: dict, **files: str) -> str:
+        return self.commit({CONFIGURATION: kinds_configuration(*items), "NOTES.md": "Notes from the tag.\n", **files})
+
+    def dated_tag(self, name: str, day: int, commit: str = "HEAD") -> None:
+        with mock.patch.dict(os.environ, {"GIT_COMMITTER_DATE": f"2025-05-{day:02d}T12:00:00+00:00"}):
+            self.tag(name, key=self.maintainer, commit=commit)
+
+    def successful_release(self, tag: str) -> tuple[dict, dict]:
+        planned, completed = self.release_run(tag)
+        self.assertEqual(0, planned.status, planned.summary + planned.stderr)
+        self.assertIsNotNone(completed)
+        self.assertEqual(0, completed.status, completed.summary + completed.stderr)
+        return planned.part, next(item for item in self.github.releases.values() if item["tag_name"] == tag)
+
+
+__all__ = ["CHANGES", "CONFIGURATION", "CONSUMER", "FULL_CHANGELOG", "OWNER", "PART", "RELEASE_WORKFLOW", "SIGNERS", "SSH_KEYGEN", "TOKEN", "FixtureRelease",
+           "GitHubStandIn", "Outcome", "ReleaseFixture", "configuration", "kinds_configuration", "release", "release_kind"]

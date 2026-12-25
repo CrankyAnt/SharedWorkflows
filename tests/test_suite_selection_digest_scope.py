@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import shutil
+import subprocess
+import sys
 import unittest
 from pathlib import Path
 
@@ -15,6 +17,10 @@ SHARED_FOLDER = Path(__file__).resolve().parents[1] / "actions"
 # The shared steps of the hygiene checks that install a tool, with the two places in the pipeline that run them.
 HYGIENE_STEPS = ("actions/hygiene-checks/action.yml", ".github/workflows/pipeline.yml#jobs.repository-hygiene",
                  ".github/workflows/pipeline.yml#jobs.plan.steps.hygiene-checks")
+# What reads the settings that name the files which the coverage and link checks leave out.
+SETTING_CODE = ("actions/pipeline/plan.py", "actions/pipeline/local_submission.py", "actions/suite-selection/causes.py",
+                "actions/repository-hygiene/dependabot_coverage.py", "actions/pipeline/schema/v1/base.json",
+                "actions/pipeline/schema/v1/setups.json", "actions/pipeline/schema/v1/parts/repository-hygiene.json")
 
 
 class SharedDigestScopeTests(unittest.TestCase):
@@ -52,16 +58,15 @@ class SharedDigestScopeTests(unittest.TestCase):
         "hygiene:zizmor": {"actions/repository-hygiene/hygiene.py", "actions/repository-hygiene/install_tools.py",
                            "actions/repository-hygiene/pins.py", "pins:tools/zizmor", *HYGIENE_STEPS},
         "hygiene:zizmor-policy": {"actions/repository-hygiene/zizmor-policy.yml"},
-        "hygiene:packages": {"actions/repository-hygiene/hygiene.py", "actions/repository-hygiene/dependabot_coverage.py",
-                             "actions/repository-hygiene/package-ecosystems.json"},
-        "hygiene:markdown": {"actions/repository-hygiene/hygiene.py", "actions/repository-hygiene/link_check.py"},
+        "hygiene:packages": {"actions/repository-hygiene/hygiene.py", "actions/repository-hygiene/package-ecosystems.json", *SETTING_CODE},
+        "hygiene:markdown": {"actions/repository-hygiene/hygiene.py", "actions/repository-hygiene/link_check.py", *SETTING_CODE},
         "hygiene:reuse": {"actions/repository-hygiene/hygiene.py", "actions/repository-hygiene/install_tools.py",
                           "actions/repository-hygiene/pins.py", "pins:python/reuse", *HYGIENE_STEPS},
     }
     # Per digest, what it must not cover.
     ELSEWHERE = {"platform:linux": ("etw", "pipeline.yml", "pins"), "platform:windows": ("strace", "etw-consumer/Program.cs", "etw_consumer_build", "pipeline.yml", "pins"),
                  "tool:": ("install_tools.py", "pins.py"), "tool:node": ("pins",), "pin:node": ("suite-jobs.yml",)}
-    UNCOVERED = ("actions/pipeline/plan.py", "actions/pipeline/release.py", "actions/repository-hygiene/promote_v1.py",
+    UNCOVERED = ("actions/pipeline/release.py", "actions/repository-hygiene/promote_v1.py",
                  "actions/recording/digests.py", "actions/recording/stdlib_names.py", "actions/recording/etw_consumer_build.py",
                  "actions/recording/etw-consumer/Program.cs", "actions/suite-selection/recording_modules.py",
                  "actions/suite-selection/ci_definition.py", "actions/suite-selection/landing_lookup.py",
@@ -152,6 +157,31 @@ class SharedDigestScopeTests(unittest.TestCase):
                 self.assertEqual(2, text.count(action), "one step per platform")
                 workflow.write_text(text.replace(action, action + "0", 1), encoding="utf-8")
                 self.assertEqual([f"tool:{tool}"], promote.moved_digests(self.repo, before, self.commit()))
+
+    def test_the_code_that_reads_an_exclusion_moves_the_digests_of_the_checks_that_leave_files_out_and_no_other(self) -> None:
+        before = self.commit()
+        plan = self.repo / "actions" / "pipeline" / "plan.py"
+        plan.write_text(plan.read_text(encoding="utf-8") + "\n# changed\n", encoding="utf-8")
+        promote = self.load("repository-hygiene/promote_v1.py", "promote_v1")
+        self.assertEqual(["hygiene:markdown", "hygiene:packages"], promote.moved_digests(self.repo, before, self.commit()))
+
+    def test_every_shared_file_that_reading_an_exclusion_loads_is_in_the_digest_of_its_check(self) -> None:
+        # A local build is the configuration that loads the most modules.
+        write(self.repo, ".github/ci-config.yml", "version: 1\nparts:\n  repository-hygiene:\n    coverage-exclude: [fixtures/]\n    link-exclude: [vendor/]\n"
+              "  github-release:\n    allowed-signers: .github/allowed_signers\n    release-kinds:\n      - name: mod\n        tags: [v*]\n        local-build:\n          files: [mod.zip]\n"
+              "          archives: {mod.zip: [modDesc.xml]}\n          claims: [loads-in-game]\n")
+        actions = self.repo / "actions"
+        program = ("import sys\nsys.path.insert(0, sys.argv.pop(1))\nimport plan\nassert not plan.main(sys.argv[1:])\n"
+                   "print(*(getattr(module, '__file__', None) or '' for module in list(sys.modules.values())), sep='\\n', file=sys.stderr)\n")
+        for setting, digest, value in (("coverage-exclude", "hygiene:packages", "fixtures/"), ("link-exclude", "hygiene:markdown", "vendor/")):
+            with self.subTest(setting=setting):
+                ran = subprocess.run([sys.executable, "-B", "-c", program, str(actions / "pipeline"), "setting", "--part", "repository-hygiene",
+                                      "--setting", setting, "--root", str(self.repo)], capture_output=True, text=True, encoding="utf-8", check=False)
+                self.assertEqual((0, value), (ran.returncode, ran.stdout.strip()), ran.stderr)
+                loaded = {Path(line).resolve().relative_to(self.repo.resolve()).as_posix() for line in ran.stderr.splitlines()
+                          if line and Path(line).resolve().is_relative_to(actions.resolve())}
+                self.assertLessEqual({"actions/pipeline/plan.py", "actions/pipeline/local_submission.py"}, loaded)
+                self.assertLessEqual(loaded, self.scopes()[digest])
 
     def test_promote_v1_takes_the_digests_that_the_commit_s_own_jobs_take(self) -> None:
         promote, commit = self.load("repository-hygiene/promote_v1.py", "promote_v1"), self.commit()

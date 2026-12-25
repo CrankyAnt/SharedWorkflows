@@ -290,6 +290,7 @@ class MeasurementAvoidableWorkTests(MeasurementFixture):
     FILE = [{"kind": "changed-file", "file": "src/a.py", "why": "matches `src/**`"}]
     UNKNOWN = [{"kind": "unknown-inputs", "why": "no stored path list"}]
     MOVED = [{"kind": "moved-digest", "digest": "platform:linux"}]
+    UNCOMPARED = [{"kind": "digests-unknown", "why": "the default-branch record is missing"}]
     OLDER = {"passed-under-other-digests": {"run": 7, "digests": ["platform:linux"]}}
 
     def setUp(self) -> None:
@@ -334,6 +335,13 @@ class MeasurementAvoidableWorkTests(MeasurementFixture):
             "a moved digest and a changed input": (self.row(self.MOVED + self.FILE), {}, None),
             "unknown inputs": (self.row(self.UNKNOWN), {}, "unknown inputs"),
             "unknown inputs and a changed input": (self.row(self.UNKNOWN + self.FILE), {}, None),
+            "digests that could not be compared": (self.row(self.UNCOMPARED), {}, "digests not compared"),
+            "digests that could not be compared and a changed input": (self.row(self.UNCOMPARED + self.FILE), {}, None),
+            "a moved digest and unknown inputs": (self.row(self.MOVED + self.UNKNOWN), {}, "moved `platform:linux` and unknown inputs"),
+            "a moved digest since another commit and unknown inputs": (
+                self.row(self.MOVED + self.UNKNOWN), {"commits": {"from": "d" * 40, "to": "b" * 40}}, None),
+            "unknown inputs and digests that could not be compared": (self.row(self.UNCOMPARED + self.UNKNOWN), {}, "digests not compared and unknown inputs"),
+            "a moved digest, unknown inputs and a changed input": (self.row(self.MOVED + self.UNKNOWN + self.FILE), {}, None),
             "no last passed commit": (self.row([{"kind": "no-last-passed-commit"}]), {}, None),
             "a full recording": (self.row([{"kind": "full-recording"}]), {}, None),
         }
@@ -453,7 +461,15 @@ class MeasurementAvoidableWorkTests(MeasurementFixture):
         self.run_of(landing("push", "4"), {"test_a.py": 5.0}, minute=9, event="push", run_attempt=2, attempt_1={"verdict_completed_at": "2026-03-20T10:11:00Z"})
         work, _ = self.measured()
         self.assertEqual({"second run of the same event": {"checks": 1, "seconds": 5.0, "unmeasured": 0}}, work["causes"])
-        self.assertEqual((7, 7), (work["judged_runs"], work["checks"]["checks"]))
+        self.assertEqual((7, 1, 7), (work["judged_runs"], work["second_runs"], work["checks"]["checks"]))
+
+    def test_a_second_run_of_the_same_push_that_ran_no_check_still_shows(self) -> None:
+        ran, reused = self.row(self.FILE), {"run": False, "reused": True, "reused-run": 7, "causes": self.FILE}
+        for minute, row in enumerate((ran, reused)):
+            self.run_of(self.plan({"test_a.py": row}, event="push"), {"test_a.py": 5.0}, minute=minute, event="push")
+        work, _ = self.measured()
+        self.assertEqual((2, 1, {"second run of the same event": {"checks": 0, "seconds": 0.0, "unmeasured": 0}}),
+                         (work["judged_runs"], work["second_runs"], work["causes"]))
 
     def test_a_run_whose_plan_names_no_causes_is_not_judged_beside_the_judged_ones(self) -> None:
         old = {"version": 1, "parts": {"python-test": {"run": True, "reason": "inputs unknown"}}, "units": {"unit": {"run": True, "reason": "changed"}},

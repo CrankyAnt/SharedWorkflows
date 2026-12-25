@@ -52,7 +52,7 @@ class SuiteJobsWorkflowTests(unittest.TestCase):
         self.assertEqual(["workflow_call"], list(self.workflow["on"]))
         inputs = self.workflow["on"]["workflow_call"]["inputs"]
         self.assertEqual({"suites": ("string", "true"), "shards": ("string", "false"), "windows": ("string", "false"), "jobs": ("string", "true"),
-                          "language-steps": ("string", "false"), "shared-digests": ("string", "false"), "full": ("boolean", "false"),
+                          "language-steps": ("string", "false"), "shared-digests": ("string", "false"), "plan-attempt": ("string", "false"), "full": ("boolean", "false"),
                           "linux-timeout-minutes": ("number", "false"), "windows-timeout-minutes": ("number", "false")},
                          {name: (value["type"], value["required"]) for name, value in inputs.items()})
         self.assertEqual("false", inputs["full"]["default"])
@@ -288,7 +288,7 @@ class RecordedJobTests(unittest.TestCase):
             for system in JOBS:
                 steps = self.jobs[system]["steps"]
                 for number in (1, 2):
-                    context = {"inputs": {"full": full}, "matrix": {"shard": {"shard": number}}}
+                    context = {"inputs": {"full": full, "plan-attempt": "1"}, "github": {"run_attempt": "1"}, "matrix": {"shard": {"shard": number}}}
 
                     def named(text: str) -> str:
                         return re.sub(r"\$\{\{.*?\}\}", lambda match: str(expression_value(match.group(0), context)), text)
@@ -297,9 +297,10 @@ class RecordedJobTests(unittest.TestCase):
                     if full:
                         recordings.append(named(steps[self.order(system)["start"]]["env"]["JOB"]))
                     else:
-                        artifacts += [named(step["with"]["name"]) for step in steps if str(step.get("uses", "")).startswith("actions/upload-artifact@")]
+                        artifacts += [named(step["with"]["name"]) for step in steps
+                                      if str(step.get("uses", "")).startswith("actions/upload-artifact@") and "steps.again." not in step["if"]]
         self.assertEqual(sorted(set(artifacts)), sorted(artifacts))
-        self.assertEqual(sorted([f"{mode}-{system}-shard-{number}" for mode in ("full-recording", "recording-additions", "suite-results")
+        self.assertEqual(sorted([f"{mode}-{system}-shard-{number}{end}" for mode, end in (("full-recording", ""), ("recording-additions", ""), ("suite-results-1", "-attempt-1"))
                                  for system in ("linux", "windows") for number in (1, 2)]
                                 + [f"incomplete-recordings-windows-shard-{number}" for number in (1, 2)]), sorted(artifacts))
         self.assertEqual(["linux-shard-1", "linux-shard-2", "windows-shard-1", "windows-shard-2"], recordings,
@@ -336,7 +337,7 @@ class RecordedJobTests(unittest.TestCase):
     def test_a_pull_request_run_uploads_the_entry_files_that_passed_and_the_full_recording_none(self) -> None:
         for job in JOBS:
             with self.subTest(job=job):
-                artifact = f"suite-results-{job}-shard-${{{{ matrix.shard.shard }}}}"
+                artifact = f"suite-results-${{{{ inputs.plan-attempt }}}}-{job}-shard-${{{{ matrix.shard.shard }}}}-attempt-${{{{ github.run_attempt }}}}"
                 steps = self.jobs[job]["steps"]
                 after = [step for step in steps[self.order(job)["check"] + 1:] if "steps.check." in str(step.get("if", ""))]
                 self.assertEqual(["keep", "Upload the entry files that passed"], [step.get("id") or step["name"] for step in after][-2:])

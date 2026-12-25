@@ -624,7 +624,7 @@ class SelectionBlindSpotsTests(unittest.TestCase):
         head = self._commit({"README.md": "head\n"})
         lookup = self.root.parent / "lookup.json"
         lookup.write_text(json.dumps({
-            "case": "behind", "head": head, "landing_base": landing, "tested_base": tested_base, "reason": "behind",
+            "case": "behind", "head": head, "landing_base": landing, "tested_base": tested_base, "reason": "behind", "landed_is_merge": True,
             "last_passed": {"commit": landing, "run": 5200},
             "tested_digests": {"platform:linux": "a" * 64, "language:python": "c" * 64},
         }), encoding="utf-8")
