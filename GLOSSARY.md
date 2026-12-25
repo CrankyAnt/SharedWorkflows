@@ -112,7 +112,7 @@ The shared workflow that the writing fixed caller calls: it runs the shared part
 _Avoid_: Write pipeline, bot workflow
 
 **Plan**:
-The first job of the pipeline, which checks out the repository once to validate the configuration file against its schema, runs the push lookup, the shared lookup, hygiene change detection, suite selection and the light hygiene checks, runs the other hygiene checks too when no other job starts, and decides per shared part and per selected unit whether it runs and why, turning off every tree-based shared part whose digests equal those the pull request was tested under on a push whose tree already passed on its pull request.
+The first job of the pipeline. It validates the configuration file, runs the **push lookup**, the shared lookup, hygiene change detection, suite selection and the light hygiene checks, runs the other hygiene checks too when no other job starts, and decides per pipeline part and per unit whether it runs and why: a check runs when a change or a moved digest since the commit that the run compares with can affect it and no passed result with the same inputs stands for it.
 _Avoid_: Planner, setup job
 
 **Schema fragment**:
