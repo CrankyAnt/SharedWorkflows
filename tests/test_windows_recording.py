@@ -250,7 +250,8 @@ class ParallelRecordingTests(unittest.TestCase):
             (fixture.root / "data" / f"{time}.txt").read_text(encoding="utf-8")
 
         def start(name: str) -> None:
-            with contextlib.redirect_stdout(io.StringIO()), warnings.catch_warnings():
+            with (contextlib.redirect_stdout(io.StringIO()), warnings.catch_warnings(),
+                  mock.patch.dict(os.environ, fixture.environment(), clear=True)):
                 warnings.simplefilter("ignore", ResourceWarning)  # start leaves its consumer running
                 self.assertEqual(0, recording.main(["start", "--root", str(fixture.root), "--output", str(outputs[name])]))
             settings[name] = json.loads((outputs[name] / "recording.json").read_text(encoding="utf-8"))
