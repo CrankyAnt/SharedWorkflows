@@ -28,6 +28,7 @@ def attributed_events(output: Path) -> str:
     """Only the lines of ``events.tsv`` that belong to the recording's units, plus their ``stop`` lines, so unrelated
     processes on the recording machine do not enter the stored fixtures."""
     recording = load_recording()
+    etw = recording.platform_recording(etw=True)
     events_path = output / "events.tsv"
     raw_lines: list[str] = []
     parsed = []
@@ -38,8 +39,8 @@ def attributed_events(output: Path) -> str:
                 if len(parts) == 5:
                     parts[4] = recording.unescape_field(parts[4])
                 raw_lines.append(raw.rstrip("\r\n") + "\n")
-                parsed.append(recording.EtwLine(*parts))
-    grouped = recording.attribute(parsed, recording.load_units(output))
+                parsed.append(etw.EtwLine(*parts))
+    grouped = etw.attribute(parsed, recording.load_units(output))
     kept_indices = {index for items in grouped.values() for index, _ in items}
     pids = {line.pid for items in grouped.values() for _, line in items}
     for index, line in enumerate(parsed):

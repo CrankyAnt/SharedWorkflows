@@ -425,6 +425,24 @@ class SharedLookupTests(SharedLookupFixture):
         outputs, _, _ = self.select("--head", first, *arguments, "--shared-lookup", str(self.shared_lookup(gitleaks_moved)))
         self.assertEqual(self.runs(outputs), ["pr-only"], "units not using gitleaks are reused")
 
+    def test_a_tool_digest_move_runs_the_units_whose_setup_names_the_tool_under_another_name(self) -> None:
+        suites_doc = json.loads((self.root / "suites.json").read_text(encoding="utf-8"))
+        suites_doc["setups"] = {"commit-rules": {"script": "ci/setup.sh", "tool": "node", "version": "24.0.0"},
+                                "node": {"script": "ci/setup.sh"}, "python": {"script": "ci/setup.sh"}}
+        for item in suites_doc["suites"]:
+            if item["name"] in ("pr-only", "both"):
+                item["setups"] = ["commit-rules" if item["name"] == "pr-only" else "node"]
+        self.commit("add setups", {"suites.json": json.dumps(suites_doc, indent=2) + "\n", "ci/setup.sh": "exit 0\n"})
+        tip = git(self.root, "rev-parse", "HEAD")
+        digests = dict(self.DIGESTS, **{"tool:node": "7" * 64})
+        self.write_default_record(commit=tip, digests=digests)
+        head = self.commit("head", {"README.md": "a change no suite reads\n"})
+        node_moved = dict(digests, **{"tool:node": "8" * 64})
+        outputs, printed, _ = self.select("--base", tip, "--head", head, "--compare", "merge-base",
+                                          "--shared-lookup", str(self.shared_lookup(node_moved)))
+        self.assertEqual(self.runs(outputs), ["pr-only"], "a setup of the tool's name whose script installs it itself takes no digest of the tool")
+        self.assertIn("pr-only: run (`tool:node` digest moved:", printed)
+
     def test_a_language_step_digest_move_runs_only_that_language_step_and_not_suites(self) -> None:
         self.write_default_record()
         head = self.commit("head", {"README.md": "a change no suite reads\n"})

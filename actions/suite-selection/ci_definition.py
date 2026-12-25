@@ -50,6 +50,11 @@ def _action_path_aliases(node: object) -> set[str]:
 TOKEN = re.compile(r"[^\s\"'=,;|()<>&`]+")
 KEY = re.compile(r"""^("[^"]*"|'[^']*'|[^\s"'#\-\[\]{}][^:]*?)\s*:(?:\s+(.*))?$""")
 
+LANGUAGE_TERM = re.compile(r"fromJSON\(\s*(?:inputs|(?:needs|steps)\.[A-Za-z_][A-Za-z0-9_-]*\.outputs)\.language-steps\s*\)\s*\.\s*([a-z0-9-]+)")
+# The terms that ``required_names`` reads: a tool among the job's tools, a pinned tool and a language step that runs.
+TOOL_TERM = re.compile(r"(?:matrix\.[\w.-]+\.tools|fromJSON\(\s*env\.TOOLS\s*\))\.([a-z][a-z0-9-]*)")
+PINNED_TERM = re.compile(r"contains\(\s*(?:matrix\.[\w-]+|fromJSON\(\s*env\.\w+\s*\))\.pinned\s*,\s*'([^']+)'\s*\)")
+LANGUAGE_RUN_TERM = re.compile(LANGUAGE_TERM.pattern + r"\s*==\s*'run'")
 
 class WorkflowReadError(Exception):
     """A workflow or action file could not be read as the YAML subset workflows use."""
@@ -286,6 +291,22 @@ SELECTION_TERM = re.compile(
     rf"|fromJSON\(\s*{SELECTION_JSON}\s*\)\s*\.\s*[a-z0-9-]+\s*==\s*'run'"
     rf"|'run'\s*==\s*fromJSON\(\s*{SELECTION_JSON}\s*\)\s*\.\s*[a-z0-9-]+"
 )
+
+
+def condition_text(node: dict) -> str:
+    """The condition of a job or a step without the ``${{ }}`` around it, empty without one."""
+    text = str(node.get("if") or "").strip()
+    if text.startswith("${{") and text.endswith("}}"):
+        text = text[3:-2].strip()
+    return text
+
+
+def required_names(condition: str, term: re.Pattern[str]) -> frozenset[str]:
+    """The names of the terms that must all hold for ``condition`` to hold; none when the condition holds an ``||`` or
+    negates a group, so that a step which can also run without a term counts for more, not for less."""
+    if "||" in condition or re.search(r"!\s*\(", condition):
+        return frozenset()
+    return frozenset(found[1] for part in condition.split("&&") if (found := term.fullmatch(part.strip())))
 
 
 def condition_gate(condition: object) -> Gate:

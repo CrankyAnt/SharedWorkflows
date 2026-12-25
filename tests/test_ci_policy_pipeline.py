@@ -9,6 +9,7 @@ import json
 import re
 import sys
 import unittest
+from pathlib import Path
 
 from tests.ci_policy_support import REPOSITORY_ROOT, ci_definition, condition_holds, expression_value, flow_items, read_workflow, tracked_files
 
@@ -754,10 +755,14 @@ class PartDigestCoverageTests(unittest.TestCase):
 
     def setUp(self) -> None:
         self.plan = load_module("ci_policy_plan", "actions/pipeline/plan.py")
-        self.promote = load_module("ci_policy_promote_v1", "actions/repository-hygiene/promote_v1.py")
+        self.digests = load_module("ci_policy_digests", "actions/recording/digests.py")
         self.jobs = read_workflow(PIPELINE)[1]["jobs"]
         pins = json.loads((REPOSITORY_ROOT / "actions/repository-hygiene/pins.json").read_text(encoding="utf-8"))
         self.pinned_tools = {"node", *pins["tools"], *pins["python"]}
+
+    @staticmethod
+    def repository_path(path: Path) -> str:
+        return path.relative_to(REPOSITORY_ROOT).as_posix()
 
     def uncovered(self, jobs: dict) -> dict[str, set[str]]:
         """Per part, the folders its job loads that no digest the plan names for it covers."""
@@ -767,11 +772,11 @@ class PartDigestCoverageTests(unittest.TestCase):
             for digest in digests:
                 kind, _, name = digest.partition(":")
                 if kind == "part":
-                    covered.update(self.promote.PART_DIGEST_FOLDERS[name])
-                    covered.update(path.removesuffix("/action.yml") for path in self.promote.PART_DIGEST_FILES.get(name, ())
-                                   if path.endswith("/action.yml"))
+                    covered.update(self.repository_path(folder) for folder in self.digests.PART_DIGEST_FOLDERS[name])
+                    covered.update(self.repository_path(path.parent) for path in self.digests.PART_DIGEST_FILES.get(name, ())
+                                   if path.name == "action.yml")
                 elif kind == "language":
-                    covered.add(self.promote.LANGUAGE_STEP_FOLDERS[name])
+                    covered.add(self.repository_path(self.digests.LANGUAGE_STEP_FOLDERS[name]))
                 elif kind == "tool":
                     self.assertIn(name, self.pinned_tools)
                 else:

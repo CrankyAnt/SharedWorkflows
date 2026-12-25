@@ -36,7 +36,7 @@ class RemovalError(OSError):
 def process_started(pid: int) -> int | None:
     """The start time of the running process ``pid``, in the system's own unit, or None when no process runs under it.
     Raises PermissionError when the process cannot be queried. Built on ``process_started`` in
-    ``actions/recording/recording.py`` and kept apart, so that a change to the recording step selects no test that only
+    ``actions/recording/etw_recording.py`` and kept apart, so that a change to the recording step selects no test that only
     uses this module; unlike that function, it tells a process that cannot be queried from one that does not run. No
     check sends a signal to the process."""
     if sys.platform == "win32":

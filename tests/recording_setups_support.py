@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import json
 import sys
+import unittest
 from pathlib import Path
 
 from tests.ci_policy_support import read_workflow
-from tests.recording_fixtures import RecordingFixture, suite
+from tests.isolated_imports import isolated_imports
+from tests.recording_fixtures import RECORDING, RecordingFixture, suite
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 SUITE_JOBS = REPOSITORY_ROOT / ".github" / "workflows" / "suite-jobs.yml"
@@ -112,3 +114,73 @@ def job_step(job: str, name: str) -> str:
     """The commands of one step of a suite job, as the shared workflow states them."""
     (step,) = [step for step in read_workflow(SUITE_JOBS)[1]["jobs"][job]["steps"] if step.get("name") == name]
     return step["run"]
+
+
+# Runs the recording step, named by its first argument, and writes the shared CI modules that it loaded to the second.
+MODULE_PROBE = """\
+import json
+import runpy
+import sys
+from pathlib import Path
+
+script, report, *arguments = sys.argv[1:]
+sys.argv = [script, *arguments]
+code = 0
+try:
+    runpy.run_path(script, run_name="__main__")
+except SystemExit as stopped:
+    code = stopped.code if isinstance(stopped.code, int) else (0 if stopped.code is None else 1)
+shared = Path(script).resolve().parents[1]
+files = {Path(module.__file__).resolve() for module in list(sys.modules.values()) if getattr(module, "__file__", None)}
+Path(report).write_text(json.dumps(sorted(path.as_posix() for path in files if path.is_relative_to(shared))), encoding="utf-8")
+sys.exit(code)
+"""
+
+
+class ProbedSetupFixture(SetupFixture):
+    """The fixture of the four setups, whose commands each write the shared CI modules that they loaded."""
+
+    def command(self, *arguments: str) -> list[str]:
+        return [sys.executable, "-c", MODULE_PROBE, str(RECORDING), str(self.base / "loaded.json"), *arguments]
+
+    def loaded(self) -> set[str]:
+        return set(json.loads((self.base / "loaded.json").read_text(encoding="utf-8")))
+
+
+class LoadedModulesCases:
+    """Every module of the shared CI that a suite job loads while it runs or checks entry files on ``PLATFORM`` is part
+    of the digest of that platform, so that a later import on a recording path cannot leave it."""
+
+    PLATFORM: str
+
+    def test_each_command_of_a_suite_job_loads_only_modules_that_the_platform_s_digest_covers(self) -> None:
+        case: unittest.TestCase = self  # type: ignore[assignment]
+        with isolated_imports((RECORDING.parent, RECORDING.parents[1] / "suite-selection")) as load:
+            entries = load(RECORDING.parent / "digests.py", "digests").platform_entries()[f"platform:{self.PLATFORM}"]
+        covered = {(RECORDING.parents[1] / name).resolve().as_posix() for name in entries}
+        fixture = ProbedSetupFixture(case.addCleanup)
+        run_entry = (sys.executable, "checks/entry.py")
+        for name, status, command in (
+            ("base", 0, lambda: fixture.run("base", "--file", str(fixture.base / "environment.json"))),
+            ("setups before", 0, lambda: fixture.setups("before")),
+            ("start", 0, fixture.start),
+            ("setups recorded", 0, lambda: fixture.setups("recorded")),
+            ("provide", 0, lambda: fixture.provide("other")),
+            ("exec", 0, lambda: fixture.exec_entry("checks/entry.py", *run_entry)),
+            ("check", None, fixture.check),
+            ("keep", 0, self.keep(fixture)),
+        ):
+            with case.subTest(command=name):
+                ran = command()
+                if status is not None:
+                    case.assertEqual(status, ran.returncode, ran.stdout + ran.stderr)
+                loaded = fixture.loaded()
+                case.assertIn(RECORDING.parents[1].resolve().as_posix() + "/suite-selection/suite_list.py", loaded)
+                case.assertEqual(set(), loaded - covered, f"modules outside the digest platform:{self.PLATFORM}")
+
+    @staticmethod
+    def keep(fixture: ProbedSetupFixture):
+        passed, additions = fixture.base / "passed.json", fixture.base / "kept-additions.json"
+        passed.write_text("[]\n", encoding="utf-8")
+        additions.write_text('{"kind": "additions", "suite_list": "suites.json", "suites": []}\n', encoding="utf-8")
+        return lambda: fixture.run("keep", "--additions", str(additions), str(passed))

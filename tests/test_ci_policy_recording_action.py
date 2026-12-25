@@ -33,7 +33,7 @@ class RecordingActionTests(unittest.TestCase):
         self.assertIn("if: inputs.digests != ''", digest)
         self.assertIn("DIGESTS: ${{ inputs.digests }}", digest)
         self.assertIn("PYTHON: ${{ runner.os == 'Windows' && 'python' || 'python3' }}", digest)
-        self.assertIn('PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" "$PYTHON" "$RESOURCE_PATH/recording.py" digest --expect "$DIGESTS"', digest)
+        self.assertIn('PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" "$PYTHON" "$RESOURCE_PATH/digests.py" --expect "$DIGESTS"', digest)
 
     def test_check_records_its_status_without_stopping_the_action(self) -> None:
         check = self.steps[2]

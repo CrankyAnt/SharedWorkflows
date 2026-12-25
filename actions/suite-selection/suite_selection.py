@@ -780,10 +780,7 @@ def shard_document(units: list[tuple[Suite, str, float | None]], estimate: float
     named: dict = {}
     pinned = [tool.name for tool in suite_list.pinned if tool.name in setups] if suite_list is not None else []
     if suite_list is not None and (suite_list.setups is not None or pinned):
-        # The tool that the job's action installs for a setup: the one its definition names, or the pinned tool itself.
-        defined = {name: setup.tool for name, setup in suite_list.setups_by_name.items()}
-        stated = [name if name in pinned else defined.get(name) for name in setups]
-        named = {"tools": {tool: (tools or {})[tool] for tool in dict.fromkeys(stated) if tool in TOOLS}}
+        named = {"tools": {tool: (tools or {})[tool] for tool in suite_list.tools_of(setups) if tool in (tools or {})}}
     if pinned:
         named["pinned"] = pinned
     return {"estimate": estimate, "setups": setups, **named,
@@ -867,25 +864,12 @@ def landing_language_steps(options: argparse.Namespace, found, moved: frozenset[
             for name in names}
 
 
-def unit_digests(suite: Suite, setups: tuple[str, ...], digests: dict[str, str] | None,
+def unit_digests(suite: Suite, tools: tuple[str, ...], digests: dict[str, str] | None,
                  language_steps: tuple[str, ...] = ()) -> dict[str, str]:
-    """The shared CI digests that apply to one unit: its platform digest, the tool digest of each setup it states, and
-    the digest of any language step it uses."""
-    if not digests:
-        return {}
-    selected: dict[str, str] = {}
-    platform_key = f"platform:{suite.os}"
-    if platform_key in digests:
-        selected[platform_key] = digests[platform_key]
-    for setup in setups:
-        tool_key = f"tool:{setup}"
-        if tool_key in digests:
-            selected[tool_key] = digests[tool_key]
-    for step in language_steps:
-        lang_key = f"language:{step}"
-        if lang_key in digests:
-            selected[lang_key] = digests[lang_key]
-    return selected
+    """The shared CI digests that apply to one unit: those of its platform, of the tools that its setups name and of any
+    language step it uses."""
+    names = (f"platform:{suite.os}", *(f"tool:{tool}" for tool in tools), *(f"language:{step}" for step in language_steps))
+    return {name: digests[name] for name in names if name in digests} if digests else {}
 
 
 def select_for_moved_digests(selection: Selection, suite_list: SuiteList, moved: frozenset[str], reason: str,
@@ -901,7 +885,7 @@ def select_for_moved_digests(selection: Selection, suite_list: SuiteList, moved:
             continue
         affected: dict[str, str] = {}
         for entry in suite.entries:
-            tool_key = next((f"tool:{setup}" for setup in suite.setups_of(entry) if f"tool:{setup}" in moved), None)
+            tool_key = next((f"tool:{tool}" for tool in suite_list.tools_of(suite.setups_of(entry)) if f"tool:{tool}" in moved), None)
             if tool_key is not None:
                 affected[entry] = tool_key
         if not affected:
@@ -950,7 +934,7 @@ def reuse_units(selection: Selection, suite_list: SuiteList, tree, versions: dic
         groups = [(entry,) for entry in decision.entries] if suite.entry_selection else [decision.entries]
         for entries in groups:
             setups = tuple(dict.fromkeys(setup for entry in entries for setup in suite.setups_of(entry)))
-            digests_for_unit = unit_digests(suite, setups, shared_digests, (unit_language_steps or {}).get(suite.name, ()))
+            digests_for_unit = unit_digests(suite, suite_list.tools_of(setups), shared_digests, (unit_language_steps or {}).get(suite.name, ()))
             context = reuse.unit_context(suite.command, setups, versions, labels.get(suite.os, ""), digests_for_unit,
                                          ignore_content=ignore_content, unrecorded=unrecorded.unit_content(parts, suite, entries))
             unlisted = basis.patterns is None or (suite.entry_selection and suite.lacks_list(entries[0]))

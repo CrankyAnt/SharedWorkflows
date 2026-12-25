@@ -11,7 +11,7 @@ import sys
 import unittest
 
 from tests.recording_fixtures import requires_etw
-from tests.recording_setups_support import BEFORE_STEP, PinnedNodeFixture, SetupFixture, job_step
+from tests.recording_setups_support import BEFORE_STEP, LoadedModulesCases, PinnedNodeFixture, SetupFixture, job_step
 
 
 @unittest.skipUnless(sys.platform == "win32" and shutil.which("pwsh"), "the step of the Windows suite job runs in PowerShell on Windows")
@@ -52,6 +52,11 @@ class WindowsSetupOrderTests(unittest.TestCase):
         self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
         self.assertIn("ENTRY ['last', 'traced', 'first'] first traced last None", ran.stdout)
         fixture.check()  # stops the session
+
+
+@requires_etw
+class WindowsLoadedModulesTests(LoadedModulesCases, unittest.TestCase):
+    PLATFORM = "windows"
 
 
 if __name__ == "__main__":

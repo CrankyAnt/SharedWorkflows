@@ -217,18 +217,26 @@ class SharedDigestTests(unittest.TestCase):
     """What moves each shared CI digest, on a small invented tree of part folders around the real digest program.
     ``tests/test_suite_selection_digest_scope.py`` holds which real files each digest covers."""
 
-    PROGRAM = ("recording/recording.py", "suite-selection/recording_modules.py", "suite-selection/suite_list.py")
+    PROGRAM = ("recording/digests.py", "suite-selection/ci_definition.py", "suite-selection/recording_modules.py", "suite-selection/suite_list.py")
+    # What the recording step loads: a program that imports one module for both platforms and one for each of them.
+    RECORDING = {"recording/recording.py": "import sys\n\nimport suite_list\n\n\ndef check():\n    if sys.platform == 'win32':\n        import etw_recording\n"
+                                           "    else:\n        import strace_recording\n",
+                 "recording/etw_recording.py": "import json\n", "recording/strace_recording.py": "import re\n"}
     FILES = ("recording/action.yml", "recording/etw_consumer_build.py", "recording/etw-consumer/EtwConsumer.csproj",
              "recording/etw-consumer/Program.cs", "recording/etw-consumer/build/EtwConsumer.dll", "recording/etw-consumer/global.json",
-             "recording/etw-consumer/packages.lock.json", "suite-selection/action.yml", "suite-selection/ci_definition.py",
+             "recording/etw-consumer/packages.lock.json", "suite-selection/action.yml",
              "suite-selection/reuse.py", "suite-selection/revisions.py", "suite-selection/suite_selection.py", "suite-selection/unrecorded.py",
              "python-language-step/action.yml", "python-language-step/python_language_step.py", "repository-hygiene/action.yml",
              "repository-hygiene/dependabot_coverage.py", "repository-hygiene/hygiene.py", "repository-hygiene/install_tools.py",
              "repository-hygiene/link_check.py", "repository-hygiene/package-ecosystems.json", "repository-hygiene/pins.py",
              "repository-hygiene/promote_v1.py", "repository-hygiene/zizmor-policy.yml")
     PINS = {"node": {"version": "1.0.0"},
-            "tools": {name: {"version": "1.0.0"} for name in ("actionlint", "gitleaks", "shellcheck", "zizmor")},
-            "python": {name: {"version": "1.0.0"} for name in ("mypy", "reuse", "ruff")}}
+            "tools": {name: {"repository": f"invented/{name}", "version": "1.0.0", "checksums": None, "platforms": {
+                "linux-x64": {"asset": f"{name}.tar.gz", "binary": name, "sha256": "a" * 64},
+                "windows-x64": {"asset": f"{name}.zip", "binary": f"{name}.exe", "sha256": "b" * 64}}}
+                for name in ("actionlint", "gitleaks", "shellcheck", "zizmor")},
+            "python": {name: {"requirement": name, "version": "1.0.0", "build": [], "packages": {name: {"version": "1.0.0", "sha256": ["c" * 64]}}}
+                       for name in ("mypy", "reuse", "ruff")}}
     PART_FILES = ("dotnet-test/dotnet_test.py", "dotnet-verify/dotnet_verify.py", "fs25-verify/verify.py", "node-test/node_test.py",
                   "powershell-test/action.yml", "python-tests/python_tests.py", "pipeline/plan.py", "pipeline/release.py")
     TIMEOUTS = {"plan": 5, "verdict": 5, "dotnet-test": 10, "node-test": 10}
@@ -242,22 +250,24 @@ class SharedDigestTests(unittest.TestCase):
             write(self.shared_folder, relative, relative + "\n")
         for relative in self.PROGRAM:
             shutil.copyfile(SHARED_FOLDER / relative, self.shared_folder / relative)
+        for relative, text in self.RECORDING.items():
+            write(self.shared_folder, relative, text)
         write(self.shared_folder, "repository-hygiene/pins.json", json.dumps(self.PINS))
         with isolated_imports((self.shared_folder / "suite-selection", self.shared_folder / "recording")) as load:
-            self.recording = load(self.shared_folder / "recording" / "recording.py", "recording")
+            self.digests = load(self.shared_folder / "recording" / "digests.py", "digests")
 
     def digest(self, *arguments: str) -> subprocess.CompletedProcess[str]:
-        return subprocess.run([sys.executable, str(self.shared_folder / "recording" / "recording.py"), "digest", *arguments],
+        return subprocess.run([sys.executable, str(self.shared_folder / "recording" / "digests.py"), *arguments],
                               capture_output=True, text=True)
 
     def run_digest_main(self, *arguments: str) -> tuple[int, str, str]:
         stdout, stderr = io.StringIO(), io.StringIO()
         with redirect_stdout(stdout), mock.patch.object(sys, "stderr", stderr):
-            code = self.recording.main(["digest", *arguments])
+            code = self.digests.main(list(arguments))
         return code, stdout.getvalue(), stderr.getvalue()
 
     def taken(self) -> dict[str, str]:
-        digests = self.recording.shared_digests()
+        digests = self.digests.shared_digests()
         self.assertIsInstance(digests, dict)
         for name, value in digests.items():
             self.assertRegex(value, r"^[0-9a-f]{64}$", f"{name} must be a SHA-256 hex digest")
@@ -272,45 +282,25 @@ class SharedDigestTests(unittest.TestCase):
         self.assertEqual(first, json.loads(raw))
         self.assertLessEqual({"platform:linux", "platform:windows", "tool:node", "tool:gitleaks", "language:python"}, set(first))
 
-        # Windows-only recording files change only platform:windows.
-        for changed in ("recording/etw-consumer/Program.cs", "recording/etw-consumer/EtwConsumer.csproj",
-                        "recording/etw-consumer/global.json", "recording/etw-consumer/packages.lock.json",
-                        "recording/etw-consumer/build/EtwConsumer.dll", "recording/etw_consumer_build.py"):
-            with self.subTest(windows_only=changed):
+        # Each file of the recording step moves the digests of the platforms that use it to run or check an entry file. A
+        # program that decides no result, the source of the ETW consumer and the selection code move no digest at all.
+        both = {"platform:linux", "platform:windows"}
+        for changed, moved in {
+            "recording/action.yml": both, "recording/recording.py": both, "suite-selection/suite_list.py": both,
+            "recording/strace_recording.py": {"platform:linux"}, "recording/etw_recording.py": {"platform:windows"},
+            "recording/etw-consumer/build/EtwConsumer.dll": {"platform:windows"},
+            "recording/etw-consumer/Program.cs": set(), "recording/etw-consumer/EtwConsumer.csproj": set(),
+            "recording/etw-consumer/global.json": set(), "recording/etw-consumer/packages.lock.json": set(),
+            "recording/etw_consumer_build.py": set(), "recording/digests.py": set(), "suite-selection/recording_modules.py": set(),
+            "suite-selection/suite_selection.py": set(), "suite-selection/ci_definition.py": set(), "suite-selection/revisions.py": set(),
+            "suite-selection/reuse.py": set(), "suite-selection/unrecorded.py": set(), "suite-selection/action.yml": set(),
+        }.items():
+            with self.subTest(changed=changed):
                 path = self.shared_folder / changed
                 original = path.read_bytes()
                 path.write_bytes(original + b"\n")
-                after = self.taken()
+                self.assert_moves_only(first, self.taken(), moved)
                 path.write_bytes(original)
-                self.assertNotEqual(first["platform:windows"], after["platform:windows"])
-                self.assertEqual({k: v for k, v in first.items() if k != "platform:windows"},
-                                 {k: v for k, v in after.items() if k != "platform:windows"})
-
-        # Common recording files change both platform:linux and platform:windows, and no tool or language-step digest.
-        for changed in ("recording/action.yml", "recording/recording.py", "suite-selection/suite_list.py",
-                        "suite-selection/recording_modules.py"):
-            with self.subTest(common_recording=changed):
-                path = self.shared_folder / changed
-                original = path.read_bytes()
-                path.write_bytes(original + b"\n")
-                after = self.taken()
-                path.write_bytes(original)
-                self.assertNotEqual(first["platform:linux"], after["platform:linux"])
-                self.assertNotEqual(first["platform:windows"], after["platform:windows"])
-                self.assertEqual({k: v for k, v in first.items() if not k.startswith("platform:")},
-                                 {k: v for k, v in after.items() if not k.startswith("platform:")})
-
-        # Selection code changes no digest at all.
-        for changed in ("suite-selection/suite_selection.py", "suite-selection/ci_definition.py",
-                        "suite-selection/revisions.py", "suite-selection/reuse.py", "suite-selection/unrecorded.py",
-                        "suite-selection/action.yml"):
-            with self.subTest(selection_or_unrelated=changed):
-                path = self.shared_folder / changed
-                original = path.read_bytes()
-                path.write_bytes(original + b"\n")
-                after = self.taken()
-                path.write_bytes(original)
-                self.assertEqual(first, after)
 
         # A change to the Python language step changes only language:python.
         for changed in ("python-language-step/python_language_step.py", "python-language-step/action.yml"):
@@ -324,35 +314,6 @@ class SharedDigestTests(unittest.TestCase):
                 self.assertEqual({k: v for k, v in first.items() if k != "language:python"},
                                  {k: v for k, v in after.items() if k != "language:python"})
 
-        # Changing one pinned tool in pins.json changes only that tool's digest (and language:python for ruff/mypy).
-        pins_path = self.shared_folder / "repository-hygiene" / "pins.json"
-        original_pins = pins_path.read_text(encoding="utf-8")
-        pins = json.loads(original_pins)
-        pins["tools"]["gitleaks"]["version"] = "9.9.9"
-        pins_path.write_text(json.dumps(pins), encoding="utf-8")
-        after_gitleaks = self.taken()
-        self.assertNotEqual(first["tool:gitleaks"], after_gitleaks["tool:gitleaks"])
-        self.assertEqual({k: v for k, v in first.items() if k != "tool:gitleaks"},
-                         {k: v for k, v in after_gitleaks.items() if k != "tool:gitleaks"})
-
-        pins = json.loads(original_pins)
-        pins["node"]["version"] = "99.0.0"
-        pins_path.write_text(json.dumps(pins), encoding="utf-8")
-        after_node = self.taken()
-        self.assertNotEqual(first["tool:node"], after_node["tool:node"])
-        self.assertEqual({k: v for k, v in first.items() if k != "tool:node"},
-                         {k: v for k, v in after_node.items() if k != "tool:node"})
-
-        pins = json.loads(original_pins)
-        pins["python"]["ruff"]["version"] = "9.9.9"
-        pins_path.write_text(json.dumps(pins), encoding="utf-8")
-        after_ruff = self.taken()
-        self.assertNotEqual(first["tool:ruff"], after_ruff["tool:ruff"])
-        self.assertNotEqual(first["language:python"], after_ruff["language:python"])
-        self.assertEqual({k: v for k, v in first.items() if k not in ("tool:ruff", "language:python")},
-                         {k: v for k, v in after_ruff.items() if k not in ("tool:ruff", "language:python")})
-        pins_path.write_text(original_pins, encoding="utf-8")
-
         # New file in recording/ enters both platform digests; __pycache__ is ignored.
         write(self.shared_folder, "recording/toolchain-rules.json", "{}\n")
         added = self.taken()
@@ -361,20 +322,99 @@ class SharedDigestTests(unittest.TestCase):
         write(self.shared_folder, "recording/__pycache__/recording.cpython-313.pyc", "cache\n")
         self.assertEqual(added, self.taken(), "a bytecode cache is not part of any digest")
 
-    def test_the_digest_follows_the_shared_workflow_of_the_suite_jobs(self) -> None:
+    def test_a_tool_with_a_verified_download_is_identified_by_its_version_and_what_it_installs(self) -> None:
+        first = self.taken()
+        pins_path = self.shared_folder / "repository-hygiene" / "pins.json"
+        linux = ("tools", "gitleaks", "platforms", "linux-x64")
+        for place, value, moved in (
+            (("node", "version"), "9.9.9", {"tool:node"}),
+            (("tools", "gitleaks", "version"), "9.9.9", {"tool:gitleaks"}),
+            ((*linux, "sha256"), "d" * 64, {"tool:gitleaks"}),
+            ((*linux, "binary"), "other", {"tool:gitleaks"}),
+            ((*linux, "asset"), "renamed.tar.gz", set()),
+            (("tools", "gitleaks", "checksums"), "checksums.txt", set()),
+            (("python", "ruff", "version"), "9.9.9", {"tool:ruff", "language:python"}),
+            (("python", "reuse", "packages", "reuse", "sha256"), ["d" * 64], {"tool:reuse", "hygiene:reuse"}),
+        ):
+            with self.subTest(pin=".".join(place)):
+                pins = json.loads(json.dumps(self.PINS))
+                holder = pins
+                for key in place[:-1]:
+                    holder = holder[key]
+                holder[place[-1]] = value
+                pins_path.write_text(json.dumps(pins), encoding="utf-8")
+                self.assert_moves_only(first, self.taken(), moved)
+        pins_path.write_text(json.dumps(self.PINS), encoding="utf-8")
+        for changed in ("install_tools.py", "pins.py"):
+            with self.subTest(installer=changed):
+                path = self.shared_folder / "repository-hygiene" / changed
+                original = path.read_bytes()
+                path.write_bytes(original + b"\n")
+                after = self.taken()
+                path.write_bytes(original)
+                self.assertEqual({name: value for name, value in first.items() if name.startswith("tool:")},
+                                 {name: value for name, value in after.items() if name.startswith("tool:")})
+
+    SUITE_JOBS = ("name: Suite jobs\non:\n  workflow_call:\n    inputs:\n      suites:\n        type: string\njobs:\n"
+                  "  linux:\n    runs-on: ubuntu-26.04\n    steps:\n      - uses: checkout-linux\n"
+                  "      - if: matrix.shard.tools.python\n        uses: python-linux\n"
+                  "      - if: matrix.shard.tools.dotnet\n        uses: dotnet-linux\n"
+                  "      - if: contains(matrix.shard.pinned, 'gitleaks')\n        run: gitleaks-linux\n"
+                  "      - if: matrix.shard.tools.node || inputs.full\n        run: either-linux\n"
+                  "      - run: entries-linux\n"
+                  "      - if: ${{ !cancelled() && matrix.shard.shard == 1 && fromJSON(inputs.language-steps).python == 'run' }}\n        uses: language-linux\n"
+                  "  windows:\n    runs-on: windows-2025\n    steps:\n      - uses: checkout-windows\n"
+                  "      - if: fromJSON(env.TOOLS).python\n        uses: python-windows\n"
+                  "      - if: contains(fromJSON(env.WINDOWS).pinned, 'gitleaks')\n        run: gitleaks-windows\n"
+                  "      - run: entries-windows\n")
+
+    def test_a_step_of_the_suite_jobs_moves_the_digest_of_what_its_condition_requires_or_of_its_platform(self) -> None:
         without = self.taken()
         workflow = self.shared_folder.parent / ".github" / "workflows" / "suite-jobs.yml"
-        write(workflow.parent, workflow.name, "name: Suite jobs\n")
+        write(workflow.parent, workflow.name, self.SUITE_JOBS)
         first = self.taken()
-        self.assertNotEqual(without["platform:linux"], first["platform:linux"], "the workflow that runs a consumer's entry files is part of the platform digests")
-        self.assertNotEqual(without["platform:windows"], first["platform:windows"])
-        write(workflow.parent, workflow.name, "name: Suite jobs\njobs: {}\n")
-        after = self.taken()
-        self.assertNotEqual(first["platform:linux"], after["platform:linux"])
-        self.assertNotEqual(first["platform:windows"], after["platform:windows"])
+        both = {"platform:linux", "platform:windows"}
+        self.assert_moves_only(without, first, both | {"tool:python", "tool:dotnet", "tool:gitleaks", "language:python"})
+        for old, moved in (
+            ("python-linux", {"tool:python"}), ("python-windows", {"tool:python"}), ("dotnet-linux", {"tool:dotnet"}),
+            ("gitleaks-linux", {"tool:gitleaks"}), ("gitleaks-windows", {"tool:gitleaks"}), ("language-linux", {"language:python"}),
+            ("checkout-linux", {"platform:linux"}), ("entries-linux", {"platform:linux"}), ("either-linux", {"platform:linux"}),
+            ("ubuntu-26.04", {"platform:linux"}), ("entries-windows", {"platform:windows"}), ("windows-2025", {"platform:windows"}),
+            ("type: string", both),
+        ):
+            with self.subTest(changed=old):
+                write(workflow.parent, workflow.name, self.SUITE_JOBS.replace(old, old + "-2"))
+                self.assert_moves_only(first, self.taken(), moved)
+        write(workflow.parent, workflow.name, self.SUITE_JOBS.replace("  windows:\n", "  # a comment\n\n  windows:\n"))
         write(workflow.parent, "other.yml", "name: Other\n")
-        write(workflow.parent, workflow.name, "name: Suite jobs\n")
-        self.assertEqual(first, self.taken(), "another workflow is not part of it")
+        self.assertEqual(first, self.taken(), "neither a comment nor another workflow is part of a digest")
+
+    def test_a_step_moves_its_platform_s_digest_when_it_can_run_without_the_tool_that_its_condition_names(self) -> None:
+        workflow = self.shared_folder.parent / ".github" / "workflows" / "suite-jobs.yml"
+        for condition in ("matrix.shard.tools.python || inputs.full", "!matrix.shard.tools.python", "!(inputs.full && matrix.shard.tools.python && inputs.full)",
+                          "matrix.shard.tools.python == ''", "!contains(matrix.shard.pinned, 'gitleaks')", "fromJSON(inputs.language-steps).python == 'skip'"):
+            with self.subTest(condition=condition):
+                def job(run: str) -> str:
+                    return f"jobs:\n  linux:\n    steps:\n      - if: ${{{{ {condition} }}}}\n        run: {run}\n"
+                write(workflow.parent, workflow.name, job("one"))
+                first = self.taken()
+                write(workflow.parent, workflow.name, job("two"))
+                self.assert_moves_only(first, self.taken(), {"platform:linux"})
+
+    def test_registering_a_pipeline_part_moves_no_platform_digest(self) -> None:
+        workflow = self.add_parts()
+        first = self.taken()
+        program = self.shared_folder / "recording" / "digests.py"
+        text = program.read_text(encoding="utf-8")
+        registered = text.replace('    "custom": (),\n', '    "custom": (),\n    "new-part": (SHARED_FOLDER / "new-part",),\n', 1)
+        self.assertNotEqual(text, registered)
+        program.write_text(registered, encoding="utf-8")
+        write(self.shared_folder, "new-part/action.yml", "runs: {}\n")
+        write(self.shared_folder, "pipeline/timeouts.json", json.dumps({**self.TIMEOUTS, "new-part": 5}))
+        write(workflow.parent, workflow.name, self.PIPELINE + "  new-part:\n    needs: plan\n    steps:\n      - uses: $/actions/new-part\n")
+        completed = self.digest()
+        self.assertEqual(0, completed.returncode, completed.stderr)
+        self.assert_moves_only(first, json.loads(completed.stdout.removeprefix("shared CI digests ")), {"part:new-part"})
 
     PIPELINE = ("name: Pipeline\non: workflow_call\njobs:\n  plan:\n    runs-on: ubuntu-26.04\n    steps:\n"
                 "      - name: Dependabot coverage of tracked package files\n        id: coverage\n        run: coverage\n"
@@ -553,14 +593,15 @@ class SharedDigestTests(unittest.TestCase):
 
     def test_the_digest_is_the_same_whichever_order_a_platform_sorts_the_shared_files_in(self) -> None:
         # Windows orders paths case-insensitively and Linux by code point, so the same revision lists its shared
-        # files in two orders: recording/etw-consumer/EtwConsumer.csproj comes after build/ on Windows, before it on Linux.
-        files = self.recording.platform_files("windows")
+        # files in two orders: Zones.json comes after action.yml on Windows, before it on Linux.
+        write(self.shared_folder, "recording/Zones.json", "{}\n")
+        entries = self.digests.platform_entries()["platform:windows"]
         orders = []
         digests = []
         for flavour in (PurePosixPath, PureWindowsPath):
-            order = sorted(files, key=lambda path: flavour(self.recording.shared_name(path)))
-            orders.append(" ".join(self.recording.shared_name(path) for path in order))
-            digests.append(self.recording.files_digest(order))
+            order = sorted(entries, key=flavour)
+            orders.append(" ".join(order))
+            digests.append(self.digests.entries_digest({name: entries[name] for name in order}))
         linux_order, windows_order = orders
         linux_digest, windows_digest = digests
         self.assertNotEqual(linux_order, windows_order, "the shared files sort differently on the two platforms")

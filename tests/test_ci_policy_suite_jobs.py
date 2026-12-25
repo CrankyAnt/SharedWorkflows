@@ -367,7 +367,7 @@ class UnrecordedInputRolesTests(unittest.TestCase):
             with self.subTest(job=name):
                 self.assertEqual(self.units, self.unrecorded.job_units(jobs[name], self.units), "the jobs read the shards and the Windows job as inputs")
 
-    def test_each_step_belongs_to_the_job_to_the_language_step_or_to_the_results(self) -> None:
+    def test_each_step_belongs_to_the_job_to_a_tool_to_the_language_step_or_to_the_results(self) -> None:
         for name in ("linux", "windows"):
             job = self.workflow["jobs"][name]
             roles = self.unrecorded.suite_job_roles(job)
@@ -377,11 +377,13 @@ class UnrecordedInputRolesTests(unittest.TestCase):
                         self.assertEqual(("language", frozenset({"python"})), (role, value))
                     elif ".pinned" in str(step.get("if") or ""):
                         self.assertEqual(("setups", frozenset({"gitleaks"})), (role, value))
+                    elif setup := re.match(r"actions/setup-([a-z]+)@", str(step.get("uses", ""))):
+                        self.assertEqual(("tools", frozenset({setup[1]})), (role, value))
                     elif role == "result":
                         self.assertTrue("suite-results" in str(step.get("run", "")) or "upload-artifact" in str(step.get("uses", "")),
                                         "a step after the entry files that is no recording step only stores or reports results")
                     else:
-                        self.assertEqual("job", role, "no step is gated on a setup: the suite list selects by a setup's files and definition")
+                        self.assertEqual("job", role, "every other step applies to each entry file of the job")
             self.assertIn("result", [role for role, _ in roles], f"{name} stores its passed entry files after the entry files")
 
     def test_the_walk_from_this_repository_s_caller_reaches_the_suite_jobs_through_the_pipeline(self) -> None:

@@ -259,7 +259,7 @@ class LiveEtwStatOnlyTests(unittest.TestCase):
         run_entries(cls.fixture, STAT_ENTRIES)
         checked = cls.fixture.check()
         assert checked.returncode == 0, checked.stdout + checked.stderr
-        cls.lines = load_recording().read_events(cls.fixture.output / "events.tsv")
+        cls.lines = load_recording().platform_recording(etw=True).read_events(cls.fixture.output / "events.tsv")
 
     def operations(self, name: str) -> set[str]:
         """The operations of the neutral event file's lines whose path ends in ``name``, a path below the checkout."""
@@ -390,7 +390,7 @@ class EndedConsumerTests(unittest.TestCase):
             self.addCleanup(stop_trace, session)
         settings = json.loads((fixture.output / "recording.json").read_text(encoding="utf-8"))
         pid = settings["consumer"]
-        self.assertEqual(load_recording().process_started(pid), settings["consumer_started"])
+        self.assertEqual(load_recording().platform_recording(etw=True).process_started(pid), settings["consumer_started"])
         # As a process that took the consumer for its own child would end it.
         ended = subprocess.run([recording_fixtures.system_tool("taskkill.exe"), "/F", "/PID", str(pid)], capture_output=True, text=True, check=False)
         self.assertEqual(0, ended.returncode, ended.stdout + ended.stderr)

@@ -305,72 +305,54 @@ class PrepareTests(ManualMove):
         code, output = self.prepare()
         self.assert_refused(code, output, "the verdict `ci / verdict` of the target could not be read: gh api failed: HTTP 502")
 
+    # A commit's own program of the shared digests: the one that ``digests.py`` replaced takes the command ``digest``.
+    OLDER_PROGRAM = "import sys\nassert sys.argv[1:] == ['digest']\nprint('shared CI digests {}')\n"
+    PROGRAM = "import sys\nassert sys.argv[1:] == []\nprint('shared CI digests {}')\n"
+
+    @staticmethod
+    def printing(program: str, digests: dict[str, str]) -> str:
+        return program.replace("{}", json.dumps(digests))
+
     def test_the_promotion_question_states_the_shared_digests_the_move_changes(self) -> None:
-        pins_v1 = json.dumps({"node": {"version": "24.0.0"}, "tools": {"gitleaks": {"version": "8.1.0"}}, "python": {"ruff": {"version": "0.1.0"}}}) + "\n"
-        pipeline_yml = (
-            "name: Pipeline\non: workflow_call\njobs:\n"
-            "  plan:\n    steps:\n"
-            "      - name: Dependabot coverage\n        id: coverage\n        run: coverage\n"
-            "      - name: Relative links\n        id: links\n        run: links\n"
-            "  custom:\n    steps:\n      - run: exit 0\n"
-            "  dotnet-test:\n    steps:\n      - uses: $/actions/dotnet-test\n"
-            "  node-test:\n    steps:\n      - uses: $/actions/node-test\n"
-            "  python-test:\n    steps:\n      - uses: $/actions/python-tests\n"
-            "  python-verify:\n    steps:\n      - uses: $/actions/python-tests\n"
-            "  repository-hygiene:\n    steps:\n      - run: hygiene\n"
-        )
-        timeouts_v1 = {"custom": 15, "dotnet-test": 15, "node-test": 15, "python-test": 15, "python-verify": 15}
         self.fixture.v1 = self.fixture.commit("feat: baseline digests", {
-            "ci/pins.json": pins_v1,
-            ".github/workflows/pipeline.yml": pipeline_yml,
-            "actions/pipeline/timeouts.json": json.dumps(timeouts_v1) + "\n",
-            "actions/recording/recording.py": "# rec 1\n",
-            "actions/recording/etw-consumer/Program.cs": "// etw 1\n",
-            "actions/python-language-step/python_language_step.py": "# py 1\n",
-            "actions/python-tests/python_tests.py": "# py tests 1\n",
-            "actions/dotnet-test/dotnet_test.py": "# dotnet 1\n",
-            "actions/node-test/node_test.py": "# node 1\n",
-        })
+            "actions/recording/recording.py": self.printing(self.OLDER_PROGRAM, {"platform:linux": "1", "platform:windows": "1", "tool:ruff": "1"})})
         git(self.fixture.repo, "push", "-q", "--force", "origin", "main", f"{self.fixture.v1}:refs/tags/v1")
-        pins_v2 = json.dumps({"node": {"version": "24.0.0"}, "tools": {"gitleaks": {"version": "8.2.0"}}, "python": {"ruff": {"version": "0.2.0"}}}) + "\n"
-        target = self.fixture.commit("feat: bump gitleaks, ruff, etw and dotnet-test", {
+        target = self.fixture.commit("feat: change the shared CI", {
             ".github/workflows/hygiene.yml": "name: hygiene 2\n",
-            ".github/workflows/pipeline.yml": pipeline_yml + (
-                "  dotnet-verify:\n    steps:\n      - uses: $/actions/dotnet-verify\n"
-                "  powershell-test:\n    steps:\n      - uses: $/actions/powershell-test\n"
-                "  fs25-verify:\n    steps:\n      - uses: $/actions/fs25-verify\n"
-            ),
-            "ci/pins.json": pins_v2,
-            "actions/recording/etw-consumer/Program.cs": "// etw 2\n",
-            "actions/dotnet-test/dotnet_test.py": "# dotnet 2\n",
-            "actions/dotnet-verify/action.yml": "name: .NET formatting verification\n",
-            "actions/powershell-test/action.yml": "name: PowerShell tests\n",
-            "actions/fs25-verify/action.yml": "name: FS25 verification\n",
-            "actions/pipeline/timeouts.json": json.dumps({**timeouts_v1, "dotnet-verify": 10, "powershell-test": 15, "fs25-verify": 5}) + "\n",
-            "actions/pipeline/release.py": "# release 2\n",
-            "actions/dependabot-auto-merge/consumer-kit/README.md": "# Dependabot auto-merge 2\n",
-        })
+            "actions/recording/digests.py": self.printing(self.PROGRAM, {"platform:linux": "1", "platform:windows": "2", "tool:dotnet": "1", "tool:ruff": "1"})})
         git(self.fixture.repo, "push", "-q", "origin", "main")
         code, output = self.prepare()
         self.assertEqual(0, code, output)
-        expected = "language:python, part:dotnet-test, part:dotnet-verify, part:fs25-verify, part:powershell-test, platform:windows, tool:gitleaks, tool:ruff"
-        self.assertIn(f"Changed shared digests: {expected}", output)
-        question = self.question(output)
-        self.assertIn(f"It changes the shared digests {expected}.", question)
-        self.assertNotIn("platform:linux", question, "a Windows-only change does not move platform:linux")
-        self.assertNotIn("part:node-test", question, "an unchanged part does not move its part digest")
-        self.assertNotIn("part:python-test", question, "a consumer-kit README or another part folder's file moves no part digest")
-        self.assertNotIn("part:custom", question)
-        self.assertNotIn("tool:node", question)
+        self.assertIn("Changed shared digests: platform:windows, tool:dotnet\n", output)
+        self.assertIn("It changes the shared digests platform:windows, tool:dotnet.", self.question(output))
         decision = promote.decide(self.fixture.repo, target, self.fixture.v1, SURFACE)
         self.assertFalse(decision.follow)
-        self.assertIn(f"It changes the shared digests {expected}.", decision.question)
+        self.assertIn("It changes the shared digests platform:windows, tool:dotnet.", decision.question)
 
         git(self.fixture.repo, "push", "-q", "--force", "origin", f"{target}:refs/tags/v1")
         code, output = self.prepare("--commit", self.fixture.v1)
         self.assertEqual(0, code, output)
-        self.assertIn(f"Changed shared digests: {expected}", output)
+        self.assertIn("Changed shared digests: platform:windows, tool:dotnet\n", output)
         self.assertIn("rollback", self.question(output))
+
+    def test_a_commit_whose_digests_cannot_be_taken_stops_the_preparation(self) -> None:
+        self.fixture.commit("feat: break the digests", {".github/workflows/hygiene.yml": "name: hygiene 2\n",
+                                                        "actions/recording/digests.py": "import sys\nsys.exit('the part folder is missing')\n"})
+        git(self.fixture.repo, "push", "-q", "origin", "main")
+        code, output = self.prepare()
+        self.assertNotEqual(0, code)
+        self.assertIn("cannot be taken: the part folder is missing", output)
+        self.assertNotIn("Question: ", output)
+
+    def test_the_digest_program_of_a_target_that_is_not_on_origin_main_never_runs(self) -> None:
+        marker = self.root / "ran.txt"
+        local = self.fixture.commit("feat: unpushed change", {
+            ".github/workflows/hygiene.yml": "name: local\n",
+            "actions/recording/digests.py": f"open({str(marker)!r}, 'w').close()\nprint('shared CI digests {{}}')\n"})
+        code, output = self.prepare("--commit", local)
+        self.assert_refused(code, output, f"the target {local} is not on origin/main.")
+        self.assertIn("Changed shared digests: (not taken, as the target has not landed)", output)
+        self.assertFalse(marker.exists())
 
     def test_a_gitleaks_finding_is_refused(self) -> None:
         self.shared_change()

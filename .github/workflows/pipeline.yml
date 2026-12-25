@@ -102,7 +102,7 @@ jobs:
         if: ${{ !(github.event_name == 'pull_request' && github.event.action == 'edited') }}
         env:
           RECORDING: ${{ steps.recording.outputs.path }}
-        run: PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" python3 "$RECORDING/recording.py" digest --github-output "$GITHUB_OUTPUT"
+        run: PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" python3 "$RECORDING/digests.py" --github-output "$GITHUB_OUTPUT"
       - name: Look up the shared CI digests of the default branch
         if: ${{ !(github.event_name == 'pull_request' && github.event.action == 'edited') }}
         env:

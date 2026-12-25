@@ -24,6 +24,15 @@ class UnrecordedWorkflowTests(UnrecordedFixture):
         self.assertRuns(self.workflow_after("exec --setup tools -- true", "exec --setup tools -- true --quiet"), {"checks/test_docs.py"})
         self.assertRuns(self.workflow_after('dotnet-version: "10.0"', 'dotnet-version: "10.0.1"'), {"checks/test_win.py"})
 
+    def test_a_changed_step_whose_condition_requires_a_tool_runs_the_entry_files_whose_setups_name_it(self) -> None:
+        before = "      - if: contains(matrix.shard.setups, 'python')\n"
+        step = "      - if: %s\n        run: install one\n"
+        for condition, runs in (("matrix.shard.tools.lua", {"checks/test_b.py"}), ("matrix.shard.tools.lua || github.actor == 'bot'", LINUX_UNITS)):
+            with self.subTest(condition=condition):
+                texts = [RECORDED_VALIDATE.replace(before, step % condition + before, 1).replace("install one", run) for run in ("install one", "install two")]
+                base = self.head_after({self.WORKFLOW: texts[0]})
+                self.assertRuns(self.commit_on(base, {self.WORKFLOW: texts[1]}), runs, base=base)
+
     def test_a_changed_step_whose_condition_names_the_python_language_step_starts_it_and_no_unit(self) -> None:
         head = self.workflow_after("uses: $/actions/python-language-step\n",
                                    "uses: $/actions/python-language-step\n        with:\n          strict: \"true\"\n")
@@ -64,9 +73,11 @@ class UnrecordedWorkflowTests(UnrecordedFixture):
                 text = (self.root / path).read_text(encoding="utf-8")
                 printed = self.assertRuns(self.head_after({path: text + "# changed\n"}), everything)
                 self.assertIn(f"the recording step's file `{path}` changed", printed)
-        for path in ("actions/recording/etw-consumer/Program.cs", "actions/recording/etw_consumer_build.py"):
+        for path, runs in (("actions/recording/etw-consumer/build/EtwConsumer.dll", {"checks/test_win.py"}),
+                           ("actions/recording/etw_recording.py", {"checks/test_win.py"}), ("actions/recording/strace_recording.py", LINUX_UNITS),
+                           ("actions/recording/etw-consumer/Program.cs", set()), ("actions/recording/digests.py", set())):
             with self.subTest(file=path):
-                self.assertRuns(self.head_after({path: "changed\n"}), {"checks/test_win.py"})
+                self.assertRuns(self.head_after({path: "changed\n"}), runs)
 
     def test_on_concurrency_names_and_comments_select_nothing(self) -> None:
         changes = {

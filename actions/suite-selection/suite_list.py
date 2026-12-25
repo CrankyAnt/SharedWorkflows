@@ -14,7 +14,7 @@ import json
 import math
 import re
 import subprocess
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -292,6 +292,12 @@ class SuiteList:
     @functools.cached_property
     def setups_by_name(self) -> dict[str, Setup]:
         return {setup.name: setup for setup in self.setups or ()}
+
+    def tools_of(self, setups: Collection[str]) -> tuple[str, ...]:
+        """The tools that setups name: the tool of each definition, and the name itself of a setup that the suite list
+        does not define, such as a pinned tool."""
+        named = (self.setups_by_name[name].tool if name in self.setups_by_name else name for name in setups)
+        return tuple(dict.fromkeys(tool for tool in named if tool is not None))
 
     def job(self, operating_system: str) -> dict:
         """The runner label and the fetch depth of the checkout of one system's suite job, with the defaults of what the

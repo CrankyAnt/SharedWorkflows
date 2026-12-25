@@ -327,6 +327,44 @@ class LandingTests(LandingFixture):
         self.assertEqual(self.EVERY, self.land(landing.commit, {"README.md": "again\n"}, attempt=2).ran)
 
 
+class ToolDigestLandingTests(LandingFixture):
+    """Landings under a suite list that defines its setups, one of them with another name than its tool."""
+
+    DIGESTS = LandingFixture.DIGESTS | {"tool:python": "4" * 64}
+    NODE_MOVED = DIGESTS | {"tool:node": "f" * 64}
+    # A run from before Python had a digest, as its record and its plan hold them.
+    BEFORE_PYTHON = LandingFixture.DIGESTS
+    CHANGE = {"src/feature.py": "feature v2\n"}
+
+    def setUp(self) -> None:
+        super().setUp()
+        suites = json.loads(json.dumps(SUITES).replace('"node"', '"commit-rules"')) | {"setups": {
+            "python": {"script": "ci/setup.sh", "tool": "python", "version": "3.13"},
+            "commit-rules": {"script": "ci/setup.sh", "tool": "node", "version": "24.0.0"}}}
+        self.base = self.commit("define the setups", {"suites.json": json.dumps(suites, indent=2) + "\n", "ci/setup.sh": "exit 0\n"})
+
+    def test_a_landing_runs_the_units_whose_setups_name_a_tool_with_a_moved_or_a_new_digest(self) -> None:
+        for label, before, landed_under, expected in (
+                ("another digest of the tool", self.DIGESTS, self.NODE_MOVED, ["tests/test_two.py"]),
+                ("no digest of the tool yet", self.BEFORE_PYTHON, self.DIGESTS, self.EVERY)):
+            for source in ("record", "plan"):
+                with self.subTest(before=label, source=source):
+                    self.setUp()
+                    first = self.land(self.base, {"README.md": "first\n"}, before)
+                    change = self.pull_request(first.commit, self.CHANGE, before)
+                    if source == "plan":
+                        self.default_record.unlink()
+                    landing = self.land(first.commit, change, landed_under)
+                    self.assertEqual(expected, landing.ran, "no pass from before the move counts")
+                    self.assertEqual({} if source == "record" else {"missing-default-branch-record": 1}, landing.fallbacks)
+
+    def test_a_pull_request_that_ran_under_the_moved_tool_digest_spares_the_landing_that_run(self) -> None:
+        first = self.land(self.base, {"README.md": "first\n"}, self.DIGESTS)
+        change = self.pull_request(first.commit, self.CHANGE, self.NODE_MOVED)
+        self.assertEqual(sorted([*self.READ_FEATURE, "tests/test_two.py"]), change.ran)
+        self.assertEqual([], self.land(first.commit, change, self.NODE_MOVED).ran)
+
+
 class UnlistedLandingTests(LandingFixture):
     """Units without a stored list, whose inputs are unknown: a suite without paths and an entry file without a list."""
 

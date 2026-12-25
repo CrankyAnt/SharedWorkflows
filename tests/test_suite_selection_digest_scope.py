@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import shutil
 import unittest
 from pathlib import Path
@@ -14,25 +15,25 @@ SHARED_FOLDER = Path(__file__).resolve().parents[1] / "actions"
 
 
 class SharedDigestScopeTests(unittest.TestCase):
-    """The digests that recording.py takes in a job and those that promote_v1.py takes from a commit name the same
-    digests over the same files, on a committed copy of the shared CI's part folders."""
+    """What the registration in digests.py covers on a committed copy of the shared CI's part folders."""
 
     PARTS = ("recording", "suite-selection", "python-language-step", "repository-hygiene", "pipeline",
              "dotnet-test", "dotnet-verify", "fs25-verify", "node-test", "powershell-test", "python-tests")
 
     # Files and pins that the digests of the real tree cover, by digest. A renamed file that a registration still names
-    # leaves its digest without an error, on both sides alike.
+    # leaves its digest without an error.
     COVERED = {
-        "platform:linux": {".github/workflows/suite-jobs.yml", "actions/recording/action.yml", "actions/recording/recording.py",
-                           "actions/suite-selection/recording_modules.py", "actions/suite-selection/suite_list.py"},
-        "platform:windows": {".github/workflows/suite-jobs.yml", "actions/recording/action.yml", "actions/recording/recording.py",
-                             "actions/suite-selection/recording_modules.py", "actions/suite-selection/suite_list.py",
-                             "actions/recording/etw_consumer_build.py", "actions/recording/etw-consumer/EtwConsumer.csproj",
-                             "actions/recording/etw-consumer/Program.cs", "actions/recording/etw-consumer/build/EtwConsumer.dll",
-                             "actions/recording/etw-consumer/global.json", "actions/recording/etw-consumer/packages.lock.json"},
-        "tool:node": {"pins:node"},
-        "tool:gitleaks": {"actions/repository-hygiene/install_tools.py", "actions/repository-hygiene/pins.py", "pins:tools/gitleaks"},
-        "language:python": {"actions/python-language-step/action.yml", "actions/python-language-step/python_language_step.py",
+        "platform:linux": {".github/workflows/suite-jobs.yml#linux", "actions/recording/action.yml", "actions/recording/recording.py",
+                           "actions/recording/strace_recording.py", "actions/recording/shared_lookup_report.py",
+                           "actions/recording/stdlib_module_names.json", "actions/recording/toolchain_probes.json", "actions/suite-selection/suite_list.py"},
+        "platform:windows": {".github/workflows/suite-jobs.yml#windows", "actions/recording/action.yml", "actions/recording/recording.py",
+                             "actions/recording/etw_recording.py", "actions/recording/etw-consumer/build/EtwConsumer.dll", "actions/suite-selection/suite_list.py"},
+        "tool:node": {".github/workflows/suite-jobs.yml#tool:node", "pins:node"},
+        "tool:python": {".github/workflows/suite-jobs.yml#tool:python"},
+        "tool:dotnet": {".github/workflows/suite-jobs.yml#tool:dotnet"},
+        "tool:gitleaks": {".github/workflows/suite-jobs.yml#tool:gitleaks", "pins:tools/gitleaks"},
+        "language:python": {".github/workflows/suite-jobs.yml#language:python",
+                            "actions/python-language-step/action.yml", "actions/python-language-step/python_language_step.py",
                             "actions/repository-hygiene/install_tools.py", "actions/repository-hygiene/pins.py", "pins:python/mypy", "pins:python/ruff"},
         "part:custom": {"actions/pipeline/schema/v1/setups.json"},
         "part:dotnet-test": {"actions/dotnet-test/dotnet_test.py"},
@@ -52,7 +53,12 @@ class SharedDigestScopeTests(unittest.TestCase):
         "hygiene:reuse": {"actions/repository-hygiene/hygiene.py", "actions/repository-hygiene/install_tools.py",
                           "actions/repository-hygiene/pins.py", "pins:python/reuse"},
     }
+    # Per digest, what it must not cover.
+    ELSEWHERE = {"platform:linux": ("etw", "pipeline.yml", "pins"), "platform:windows": ("strace", "etw-consumer/Program.cs", "etw_consumer_build", "pipeline.yml", "pins"),
+                 "tool:": ("install_tools.py", "pins.py")}
     UNCOVERED = ("actions/pipeline/plan.py", "actions/pipeline/release.py", "actions/repository-hygiene/promote_v1.py",
+                 "actions/recording/digests.py", "actions/recording/stdlib_names.py", "actions/recording/etw_consumer_build.py",
+                 "actions/recording/etw-consumer/Program.cs", "actions/suite-selection/recording_modules.py",
                  "actions/suite-selection/ci_definition.py", "actions/suite-selection/reuse.py", "actions/suite-selection/revisions.py",
                  "actions/suite-selection/suite_selection.py", "actions/suite-selection/unrecorded.py")
 
@@ -78,149 +84,110 @@ class SharedDigestScopeTests(unittest.TestCase):
         self.repo = Path(self.temporary.name) / "repo"
         shutil.copytree(self._template_repo, self.repo)
 
-    def _load_recording_and_promote(self, repo: Path):
-        actions = repo / "actions"
-        with isolated_imports((actions / "recording", actions / "suite-selection", actions / "repository-hygiene")) as load:
-            recording_mod = load(actions / "recording" / "recording.py", "recording")
-            promote_mod = load(actions / "repository-hygiene" / "promote_v1.py", "promote_v1")
-        return recording_mod, promote_mod
+    def load(self, relative: str, name: str):
+        path = self.repo / "actions" / relative
+        with isolated_imports((path.parent, self.repo / "actions" / "suite-selection")) as load:
+            return load(path, name)
 
-    def _load_promote(self, repo: Path):
-        hygiene_dir = repo / "actions" / "repository-hygiene"
-        with isolated_imports((hygiene_dir,)) as load:
-            return load(hygiene_dir / "promote_v1.py", "promote_v1")
-
-    def scopes(self) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
-        """The scopes of recording.py on the copy's files and of promote_v1.py on its commit, both by repository path."""
-        if git(self.repo, "status", "--porcelain"):
-            git(self.repo, "add", "-A", "-f", ".")
-            git(self.repo, "commit", "-q", "--allow-empty", "-m", "fixture")
-        recording_mod, promote_mod = self._load_recording_and_promote(self.repo)
-
+    def scopes(self) -> dict[str, set[str]]:
+        """What each digest of the copy covers, by repository path."""
         def by_path(name: str) -> str:
             return name[3:] if name.startswith("../") else name if name.startswith("pins:") else "actions/" + name
 
-        recorded = {name: sorted(by_path(entry) for entry in entries) for name, entries in recording_mod.shared_digest_scopes().items()}
-        promoted = promote_mod.commit_digest_scopes(self.repo, "HEAD")
-        return recorded, promoted
+        return {name: {by_path(entry) for entry in entries} for name, entries in self.load("recording/digests.py", "digests").shared_digest_entries().items()}
 
-    def test_both_take_the_same_digests_over_the_same_files(self) -> None:
-        recorded, promoted = self.scopes()
-        self.assertEqual(sorted(recorded), sorted(promoted))
-        for name in recorded:
-            with self.subTest(digest=name):
-                self.assertEqual(recorded[name], promoted[name])
+    def commit(self) -> str:
+        git(self.repo, "add", "-A", "-f", ".")
+        git(self.repo, "commit", "-q", "--allow-empty", "-m", "fixture")
+        return git(self.repo, "rev-parse", "HEAD").strip()
+
+    def test_each_digest_covers_what_its_checks_use_and_nothing_of_another_check(self) -> None:
+        scopes = self.scopes()
         for name, covered in self.COVERED.items():
             with self.subTest(covered=name):
-                self.assertLessEqual(covered, set(recorded[name]))
-        self.assertFalse([entry for entry in recorded["platform:linux"] if "etw" in entry], "the ETW consumer is Windows-only")
+                self.assertLessEqual(covered, scopes[name])
+        for prefix, others in self.ELSEWHERE.items():
+            for name in (name for name in scopes if name.startswith(prefix)):
+                with self.subTest(elsewhere=name):
+                    self.assertFalse([entry for entry in scopes[name] if any(other in entry for other in others)])
         for path in self.UNCOVERED:
             with self.subTest(uncovered=path):
                 self.assertTrue((self.repo / path).is_file())
-                self.assertFalse([name for name, entries in recorded.items() if path in entries])
-        self.assertFalse([entry for entries in recorded.values() for entry in entries if "/consumer-kit/" in entry],
+                self.assertFalse([name for name, entries in scopes.items() if path in entries])
+        self.assertFalse([entry for entries in scopes.values() for entry in entries if "/consumer-kit/" in entry],
                          "no digest covers a consumer kit, which no job runs")
 
-    def test_a_consumer_kit_file_moves_no_digest_of_a_commit(self) -> None:
-        before = git(self.repo, "rev-parse", "HEAD").strip()
+    def installed_tools(self) -> set[str]:
+        """Every tool that a suite job can install: the ones that a setup or the configuration file can name, and each
+        name that a step's condition in the workflow of the suite jobs reads among the job's tools or pinned tools."""
+        suite_list, ci_definition = self.load("suite-selection/suite_list.py", "suite_list"), self.load("suite-selection/ci_definition.py", "ci_definition")
+        workflow = ci_definition.read_yaml((self.repo / ".github/workflows/suite-jobs.yml").read_text(encoding="utf-8"), "suite-jobs.yml")
+        conditions = [ci_definition.condition_text(step) for job in workflow["jobs"].values() for step in job["steps"]]
+        read = {name for term in (ci_definition.TOOL_TERM, ci_definition.PINNED_TERM) for condition in conditions for name in term.findall(condition)}
+        nameable = {*suite_list.TOOLS, *suite_list.PINNED_TOOLS}
+        self.assertEqual(nameable, read, "the suite jobs install every tool that can be named, and no other")
+        return nameable
+
+    def test_every_tool_that_a_suite_job_installs_has_a_digest_over_its_install_steps_on_both_platforms(self) -> None:
+        entries = self.load("recording/digests.py", "digests").shared_digest_entries()
+        for tool in sorted(self.installed_tools()):
+            with self.subTest(tool=tool):
+                self.assertIn(f"tool:{tool}", entries)
+                steps = json.loads(entries[f"tool:{tool}"][f"../.github/workflows/suite-jobs.yml#tool:{tool}"])
+                self.assertEqual({"linux", "windows"}, set(steps))
+
+    def test_a_step_for_one_tool_moves_the_digest_of_that_tool_alone(self) -> None:
+        before = self.commit()
+        workflow = self.repo / ".github" / "workflows" / "suite-jobs.yml"
+        text = workflow.read_text(encoding="utf-8")
+        promote = self.load("repository-hygiene/promote_v1.py", "promote_v1")
+        for tool, action in (("python", "actions/setup-python@"), ("node", "actions/setup-node@"), ("dotnet", "actions/setup-dotnet@")):
+            with self.subTest(tool=tool):
+                self.assertEqual(2, text.count(action), "one step per platform")
+                workflow.write_text(text.replace(action, action + "0", 1), encoding="utf-8")
+                self.assertEqual([f"tool:{tool}"], promote.moved_digests(self.repo, before, self.commit()))
+
+    def test_promote_v1_takes_the_digests_that_the_commit_s_own_jobs_take(self) -> None:
+        promote, commit = self.load("repository-hygiene/promote_v1.py", "promote_v1"), self.commit()
+        self.assertEqual(self.load("recording/digests.py", "digests").shared_digests(), promote.commit_digests(self.repo, commit))
         for relative in ("actions/python-language-step/consumer-kit/README.md", "actions/pipeline/consumer-kit/README.md"):
             write(self.repo, relative, "changed\n")
-        git(self.repo, "add", "-A", "-f", ".")
-        git(self.repo, "commit", "-q", "-m", "kit")
-        promote_mod = self._load_promote(self.repo)
-        self.assertEqual([], promote_mod.moved_digests(self.repo, before, "HEAD"))
+        self.assertEqual([], promote.moved_digests(self.repo, commit, self.commit()), "a consumer kit moves no digest")
 
-    def part_job_texts(self, workflow: str, jobs: list[str]) -> tuple[dict, dict]:
-        recording_mod, promote_mod = self._load_recording_and_promote(self.repo)
-        return ({job: recording_mod.part_job_text(workflow, job) for job in jobs},
-                {job: promote_mod.part_job_text(workflow, job) for job in jobs})
+    def test_a_digest_that_cannot_be_taken_over_all_that_it_covers_fails_and_names_what_is_missing(self) -> None:
+        workflow, timeouts = ".github/workflows/pipeline.yml", "actions/pipeline/timeouts.json"
+        pipeline = (self.repo / workflow).read_text(encoding="utf-8")
+        promote = self.load("repository-hygiene/promote_v1.py", "promote_v1")
+        for case, relative, text, message in (
+            ("no part folder", "actions/dotnet-test", None, "dotnet-test for part dotnet-test is missing or empty"),
+            ("no workflow", workflow, None, "pipeline.yml is missing"), ("no timeouts", timeouts, None, "timeouts.json is missing"),
+            ("no part job", workflow, pipeline.replace("\n  dotnet-test:\n", "\n   dotnet-test:\n", 1), "the job of the part dotnet-test cannot be found"),
+            ("timeouts without JSON", timeouts, "{bad", "timeouts.json cannot be read"),
+            ("timeouts of a wrong type", timeouts, '{"dotnet-test": true}\n', "timeouts.json must map job names"),
+        ):
+            with self.subTest(case=case):
+                target = self.repo / relative
+                if target.is_dir():
+                    temporary_support.remove_tree(target)
+                elif text is None:
+                    target.unlink()
+                else:
+                    write(self.repo, relative, text)
+                commit = self.commit()
+                git(self.repo, "checkout", "-q", "HEAD~1", "--", ".")
+                with self.assertRaisesRegex(promote.DigestScopeError, message):
+                    promote.commit_digests(self.repo, commit)
 
-    def test_both_read_the_same_job_text_and_a_comment_inside_a_job_keeps_the_rest_of_it(self) -> None:
-        pipeline = (self.repo / ".github" / "workflows" / "pipeline.yml").read_text(encoding="utf-8")
-        parts = ["custom", "dotnet-test", "dotnet-verify", "fs25-verify", "node-test", "powershell-test", "python-test", "python-verify"]
-        recorded, promoted = self.part_job_texts(pipeline, parts)
-        for part in parts:
-            with self.subTest(part=part):
-                self.assertIsNotNone(recorded[part])
-                self.assertEqual(recorded[part], promoted[part])
+    def test_a_comment_inside_a_job_keeps_the_rest_of_it_in_the_job_text(self) -> None:
+        digests = self.load("recording/digests.py", "digests")
         workflow = ("name: Pipeline\njobs:\n  plan:\n    runs-on: ubuntu-26.04\n\n"
                     "  node-test:\n    needs: plan\n  # a comment at the job's indentation\n    steps:\n      - uses: $/actions/node-test\n\n"
                     "  # a comment between jobs\n\n  python-test:\n    needs: plan\n")
-        recorded, promoted = self.part_job_texts(workflow, ["node-test", "python-test"])
-        self.assertEqual(recorded, promoted)
         self.assertEqual("name: Pipeline\n  node-test:\n    needs: plan\n  # a comment at the job's indentation\n    steps:\n"
-                         "      - uses: $/actions/node-test\n", recorded["node-test"])
-        self.assertEqual("name: Pipeline\n  python-test:\n    needs: plan\n", recorded["python-test"])
-
-    def test_promote_v1_fails_on_a_commit_whose_pipeline_workflow_does_not_hold_a_part_job_as_expected(self) -> None:
-        workflow = self.repo / ".github" / "workflows" / "pipeline.yml"
-        workflow.write_text(workflow.read_text(encoding="utf-8").replace("\n  dotnet-test:\n", "\n   dotnet-test:\n", 1), encoding="utf-8")
-        git(self.repo, "add", "-A", "-f", ".")
-        git(self.repo, "commit", "-q", "-m", "fixture")
-        promote_mod = self._load_promote(self.repo)
-        with self.assertRaises(promote_mod.DigestScopeError) as context:
-            promote_mod.commit_digests(self.repo, "HEAD")
-        self.assertIn("the job of the part dotnet-test cannot be found in .github/workflows/pipeline.yml", str(context.exception))
-
-    def test_promote_v1_fails_loudly_when_a_part_folder_or_pipeline_workflow_is_missing(self) -> None:
-        for case, remove in (("missing folder", self.repo / "actions" / "dotnet-test"),
-                             ("missing workflow", self.repo / ".github" / "workflows" / "pipeline.yml"),
-                             ("missing timeouts", self.repo / "actions" / "pipeline" / "timeouts.json")):
-            with self.subTest(case=case):
-                copy = Path(self.temporary.name) / case.replace(" ", "-")
-                shutil.copytree(self.repo, copy)
-                target = copy / remove.relative_to(self.repo)
-                if target.is_dir():
-                    temporary_support.remove_tree(target)
-                else:
-                    target.unlink()
-                git(copy, "add", "-A", "-f", ".")
-                git(copy, "commit", "-q", "-m", "fixture")
-                promote_mod = self._load_promote(copy)
-                with self.assertRaises(promote_mod.DigestScopeError) as context:
-                    promote_mod.commit_digests(copy, "HEAD")
-                expected_name = "dotnet-test" if "folder" in case else "timeouts.json" if "timeouts" in case else "pipeline.yml"
-                self.assertIn(expected_name, str(context.exception))
-                if case == "missing folder":
-                    with self.assertRaisesRegex(promote_mod.DigestScopeError, "dotnet-test"):
-                        promote_mod.commit_digests(copy, "HEAD", require_complete=False)
-
-    def test_promote_v1_fails_loudly_on_unreadable_timeouts_and_handles_historical_base_commits(self) -> None:
-        # Unreadable/malformed timeouts.json fails loudly in promote_v1.commit_digests.
-        for label, bad_content in (("invalid json", "{bad"), ("wrong type", '{"dotnet-test": true}\n')):
-            with self.subTest(timeouts=label):
-                copy = Path(self.temporary.name) / f"bad-timeouts-{label.replace(' ', '-')}"
-                shutil.copytree(self.repo, copy)
-                (copy / "actions" / "pipeline" / "timeouts.json").write_text(bad_content, encoding="utf-8")
-                git(copy, "add", "-A", "-f", ".")
-                git(copy, "commit", "-q", "-m", "fixture")
-                promote_mod = self._load_promote(copy)
-                with self.assertRaises(promote_mod.DigestScopeError) as context:
-                    promote_mod.commit_digests(copy, "HEAD")
-                self.assertIn("timeouts.json", str(context.exception))
-        # Historical old_commit predating timeouts.json and plan light-check steps still compares in moved_digests.
-        hist = Path(self.temporary.name) / "historical-base"
-        shutil.copytree(self.repo, hist)
-        timeouts_saved = (hist / "actions" / "pipeline" / "timeouts.json").read_bytes()
-        workflow_saved = (hist / ".github" / "workflows" / "pipeline.yml").read_bytes()
-        (hist / "actions" / "pipeline" / "timeouts.json").unlink()
-        (hist / ".github" / "workflows" / "pipeline.yml").write_text(
-            workflow_saved.decode("utf-8").replace("        id: coverage\n", "").replace("        id: links\n", ""),
-            encoding="utf-8",
-        )
-        git(hist, "add", "-A", "-f", ".")
-        git(hist, "commit", "-q", "-m", "historical v1")
-        old_sha = git(hist, "rev-parse", "HEAD").strip()
-        (hist / "actions" / "pipeline" / "timeouts.json").write_bytes(timeouts_saved)
-        (hist / ".github" / "workflows" / "pipeline.yml").write_bytes(workflow_saved)
-        git(hist, "add", "-A", "-f", ".")
-        git(hist, "commit", "-q", "-m", "new main")
-        promote_mod = self._load_promote(hist)
-        moved = set(promote_mod.moved_digests(hist, old_sha, "HEAD"))
-        self.assertLessEqual({"part:custom", "part:dotnet-test", "hygiene:packages", "hygiene:markdown"}, moved)
+                         "      - uses: $/actions/node-test\n", digests.part_job_text(workflow, "node-test"))
+        self.assertEqual("name: Pipeline\n  python-test:\n    needs: plan\n", digests.part_job_text(workflow, "python-test"))
 
     def test_hygiene_check_digests_and_shared_digest_helpers_stay_in_step_across_part_folders(self) -> None:
-        recorded, promoted = self.scopes()
         actions = self.repo / "actions"
         with isolated_imports((actions / "repository-hygiene", actions / "pipeline", actions / "suite-selection")) as load:
             hygiene_mod = load(actions / "repository-hygiene" / "hygiene.py", "hygiene")
@@ -239,25 +206,7 @@ class SharedDigestScopeTests(unittest.TestCase):
         self.assertEqual(plan_mod.moved_digest_names(good, other), {"b", "c"})
         self.assertEqual(hygiene_mod.moved_digest_names(good, other), {"b", "c"})
         self.assertEqual(checks, check_keys)
-        recorded_hygiene = sorted(name for name in recorded if name.startswith("hygiene:"))
-        promoted_hygiene = sorted(name for name in promoted if name.startswith("hygiene:"))
-        self.assertEqual(recorded_hygiene, digest_names)
-        self.assertEqual(promoted_hygiene, digest_names)
-
-    def test_a_folder_added_to_one_side_only_breaks_the_tie(self) -> None:
-        recording_script = self.repo / "actions" / "recording" / "recording.py"
-        text = recording_script.read_text(encoding="utf-8")
-        recording_script.write_text(text.replace('"custom": (),', '"custom": (SHARED_FOLDER / "pipeline",),', 1), encoding="utf-8")
-        recorded, promoted = self.scopes()
-        self.assertNotEqual(recorded["part:custom"], promoted["part:custom"])
-        promote_script = self.repo / "actions" / "repository-hygiene" / "promote_v1.py"
-        text = promote_script.read_text(encoding="utf-8")
-        promote_script.write_text(text.replace('LANGUAGE_STEP_FOLDERS = {"python": "actions/python-language-step"}',
-                                               'LANGUAGE_STEP_FOLDERS = {"python": "actions/python-language-step", "node": "actions/node-test"}', 1),
-                                  encoding="utf-8")
-        recorded, promoted = self.scopes()
-        self.assertIn("language:node", promoted)
-        self.assertNotIn("language:node", recorded)
+        self.assertEqual(sorted(name for name in self.scopes() if name.startswith("hygiene:")), digest_names)
 
 
 if __name__ == "__main__":

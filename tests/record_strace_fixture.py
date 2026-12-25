@@ -39,8 +39,9 @@ def load_recording():
 
 def drop_system_lines(text: str, base: str, recording) -> str:
     """The trace without the open, stat and probe lines of a system path, which the parser of ``check`` skips."""
-    skip = tuple(prefix for prefix in recording.SYSTEM_PREFIXES if not (base + "/").startswith(prefix))
-    calls = recording.OPENS | recording.STATS | recording.PROBES
+    strace = recording.platform_recording(etw=False)
+    skip = tuple(prefix for prefix in strace.SYSTEM_PREFIXES if not (base + "/").startswith(prefix))
+    calls = strace.OPENS | strace.STATS | strace.PROBES
     kept, unfinished = [], set()
     for line in text.splitlines(keepends=True):
         pid, body, call = parse_line(line)
