@@ -6,11 +6,18 @@ from __future__ import annotations
 
 import calendar
 import json
+import sys
 import unittest
 from datetime import date, timedelta
+from unittest import mock
 
-from tests.consumer_checks_fixtures import CONSUMER, SHARED, SYNC_BRANCH, WORKFLOWS, ConsumerFixture, template
+from tests.consumer_checks_fixtures import CALLERS, CONSUMER, SHARED, SYNC_BRANCH, WORKFLOWS, ConsumerFixture, template
+from tests.dependabot_auto_merge_source import auto_merge
 from tests.pipeline_fixtures import CONFIGURATION, PART_FOLDER, write
+
+sys.path.insert(0, str(PART_FOLDER.parent / "measurement"))
+
+import measurement  # noqa: E402
 
 RULE = f"https://github.com/{SHARED}/blob/v1/catalogue.json"
 LOCAL = f"{WORKFLOWS}/nightly-report.yml"
@@ -404,6 +411,56 @@ class RealKitTests(ConsumerFixture):
         checked = self.check("callers")
         self.assertEqual(1, checked.status)
         self.assertIn(f"`{CI_GUIDE}` does not exist", checked.summary)
+
+
+class FormerNamesTests(ConsumerFixture):
+    """Two programs recognise names that runs had before the promotion which gave a dispatch run its title and numbered
+    the shard jobs per platform. Both stay only while the real kit accepts the caller from before that promotion, for one
+    month after it. A run is measured within the 28 days of the measurement's window, so no run needs its former name
+    after that month. When the test fails, remove what it names, and this class with the last of them."""
+
+    COMMIT = "b" * 40
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.kit = REAL_KIT
+        self.consumer({f"{WORKFLOWS}/{name}": (REAL_KIT / name).read_text(encoding="utf-8") for name in CALLERS}
+                      | {CI_GUIDE: (REAL_KIT / CI_GUIDE).read_text(encoding="utf-8")})
+
+    def finds_a_dispatch_run_without_a_commit_in_its_title(self) -> bool:
+        commit = self.COMMIT
+
+        class Untitled:
+            def dispatch(self, repository: str, event_type: str, sha: str) -> None:
+                pass
+
+            def dispatch_runs(self, repository: str) -> list[dict]:
+                return [{"display_title": "dependabot-merged", "head_sha": commit}]
+
+        with mock.patch.object(auto_merge.time, "sleep"):
+            try:
+                auto_merge._dispatch_and_confirm(Untitled(), CONSUMER, commit)
+            except auto_merge.GitHubError:
+                return False
+        return True
+
+    def outliving(self, *today: str) -> list[str]:
+        """The support for a former name that is still there while the kit accepts no caller from before the promotion."""
+        kept = {"the lookup by head commit in auto_merge.py": self.finds_a_dispatch_run_without_a_commit_in_its_title(),
+                "the job name `shard <n>` in measurement.py": measurement.LINUX_SHARD_JOB_PATTERN.fullmatch("shard 1") is not None,
+                "the job name `windows` in measurement.py": measurement.WINDOWS_SHARD_JOB_PATTERN.fullmatch("windows") is not None}
+        previous = REAL_KIT / "previous" / "ci.yml"
+        if previous.is_file() and "\nrun-name:" not in previous.read_text(encoding="utf-8"):
+            self.consumer({f"{WORKFLOWS}/ci.yml": previous.read_text(encoding="utf-8")})
+            if self.check("callers", *today).status == 0:
+                return []
+        return [name for name, held in kept.items() if held]
+
+    def test_the_former_names_go_when_the_kit_stops_accepting_the_previous_caller(self) -> None:
+        self.assertEqual([], self.outliving())
+        promoted = json.loads((REAL_KIT / "fixed-callers.json").read_text(encoding="utf-8"))["previous"]["ci.yml"]
+        self.assertEqual([], self.outliving("--today", promoted))
+        self.assertTrue(self.outliving("--today", (date.fromisoformat(promoted) + timedelta(days=32)).isoformat()))
 
 
 class SharedRepositoryTests(ConsumerFixture):

@@ -313,8 +313,8 @@ class SelectionTests(FixtureTemplateTests):
         changed, _ = suite_selection.changed_files(self.root, self.base, head, "direct")
         selection = suite_selection.select(self.suite_list, changed)
         self.assertTrue(all(decision.run for decision in selection.decisions))
-        self.assertEqual({decision.reason for decision in selection.decisions},
-                         {"every suite runs: `ci/pipeline.yml` matches the always-run pattern `ci/**`"})
+        for decision in selection.decisions:
+            self.assertTrue(decision.reason.startswith("`ci/pipeline.yml` matches the always-run pattern `ci/**`"), decision.reason)
         self.assertEqual(selection.unread, ())
 
     def test_when_every_changed_file_is_read_by_no_suite_no_listed_suite_runs(self) -> None:
@@ -382,7 +382,7 @@ class SelectionTests(FixtureTemplateTests):
                 self.assertIn(expected, undetermined)
                 selection = suite_selection.select(self.suite_list, changed, undetermined)
                 self.assertTrue(all(decision.run for decision in selection.decisions))
-                self.assertIn("the changed files could not be determined", selection.decisions[0].reason)
+                self.assertIn("the changed files are unknown", selection.decisions[0].reason)
                 self.assertIn(expected, selection.decisions[0].reason)
                 summary = suite_selection.summary_markdown(selection, changed)
                 self.assertIn("The changed files could not be determined", summary)
@@ -420,7 +420,7 @@ class SelectionTests(FixtureTemplateTests):
         listing.write_text("checks/suites.json\n", encoding="utf-8")
         code, printed = self.select("--changed-list", str(listing))
         self.assertEqual(code, 0)
-        self.assertIn("alpha: run (every suite runs: `checks/suites.json` matches the always-run pattern `checks/suites.json`)", printed)
+        self.assertIn("alpha: run (`checks/suites.json` matches the always-run pattern `checks/suites.json`)", printed)
 
     def test_an_unreadable_changed_list_fails_the_command_with_exit_2(self) -> None:
         error = io.StringIO()
@@ -483,8 +483,8 @@ class StoredListSelectionTests(FixtureTemplateTests):
         code, committed, error = self.select("--base", self.base, "--head", head, "--compare", "direct")
         self.assertEqual(code, 0, error)
         for report in (printed, committed):
-            self.assertIn("alpha: run (runs on every change: no stored path list)", report)
-        self.assertIn("gamma: run (runs on every change: no stored path list)", printed)
+            self.assertIn("alpha: run (inputs unknown: no stored path list)", report)
+        self.assertIn("gamma: run (inputs unknown: no stored path list)", printed)
         self.assertIn("stored: run (`stray.txt` matches `stray.txt`)", printed)
         self.assertIn("stored: skip", committed)
         self.assertNotIn("Derived path list", summary.read_text(encoding="utf-8"))
@@ -579,7 +579,7 @@ class GlobEntrySelectionTests(FixtureTemplateTests):
     def test_a_change_that_reaches_the_stored_list_of_one_matched_file_runs_that_entry_file_alone(self) -> None:
         line, entries = self.select("lib/a.py")
         self.assertEqual(entries, "tests/test_a.py")
-        self.assertIn("`lib/a.py` matches `lib/a.py` of `tests/test_a.py`", line)
+        self.assertIn("`tests/test_a.py`: `lib/a.py` matches `lib/a.py`", line)
         self.assertEqual(self.select("stray.txt"), ("unit: skip (no changed file matches the path list of any of its entry files)", ""))
 
     def test_a_matched_file_without_a_stored_list_runs_on_every_change_beside_the_entry_files_selected_on_their_lists(self) -> None:
@@ -587,34 +587,29 @@ class GlobEntrySelectionTests(FixtureTemplateTests):
         self.commit("a new test file that the pattern matches")
         line, entries = self.select("stray.txt")
         self.assertEqual(entries, "tests/test_new.py", "a change that no stored list reads runs the file without a list alone")
-        self.assertIn("unit: run (`tests/test_new.py` runs on every change: no stored path list;", line)
+        self.assertIn("unit: run (`tests/test_new.py`: inputs unknown: no stored path list", line)
         line, entries = self.select("lib/b.py")
         self.assertEqual(entries, "tests/test_b.py tests/test_new.py")
-        self.assertIn("`lib/b.py` matches `lib/b.py` of `tests/test_b.py` and 1 more", line)
+        self.assertIn("`tests/test_b.py`: `lib/b.py` matches `lib/b.py`, and 1 more entry file", line)
 
-    def test_no_passed_result_of_a_matched_file_without_a_stored_list_is_reused(self) -> None:
+    def test_a_matched_file_without_a_stored_list_is_an_unlisted_unit(self) -> None:
         import reuse
 
         files = {"tests/test_a.py": "a", "tests/test_b.py": "b", "tests/test_new.py": "new", "lib/a.py": "a", "lib/b.py": "b"}
         suite_list = suite_selection.resolve_entries(suite_selection.parse_suite_list(json.dumps(self.SUITES)), set(files))
-        selection = suite_selection.every_suite(suite_list, "test")
+        selection = suite_selection.every_suite(suite_list)
         self.assertEqual(selection.decisions[0].entries, ("tests/test_a.py", "tests/test_b.py", "tests/test_new.py"))
-        units = suite_selection.reuse_units(selection, suite_list, reuse.Tree(files, suite_selection.matches), {}, {}, ignore_content={})
+        units = suite_selection.reuse_units(selection, suite_list, reuse.Tree(files, suite_selection.matches), {}, {})
         self.assertEqual([(unit.entries, unit.unlisted) for unit in units],
                          [(("tests/test_a.py",), False), (("tests/test_b.py",), False), (("tests/test_new.py",), True)],
-                         "the file without a list is emitted as unlisted so store --additions can key it after it passes")
-        after, running, reused = suite_selection.apply_reuse(selection, units, {unit.key: 100 for unit in units})
-        self.assertEqual(after.decisions[0].entries, ("tests/test_new.py",),
-                         "an unlisted file is never looked up or reused even if its sentinel key were present in the record")
-        self.assertEqual(len(reused), 2)
-        self.assertEqual([unit["entries"] for unit in running.values()], [["tests/test_new.py"]])
+                         "the file without a list has no key and stands under its name")
 
     def test_the_estimate_of_a_file_that_no_entry_names_any_more_is_dropped_and_unmeasured_entries_stay_none(self) -> None:
         document = json.loads(json.dumps(self.SUITES))
         document["suites"][0]["entry_durations"] = {"tests/test_a.py": 2.0, "old/test_gone.py": 98.0}
         tracked = {"tests/test_a.py", "tests/test_b.py"}
         suite_list = suite_selection.resolve_entries(suite_selection.parse_suite_list(json.dumps(document)), tracked)
-        units = suite_selection.selected_units(suite_selection.every_suite(suite_list, "test"), suite_list, "linux")
+        units = suite_selection.selected_units(suite_selection.every_suite(suite_list), suite_list, "linux")
         self.assertEqual([(entry, estimate) for _, entry, estimate in units], [("tests/test_a.py", 2.0), ("tests/test_b.py", None)])
 
     def test_a_list_keyed_by_the_pattern_itself_is_the_list_of_no_matched_file(self) -> None:
@@ -624,7 +619,7 @@ class GlobEntrySelectionTests(FixtureTemplateTests):
         suite_list = suite_selection.resolve_entries(suite_selection.parse_suite_list(json.dumps(document)), {"tests/test_a.py", "tests/test_b.py"})
         decision = suite_selection.select(suite_list, ["stray.txt"]).decisions[0]
         self.assertEqual(decision.entries, ("tests/test_a.py", "tests/test_b.py"))
-        self.assertIn("`tests/test_a.py` runs on every change: no stored path list", decision.reason)
+        self.assertIn("`tests/test_a.py`: inputs unknown: no stored path list", decision.reason)
 
     def test_a_stored_key_of_a_deleted_file_is_ignored(self) -> None:
         (self.root / "tests" / "test_b.py").unlink()
@@ -664,18 +659,18 @@ class EntrySelectionTests(unittest.TestCase):
         selection = suite_selection.select(suite_list, ["guides/intro.md"])
         pair = selection.decisions[0]
         self.assertEqual((pair.run, pair.entries, pair.per_entry), (True, ("checks/test_app.py",), True))
-        self.assertEqual(pair.reason, "`guides/intro.md` matches `guides/**` of `checks/test_app.py`")
+        self.assertEqual(pair.reason, "`checks/test_app.py`: `guides/intro.md` matches `guides/**`")
         self.assertEqual(pair.modules, ("checks.test_app",))
         self.assertFalse(selection.decisions[1].run)
         outputs = suite_selection.github_outputs(selection, suite_list)
         self.assertEqual(outputs, "pair=run\npair-entries=checks/test_app.py\npair-modules=checks.test_app\nwhole=skip\n",
                          "a suite without entry_selection gets its run or skip line and nothing else")
         self.assertEqual(suite_selection.entries_json(selection, suite_list), '{"pair":["checks/test_app.py"]}')
-        self.assertIn("| `pair` | run | `guides/intro.md` matches `guides/**` of `checks/test_app.py`; entries: `checks/test_app.py` |",
+        self.assertIn("| `pair` | run | `checks/test_app.py`: `guides/intro.md` matches `guides/**`; entries: `checks/test_app.py` |",
                       suite_selection.summary_markdown(selection, ["guides/intro.md"]))
         both = suite_selection.select(suite_list, ["guides/intro.md", "src/old.txt"]).decisions[0]
         self.assertEqual(both.entries, ("checks/test_app.py", "checks/beta.py"))
-        self.assertTrue(both.reason.endswith(" and 1 more"))
+        self.assertTrue(both.reason.endswith(", and 1 more entry file"))
 
     def test_an_entry_s_extra_paths_select_that_entry_alone_and_an_unmatched_change_skips_the_suite(self) -> None:
         suite_list = self.suite_list()
@@ -702,17 +697,17 @@ class EntrySelectionTests(unittest.TestCase):
     def test_a_suite_selected_per_entry_without_a_stored_list_runs_every_entry_file_on_every_change(self) -> None:
         document = {"always": [], "suites": [{"name": "pair", "entries": ["checks/test_app.py", "checks/beta.py"], "entry_selection": True}]}
         pair = suite_selection.select(self.suite_list(document), ["guides/intro.md"], root=self.root).decisions[0]
-        self.assertEqual((pair.run, pair.entries, pair.reason), (True, ("checks/test_app.py", "checks/beta.py"), "runs on every change: no stored path list"))
+        self.assertEqual((pair.run, pair.entries, pair.reason), (True, ("checks/test_app.py", "checks/beta.py"), "inputs unknown: no stored path list"))
 
     def test_an_entry_file_named_by_path_without_a_stored_list_runs_on_every_change_and_the_others_on_their_own_lists(self) -> None:
         document = json.loads(json.dumps(PAIR_SUITES))
         del document["suites"][0]["entry_paths"]["checks/beta.py"]
         suite_list = self.suite_list(document)
         pair = suite_selection.select(suite_list, ["stray.txt"], root=self.root).decisions[0]
-        self.assertEqual((pair.run, pair.entries, pair.reason), (True, ("checks/beta.py",), "`checks/beta.py` runs on every change: no stored path list"))
+        self.assertEqual((pair.run, pair.entries, pair.reason), (True, ("checks/beta.py",), "`checks/beta.py`: inputs unknown: no stored path list"))
         both = suite_selection.select(suite_list, ["guides/intro.md"], root=self.root).decisions[0]
         self.assertEqual((both.run, both.entries), (True, ("checks/test_app.py", "checks/beta.py")))
-        self.assertIn("`guides/intro.md` matches `guides/**` of `checks/test_app.py`", both.reason)
+        self.assertIn("`checks/test_app.py`: `guides/intro.md` matches `guides/**`", both.reason)
 
     def test_the_suite_list_rejects_entry_lists_that_do_not_fit_the_entries(self) -> None:
         base = PAIR_SUITES["suites"][0]

@@ -9,7 +9,7 @@ jobs:
   plan:
     name: "${{ github.event_name == 'pull_request' && (github.event.action == 'edited' && 'plan (edited pull request)' || format('plan (PR #{0})', github.event.pull_request.number)) || 'plan' }}"
     runs-on: ubuntu-26.04
-    timeout-minutes: 5
+    timeout-minutes: 10
     permissions:
       actions: read
       contents: read
@@ -17,12 +17,16 @@ jobs:
       pull-requests: read
     outputs:
       plan: ${{ steps.plan.outputs.plan }}
+      part-keys: ${{ steps.plan.outputs.part-keys }}
+      reused-parts: ${{ steps.plan.outputs.reused-parts }}
+      reads-record: ${{ steps.plan.outputs.reads-record }}
       commit: ${{ steps.tested-ref.outputs.commit }}
       tree: ${{ steps.tested-ref.outputs.tree }}
       push-lookup: ${{ steps.lookup.outputs.lookup }}
       hygiene-actionlint: ${{ steps.changes.outputs.actionlint }}
       hygiene-zizmor: ${{ steps.changes.outputs.zizmor }}
       hygiene-reuse: ${{ steps.changes.outputs.reuse }}
+      hygiene-taken-over: ${{ steps.changes.outputs.taken-over }}
       pr-author-skip: ${{ steps.author-decision.outputs.skip }}
       suites: ${{ steps.select.outputs.suites }}
       entries: ${{ steps.select.outputs.entries }}
@@ -30,12 +34,13 @@ jobs:
       windows: ${{ steps.select.outputs.windows }}
       jobs: ${{ steps.select.outputs.jobs }}
       language-steps: ${{ steps.select.outputs.language-steps }}
+      language-steps-taken-over: ${{ steps.select.outputs.language-steps-taken-over }}
       units: ${{ steps.select.outputs.units }}
       reused: ${{ steps.select.outputs.reused }}
       reused-units: ${{ steps.select.outputs.reused-units }}
+      ignore-rules: ${{ steps.select.outputs.ignore-rules }}
       selection: ${{ steps.select.outcome }}
       shared-digests: ${{ steps.digest.outputs.shared-digests }}
-      identical: ${{ steps.select.outputs.identical }}
       # The outcome of each light hygiene check, so that the verdict names a failed one while the parts still run.
       light-branch: ${{ steps.branch.outcome }}
       light-references: ${{ steps.references.outcome }}
@@ -43,6 +48,9 @@ jobs:
       light-consumer-checks: ${{ steps.consumer-checks.outcome }}
       light-coverage: ${{ steps.coverage.outcome }}
       light-links: ${{ steps.links.outcome }}
+      # The hygiene checks when they run in this job, as the job `repository-hygiene` gives them when they run there.
+      hygiene-result: ${{ steps.hygiene-checks.outcome }}
+      hygiene-steps: ${{ steps.hygiene-checks.outputs.steps }}
     steps:
       - name: Load the plan program from this workflow revision
         id: resources
@@ -77,12 +85,22 @@ jobs:
           printf 'commit=%s\n' "$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           printf 'tree=%s\n' "$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_OUTPUT"
       - name: Restore the default-branch record
+        id: default-record
         if: ${{ !(github.event_name == 'pull_request' && github.event.action == 'edited') }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/default-branch-record/record.json
           key: default-branch-record-lookup-${{ github.run_id }}
           restore-keys: default-branch-record-
+      # A full recording stores that record with its passes under a key that names the entry it was made from, so an entry
+      # made from an older record is never restored.
+      - name: Restore that record with the passes of a full recording
+        if: steps.default-record.outputs.cache-matched-key != ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/default-branch-record/record.json
+          key: full-recording-passes-${{ steps.default-record.outputs.cache-matched-key }}-lookup-${{ github.run_id }}
+          restore-keys: full-recording-passes-${{ steps.default-record.outputs.cache-matched-key }}-
       - name: Look up the tested tree of the pushed commit's pull request
         id: lookup
         if: github.event_name == 'push' || github.event_name == 'repository_dispatch'
@@ -92,22 +110,28 @@ jobs:
           WORKFLOW: ${{ github.workflow_ref }}
           SHA: ${{ github.event_name == 'repository_dispatch' && github.event.client_payload.sha || github.sha }}
           BEFORE: ${{ github.event_name == 'push' && github.event.before || '' }}
+          BRANCH: ${{ github.event.repository.default_branch }}
+          RUN_ID: ${{ github.run_id }}
           RUN_ATTEMPT: ${{ github.run_attempt }}
         run: |
-          PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" python3 "$SELECTION_PATH/suite_selection.py" lookup --root . --sha "$SHA" --before "$BEFORE" --workflow "$WORKFLOW" --run-attempt "$RUN_ATTEMPT" --default-record "$RUNNER_TEMP/default-branch-record/record.json" --output "$RUNNER_TEMP/push-lookup.json" --summary "$GITHUB_STEP_SUMMARY"
+          PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" python3 "$SELECTION_PATH/suite_selection.py" lookup --root . --sha "$SHA" --before "$BEFORE" --workflow "$WORKFLOW" --branch "$BRANCH" --run-id "$RUN_ID" --run-attempt "$RUN_ATTEMPT" --output "$RUNNER_TEMP/push-lookup.json" --pull-request-record "$RUNNER_TEMP/pull-request-record/record.json" --summary "$GITHUB_STEP_SUMMARY"
           printf 'lookup=%s\n' "$(jq -c . "$RUNNER_TEMP/push-lookup.json")" >> "$GITHUB_OUTPUT"
       - name: Take the shared CI digests
         id: digest
         if: ${{ !(github.event_name == 'pull_request' && github.event.action == 'edited') }}
         env:
           RECORDING: ${{ steps.recording.outputs.path }}
-        run: PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" python3 "$RECORDING/recording.py" digest --github-output "$GITHUB_OUTPUT"
-      - name: Look up the shared CI digests from the default-branch record
+        run: PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" python3 "$RECORDING/digests.py" --github-output "$GITHUB_OUTPUT"
+      - name: Look up the shared CI digests of the default branch
         if: ${{ !(github.event_name == 'pull_request' && github.event.action == 'edited') }}
         env:
           RESOURCE_PATH: ${{ steps.selection.outputs.path }}
           DIGESTS: ${{ steps.digest.outputs.shared-digests }}
-        run: PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" python3 "$RESOURCE_PATH/suite_selection.py" shared-lookup --root . --digests "$DIGESTS" --default-record "$RUNNER_TEMP/default-branch-record/record.json" --output "$RUNNER_TEMP/shared-lookup.json" --summary "$GITHUB_STEP_SUMMARY"
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set --
+          if [ -f "$RUNNER_TEMP/push-lookup.json" ]; then set -- --lookup "$RUNNER_TEMP/push-lookup.json" --pull-request-record "$RUNNER_TEMP/pull-request-record/record.json"; fi
+          PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" python3 "$RESOURCE_PATH/suite_selection.py" shared-lookup --root . --digests "$DIGESTS" --default-record "$RUNNER_TEMP/default-branch-record/record.json" "$@" --output "$RUNNER_TEMP/shared-lookup.json" --summary "$GITHUB_STEP_SUMMARY"
       - name: Decide which checks the changed files can affect
         id: changes
         if: ${{ !cancelled() && steps.hygiene.outcome == 'success' && steps.checkout.outcome == 'success' && !(github.event_name == 'pull_request' && github.event.action == 'edited') }}
@@ -152,7 +176,7 @@ jobs:
             exit "$status"
           fi
       - name: Restore the passed results of the pull request
-        if: ${{ github.event_name == 'pull_request' && github.event.action != 'edited' && github.run_attempt == 1 && fromJSON(steps.initial-plan.outputs.plan).parts['suite-selection'].config.suites != '' }}
+        if: ${{ github.event_name == 'pull_request' && github.event.action != 'edited' && github.run_attempt == 1 && steps.initial-plan.outputs.reads-record == 'true' }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/suite-results/record.json
@@ -177,7 +201,7 @@ jobs:
           for step in $LANGUAGE_STEPS; do set -- "$@" --language-step "$step"; done
           for tool in $PINNED_TOOLS; do set -- "$@" --pinned-tool "$tool" --pins "$HYGIENE_PATH/pins.json"; done
           case "$EVENT" in
-            push|repository_dispatch) set -- "$@" --lookup "$RUNNER_TEMP/push-lookup.json" --default-record "$RUNNER_TEMP/default-branch-record/record.json" --run-attempt "$RUN_ATTEMPT" ;;
+            push|repository_dispatch) set -- "$@" --lookup "$RUNNER_TEMP/push-lookup.json" --results "$RUNNER_TEMP/pull-request-record/record.json" --default-record "$RUNNER_TEMP/default-branch-record/record.json" --run-attempt "$RUN_ATTEMPT" ;;
             pull_request) set -- "$@" --base "$BASE" --head "$HEAD" --compare merge-base --results "$RUNNER_TEMP/suite-results/record.json" --default-record "$RUNNER_TEMP/default-branch-record/record.json" --run-attempt "$RUN_ATTEMPT" ;;
             *) set -- "$@" --base "$BASE" --head "$HEAD" --compare direct --run-attempt "$RUN_ATTEMPT" ;;
           esac
@@ -191,19 +215,25 @@ jobs:
           HEAD: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || (github.event_name == 'repository_dispatch' && github.event.client_payload.sha) || github.sha }}
           COMPARE: ${{ github.event_name == 'pull_request' && 'merge-base' || 'direct' }}
           WORKFLOW: ${{ github.workflow }}
+          WORKFLOW_REF: ${{ github.workflow_ref }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          GITHUB_TOKEN: ${{ github.token }}
           EVENT: ${{ github.event_name }}
           EVENT_ACTION: ${{ github.event.action }}
           PULL_REQUEST: ${{ github.event.pull_request.number }}
           RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          HYGIENE_TAKEN_OVER: ${{ steps.changes.outputs.taken-over }}
         run: |
           set --
           if [ -f "$RUNNER_TEMP/push-lookup.json" ]; then
-            set -- --lookup "$RUNNER_TEMP/push-lookup.json"
+            set -- --lookup "$RUNNER_TEMP/push-lookup.json" --results "$RUNNER_TEMP/pull-request-record/record.json"
           else
             # A dependabot-merged run is a push of the dispatched commit: its base is that commit's first parent.
             if [ "$EVENT" = repository_dispatch ]; then BASE="$(git rev-parse --verify --quiet "$HEAD^" || true)"; fi
-            set -- --base "$BASE" --head "$HEAD" --compare "$COMPARE"
+            set -- --base "$BASE" --head "$HEAD" --compare "$COMPARE" --results "$RUNNER_TEMP/suite-results/record.json"
           fi
+          set -- "$@" --default-record "$RUNNER_TEMP/default-branch-record/record.json" --run-attempt "$RUN_ATTEMPT" --hygiene-taken-over "$HYGIENE_TAKEN_OVER"
           if [ -f "$RUNNER_TEMP/unit-decisions.json" ]; then
             set -- "$@" --unit-decisions "$RUNNER_TEMP/unit-decisions.json"
           fi
@@ -213,7 +243,7 @@ jobs:
           if [ -f "$RUNNER_TEMP/hygiene-fallbacks.json" ]; then
             set -- "$@" --hygiene-fallbacks "$RUNNER_TEMP/hygiene-fallbacks.json"
           fi
-          PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" python3 "$RESOURCE_PATH/plan.py" plan --root . "$@" --workflow "$WORKFLOW" --event "$EVENT" --event-action "$EVENT_ACTION" --pull-request "$PULL_REQUEST" --run-id "$RUN_ID" --output "$RUNNER_TEMP/ci-plan.json" --github-output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY"
+          PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" python3 "$RESOURCE_PATH/plan.py" plan --root . "$@" --workflow "$WORKFLOW" --event "$EVENT" --event-action "$EVENT_ACTION" --pull-request "$PULL_REQUEST" --run-id "$RUN_ID" --default-branch "$DEFAULT_BRANCH" --workflow-ref "$WORKFLOW_REF" --output "$RUNNER_TEMP/ci-plan.json" --github-output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY"
       - name: Upload the pipeline plan
         if: ${{ !cancelled() && steps.plan.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -318,6 +348,16 @@ jobs:
           # The setting link-exclude of the configuration file; a file that cannot be used leaves nothing out.
           PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" python3 "$PIPELINE_PATH/plan.py" setting --part repository-hygiene --setting link-exclude |
             PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" python3 "$RESOURCE_PATH/hygiene.py" links --exclude-from - --summary "$GITHUB_STEP_SUMMARY"
+      - name: Run the hygiene checks
+        id: hygiene-checks
+        if: ${{ !cancelled() && steps.plan.outcome == 'success' && fromJSON(steps.plan.outputs.plan).parts['repository-hygiene'].job == 'plan' }}
+        uses: $/actions/hygiene-checks
+        with:
+          check-conventions: ${{ steps.author-decision.outputs.skip == 'false' }}
+          actionlint: ${{ steps.changes.outputs.actionlint }}
+          zizmor: ${{ steps.changes.outputs.zizmor }}
+          reuse: ${{ steps.changes.outputs.reuse }}
+          push-lookup: ${{ steps.lookup.outputs.lookup }}
 
   custom:
     needs: plan
@@ -688,212 +728,35 @@ jobs:
 
   repository-hygiene:
     needs: plan
-    if: ${{ !cancelled() && needs.plan.outputs.plan != '' && fromJSON(needs.plan.outputs.plan).parts['repository-hygiene'].run }}
+    if: ${{ !cancelled() && needs.plan.outputs.plan != '' && fromJSON(needs.plan.outputs.plan).parts['repository-hygiene'].job == 'repository-hygiene' }}
     runs-on: ubuntu-26.04
     timeout-minutes: ${{ fromJSON(needs.plan.outputs.plan).timeouts['repository-hygiene'] }}
     permissions:
       contents: read
       pull-requests: read
     outputs:
-      title: ${{ steps.title.outcome }}
-      references: ${{ steps.pr-references.outcome }}
+      hygiene-steps: ${{ steps.hygiene-checks.outputs.steps }}
     steps:
-      - name: Load resources from this workflow revision
-        id: resources
-        uses: $/actions/repository-hygiene
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event_name == 'repository_dispatch' && github.event.client_payload.sha || '' }}
           fetch-depth: 0
           persist-credentials: false
-      - name: Write the push lookup from the plan
-        if: ${{ needs.plan.outputs.push-lookup != '' }}
-        env:
-          LOOKUP: ${{ needs.plan.outputs.push-lookup }}
-        run: printf '%s\n' "$LOOKUP" > "$RUNNER_TEMP/push-lookup.json"
-      - name: Load the convention checks from this workflow revision
-        id: conventions
-        if: ${{ !cancelled() && needs.plan.outputs.pr-author-skip == 'false' }}
-        uses: $/actions/publication-checks
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        if: ${{ !cancelled() && needs.plan.outputs.pr-author-skip == 'false' }}
+      - name: Run the hygiene checks
+        id: hygiene-checks
+        uses: $/actions/hygiene-checks
         with:
-          node-version: ${{ steps.resources.outputs.node-version }}
-          package-manager-cache: false
-      - name: Compute the commitlint cache key
-        id: commitlint-key
-        if: ${{ !cancelled() && needs.plan.outputs.pr-author-skip == 'false' }}
-        env:
-          CONVENTIONS_PATH: ${{ steps.conventions.outputs.path }}
-        run: |
-          set -euo pipefail
-          hash="$(sha256sum "$CONVENTIONS_PATH/package-lock.json" "$CONVENTIONS_PATH/commitlint.config.cjs" | sha256sum | cut -c1-16)"
-          printf 'hash=%s\n' "$hash" >> "$GITHUB_OUTPUT"
-      - name: Restore the cached commitlint toolchain
-        id: commitlint-cache
-        if: ${{ !cancelled() && needs.plan.outputs.pr-author-skip == 'false' }}
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/publication-checks-tools
-          key: commitlint-${{ runner.os }}-node-${{ steps.resources.outputs.node-version }}-${{ steps.commitlint-key.outputs.hash }}
-      - name: Install the locked commitlint toolchain
-        id: commitlint
-        if: ${{ !cancelled() && needs.plan.outputs.pr-author-skip == 'false' }}
-        working-directory: ${{ runner.temp }}
-        env:
-          CONVENTIONS_PATH: ${{ steps.conventions.outputs.path }}
-          CACHE_HIT: ${{ steps.commitlint-cache.outputs.cache-hit }}
-          npm_config_update_notifier: "false"
-        run: |
-          tool_directory="$RUNNER_TEMP/publication-checks-tools"
-          if [ "$CACHE_HIT" = "true" ] && [ -f "$tool_directory/node_modules/@commitlint/cli/lib/cli.js" ]; then
-            echo "Using cached commitlint toolchain in $tool_directory."
-            exit 0
-          fi
-          mkdir -p "$tool_directory"
-          cp "$CONVENTIONS_PATH/package.json" "$CONVENTIONS_PATH/package-lock.json" "$CONVENTIONS_PATH/commitlint.config.cjs" "$tool_directory/"
-          npm ci --ignore-scripts --no-audit --no-fund --userconfig /dev/null --prefix "$tool_directory"
-      - name: Check every pull request commit
-        if: ${{ !cancelled() && steps.commitlint.outcome == 'success' && github.event.action != 'edited' }}
-        env:
-          CONVENTIONS_PATH: ${{ steps.conventions.outputs.path }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          COMMITLINT_CLI: ${{ runner.temp }}/publication-checks-tools/node_modules/@commitlint/cli/lib/cli.js
-          COMMITLINT_CONFIG: ${{ runner.temp }}/publication-checks-tools/commitlint.config.cjs
-        run: node "$CONVENTIONS_PATH/check-commits.cjs" "$BASE_SHA" "$HEAD_SHA"
-      - name: Check the pull request title
-        id: title
-        if: ${{ !cancelled() && steps.commitlint.outcome == 'success' }}
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          COMMITLINT_CONTEXT: pull-request-title
-          COMMITLINT_CLI: ${{ runner.temp }}/publication-checks-tools/node_modules/@commitlint/cli/lib/cli.js
-          COMMITLINT_CONFIG: ${{ runner.temp }}/publication-checks-tools/commitlint.config.cjs
-        run: |
-          set -euo pipefail
-          # The title as it is now, not as the event recorded it: a re-run after a corrected title checks the new one.
-          title="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq .title)"
-          printf '%s\n' "$title" |
-            node "$COMMITLINT_CLI" --config "$COMMITLINT_CONFIG" --cwd "$GITHUB_WORKSPACE" --verbose
-      - name: Check the references in the pull request title and description
-        id: pr-references
-        if: ${{ !cancelled() && github.event_name == 'pull_request' && github.event.action == 'edited' && steps.conventions.outcome == 'success' }}
-        env:
-          CONVENTIONS_PATH: ${{ steps.conventions.outputs.path }}
-          GITHUB_TOKEN: ${{ github.token }}
-        run: node "$CONVENTIONS_PATH/check-references.cjs" --pull-request-text
-      - name: Compute the hygiene tools cache key
-        id: tools-key
-        if: ${{ !cancelled() && !(github.event_name == 'pull_request' && github.event.action == 'edited') }}
-        env:
-          RESOURCE_PATH: ${{ steps.resources.outputs.path }}
-          ACTIONLINT: ${{ needs.plan.outputs.hygiene-actionlint }}
-          ZIZMOR: ${{ needs.plan.outputs.hygiene-zizmor }}
-          REUSE: ${{ needs.plan.outputs.hygiene-reuse }}
-        run: |
-          set -euo pipefail
-          tools="--tool gitleaks"
-          if [ "$ACTIONLINT" = "true" ]; then tools="$tools --tool actionlint --tool shellcheck"; fi
-          if [ "$ZIZMOR" = "true" ]; then tools="$tools --tool zizmor"; fi
-          if [ "$REUSE" = "true" ]; then tools="$tools --tool reuse"; fi
-          # shellcheck disable=SC2086 # $tools holds separate --tool options
-          PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" python3 "$RESOURCE_PATH/install_tools.py" --pins "$RESOURCE_PATH/pins.json" --platform linux-x64 --print-cache-key --github-output "$GITHUB_OUTPUT" $tools
-      - name: Restore the cached hygiene tools
-        if: ${{ !cancelled() && !(github.event_name == 'pull_request' && github.event.action == 'edited') }}
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/hygiene-tools
-          key: hygiene-${{ runner.os }}-${{ steps.tools-key.outputs.key }}
-      - name: Install actionlint and ShellCheck
-        id: install-actionlint
-        if: ${{ !cancelled() && !(github.event_name == 'pull_request' && github.event.action == 'edited') && needs.plan.outputs.hygiene-actionlint == 'true' }}
-        env:
-          RESOURCE_PATH: ${{ steps.resources.outputs.path }}
-        run: PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" python3 "$RESOURCE_PATH/install_tools.py" --pins "$RESOURCE_PATH/pins.json" --platform linux-x64 --destination "$RUNNER_TEMP/hygiene-tools" --tool actionlint --tool shellcheck
-      - name: actionlint with the pinned ShellCheck
-        id: actionlint
-        if: ${{ !cancelled() && steps.install-actionlint.outcome == 'success' && needs.plan.outputs.hygiene-actionlint == 'true' }}
-        env:
-          RESOURCE_PATH: ${{ steps.resources.outputs.path }}
-          HYGIENE_TOOLS: ${{ runner.temp }}/hygiene-tools
-        run: PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" python3 "$RESOURCE_PATH/hygiene.py" actionlint --tools "$HYGIENE_TOOLS"
-      - name: Install zizmor
-        id: install-zizmor
-        if: ${{ !cancelled() && !(github.event_name == 'pull_request' && github.event.action == 'edited') && needs.plan.outputs.hygiene-zizmor == 'true' }}
-        env:
-          RESOURCE_PATH: ${{ steps.resources.outputs.path }}
-        run: PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" python3 "$RESOURCE_PATH/install_tools.py" --pins "$RESOURCE_PATH/pins.json" --platform linux-x64 --destination "$RUNNER_TEMP/hygiene-tools" --tool zizmor
-      - name: zizmor over workflows and action definitions
-        id: zizmor
-        if: ${{ !cancelled() && steps.install-zizmor.outcome == 'success' && needs.plan.outputs.hygiene-zizmor == 'true' }}
-        env:
-          RESOURCE_PATH: ${{ steps.resources.outputs.path }}
-          HYGIENE_TOOLS: ${{ runner.temp }}/hygiene-tools
-        run: PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" python3 "$RESOURCE_PATH/hygiene.py" zizmor --tools "$HYGIENE_TOOLS" --persona ""
-      - name: Install REUSE
-        id: install-reuse
-        if: ${{ !cancelled() && !(github.event_name == 'pull_request' && github.event.action == 'edited') && needs.plan.outputs.hygiene-reuse == 'true' }}
-        env:
-          RESOURCE_PATH: ${{ steps.resources.outputs.path }}
-        run: PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" python3 "$RESOURCE_PATH/install_tools.py" --pins "$RESOURCE_PATH/pins.json" --platform linux-x64 --destination "$RUNNER_TEMP/hygiene-tools" --tool reuse
-      - name: REUSE licence assignments
-        id: reuse
-        if: ${{ !cancelled() && steps.install-reuse.outcome == 'success' && needs.plan.outputs.hygiene-reuse == 'true' }}
-        env:
-          RESOURCE_PATH: ${{ steps.resources.outputs.path }}
-          HYGIENE_TOOLS: ${{ runner.temp }}/hygiene-tools
-        run: PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" python3 "$RESOURCE_PATH/hygiene.py" reuse --tools "$HYGIENE_TOOLS"
-      - name: Install Gitleaks
-        id: install-gitleaks
-        if: ${{ !cancelled() && !(github.event_name == 'pull_request' && github.event.action == 'edited') }}
-        env:
-          RESOURCE_PATH: ${{ steps.resources.outputs.path }}
-        run: PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" python3 "$RESOURCE_PATH/install_tools.py" --pins "$RESOURCE_PATH/pins.json" --platform linux-x64 --destination "$RUNNER_TEMP/hygiene-tools" --tool gitleaks
-      - name: Restore the default-branch Gitleaks scan marker
-        if: ${{ !cancelled() && steps.install-gitleaks.outcome == 'success' && !(github.event_name == 'pull_request' && github.event.action == 'edited') }}
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/gitleaks-marker/marker.json
-          key: gitleaks-marker-lookup-${{ github.run_id }}
-          restore-keys: gitleaks-marker-
-      - name: Gitleaks over added commits
-        id: gitleaks
-        if: ${{ !cancelled() && steps.install-gitleaks.outcome == 'success' && !(github.event_name == 'pull_request' && github.event.action == 'edited') }}
-        env:
-          RESOURCE_PATH: ${{ steps.resources.outputs.path }}
-          HYGIENE_TOOLS: ${{ runner.temp }}/hygiene-tools
-          EVENT: ${{ github.event_name }}
-          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
-          HEAD: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
-          COMPARE: ${{ github.event_name == 'pull_request' && 'merge-base' || 'direct' }}
-          RECORD_MARKER: ${{ github.event_name == 'repository_dispatch' || (github.event_name == 'push' && github.ref_type == 'branch' && github.ref_name == github.event.repository.default_branch) }}
-        run: |
-          config=""
-          baseline=""
-          if [ -f .gitleaks.toml ]; then config=".gitleaks.toml"; fi
-          if [ -f .gitleaks-baseline.json ]; then baseline=".gitleaks-baseline.json"; fi
-          case "$EVENT" in
-            push|repository_dispatch) set -- --lookup "$RUNNER_TEMP/push-lookup.json" ;;
-            *) set -- --base "$BASE" --head "$HEAD" --compare "$COMPARE" ;;
-          esac
-          if [ "$RECORD_MARKER" = "true" ]; then
-            set -- "$@" --record-marker "$RUNNER_TEMP/gitleaks-marker/marker.json" --github-output "$GITHUB_OUTPUT"
-          fi
-          PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" python3 "$RESOURCE_PATH/hygiene.py" gitleaks "$@" --tools "$HYGIENE_TOOLS" --config "$config" --baseline "$baseline" --pins "$RESOURCE_PATH/pins.json" --marker "$RUNNER_TEMP/gitleaks-marker/marker.json"
-      - name: Store the default-branch Gitleaks scan marker
-        if: ${{ !cancelled() && steps.install-gitleaks.outcome == 'success' && steps.gitleaks.outputs.recorded-marker == 'true' && (github.event_name == 'repository_dispatch' || (github.event_name == 'push' && github.ref_type == 'branch' && github.ref_name == github.event.repository.default_branch)) }}
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/gitleaks-marker/marker.json
-          key: gitleaks-marker-${{ github.run_id }}-${{ github.run_attempt }}
+          check-conventions: ${{ needs.plan.outputs.pr-author-skip == 'false' }}
+          actionlint: ${{ needs.plan.outputs.hygiene-actionlint }}
+          zizmor: ${{ needs.plan.outputs.hygiene-zizmor }}
+          reuse: ${{ needs.plan.outputs.hygiene-reuse }}
+          push-lookup: ${{ needs.plan.outputs.push-lookup }}
 
   # The suite jobs are the one reusable workflow that the pipeline calls: the full recording of automation.yml runs the
   # same jobs, so their steps stand once.
   suite-selection-jobs:
     needs: plan
-    if: ${{ !cancelled() && needs.plan.outputs.plan != '' && ((needs.plan.outputs.shards != '' && needs.plan.outputs.shards != '[]') || needs.plan.outputs.windows != '') }}
+    if: ${{ !cancelled() && needs.plan.outputs.plan != '' && ((needs.plan.outputs.shards != '' && needs.plan.outputs.shards != '[]') || (needs.plan.outputs.windows != '' && needs.plan.outputs.windows != '[]')) }}
     permissions:
       contents: read
     uses: $/.github/workflows/suite-jobs.yml
@@ -907,69 +770,11 @@ jobs:
       linux-timeout-minutes: ${{ fromJSON(needs.plan.outputs.plan).timeouts['suite-selection-linux'] }}
       windows-timeout-minutes: ${{ fromJSON(needs.plan.outputs.plan).timeouts['suite-selection-windows'] }}
 
-  suite-selection-results:
-    needs: [plan, suite-selection-jobs]
-    if: ${{ !cancelled() && needs.plan.outputs.plan != '' && github.event_name == 'pull_request' && (needs.plan.outputs.units != '' || needs.plan.outputs.reused != '') }}
-    runs-on: ubuntu-slim
-    timeout-minutes: ${{ fromJSON(needs.plan.outputs.plan || '{}').timeouts['suite-selection-results'] || 5 }}
-    permissions:
-      contents: read
-    steps:
-      - name: Load the scripts of the suite selection from this workflow revision
-        id: resources
-        uses: $/actions/suite-selection
-      - name: Download the entry files that passed in the run
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: suite-results-*
-          path: ${{ runner.temp }}/suite-results/passed
-      - name: Download the additions of the run
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: recording-additions-*
-          path: ${{ runner.temp }}/suite-results/additions
-      - name: Find the additions of the run
-        id: additions
-        run: |
-          if [ -n "$(find "$RUNNER_TEMP/suite-results/additions" -name additions.json -print -quit 2>/dev/null)" ]; then
-            echo "found=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Download the entry times of the run
-        if: steps.additions.outputs.found == 'true'
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: recording-entry-times-*
-          path: ${{ runner.temp }}/suite-results/additions/entry-times
-      # The tested tree, in which store keys the passed units under the applied additions. The job runs only on a pull
-      # request; the ref takes the form of every checkout of the pipeline.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.event_name == 'repository_dispatch' && github.event.client_payload.sha || '' }}
-          persist-credentials: false
-        if: steps.additions.outputs.found == 'true'
-      - name: Write the record of the passed results
-        id: store
-        env:
-          RESOURCE_PATH: ${{ steps.resources.outputs.path }}
-          NEEDS: ${{ toJSON(needs) }}
-          RUN_ID: ${{ github.run_id }}
-          ADDITIONS: ${{ steps.additions.outputs.found }}
-        run: |
-          printf '%s' "$NEEDS" > "$RUNNER_TEMP/needs.json"
-          if [ "$ADDITIONS" = true ]; then set -- --additions "$RUNNER_TEMP/suite-results/additions" --root .; else set --; fi
-          PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" python3 "$RESOURCE_PATH/suite_selection.py" store --needs "$RUNNER_TEMP/needs.json" --selection-job plan --passed "$RUNNER_TEMP/suite-results/passed" --run-id "$RUN_ID" "$@" --output "$RUNNER_TEMP/suite-results/record.json" --github-output "$GITHUB_OUTPUT"
-      - name: Store the passed results in the pull request's cache
-        if: steps.store.outputs.stored == 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/suite-results/record.json
-          key: suite-results-${{ github.event.pull_request.number }}-run-${{ github.run_id }}-${{ github.run_attempt }}
-
   wait-for-code:
     needs: plan
     if: ${{ !cancelled() && github.event_name == 'pull_request' && github.event.action == 'edited' && (needs.plan.outputs.plan == '' || fromJSON(needs.plan.outputs.plan)['wait-for-code']) }}
     runs-on: ubuntu-26.04
-    timeout-minutes: ${{ fromJSON(needs.plan.outputs.plan || '{}').timeouts['wait-for-code'] || 40 }}
+    timeout-minutes: ${{ fromJSON(needs.plan.outputs.plan || '{}').timeouts['wait-for-code'] || 45 }}
     permissions:
       actions: read
       contents: read
@@ -992,12 +797,15 @@ jobs:
           PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" python3 "$RESOURCE_PATH/plan.py" wait-for-code --head "$HEAD" --pull-request "$PULL_REQUEST" --workflow-ref "$WORKFLOW_REF" --run-id "$RUN_ID" --github-output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY"
 
   verdict:
-    needs: [plan, custom, dotnet-test, dotnet-verify, fs25-verify, node-test, powershell-test, python-test, python-verify, repository-hygiene, suite-selection-jobs, suite-selection-results, wait-for-code]
+    needs: [plan, custom, dotnet-test, dotnet-verify, fs25-verify, node-test, powershell-test, python-test, python-verify, repository-hygiene, suite-selection-jobs, wait-for-code]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-slim
     timeout-minutes: ${{ fromJSON(needs.plan.outputs.plan || '{}').timeouts['verdict'] || 5 }}
     permissions:
       contents: read
+    env:
+      # The record of passed results that this run writes after its decision: that of its pull request or of the default branch.
+      RECORD: ${{ (github.event_name == 'pull_request' && github.event.action != 'edited' && needs.plan.outputs.plan != '' && 'pull-request') || ((github.event_name == 'repository_dispatch' || (github.event_name == 'push' && github.ref_type == 'branch' && github.ref_name == github.event.repository.default_branch)) && 'default-branch') || '' }}
     steps:
       - name: Load the plan program from this workflow revision
         id: resources
@@ -1013,29 +821,147 @@ jobs:
       - name: Record that only the pull request text checks failed
         if: ${{ !cancelled() && github.event_name == 'pull_request' && github.event.action != 'edited' && steps.verdict.outputs.text-only-failure == 'true' }}
         run: printf '%s\n' 'The code checks passed.'
+      # The verdict is decided. Every step from here on only stores passed results: none can fail the job, and their time
+      # limits together leave the job time for its decision.
       - name: Load the scripts of the suite selection from this workflow revision
         id: selection
-        if: ${{ !cancelled() && steps.verdict.outcome == 'success' && (github.event_name == 'repository_dispatch' || (github.event_name == 'push' && github.ref_type == 'branch' && github.ref_name == github.event.repository.default_branch)) }}
+        if: ${{ !cancelled() && ((env.RECORD == 'pull-request' && steps.verdict.outcome != 'skipped') || (env.RECORD == 'default-branch' && steps.verdict.outcome == 'success')) }}
+        continue-on-error: true
+        timeout-minutes: 1
         uses: $/actions/suite-selection
       - name: Download the entry files that passed in the run
-        if: ${{ !cancelled() && steps.verdict.outcome == 'success' && needs.suite-selection-jobs.result == 'success' && (github.event_name == 'repository_dispatch' || (github.event_name == 'push' && github.ref_type == 'branch' && github.ref_name == github.event.repository.default_branch)) }}
+        id: passed
+        if: ${{ !cancelled() && steps.selection.outcome == 'success' && needs.suite-selection-jobs.result != 'skipped' }}
+        continue-on-error: true
+        timeout-minutes: 1
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: suite-results-*
           path: ${{ runner.temp }}/suite-results/passed
+      - name: Download the additions of the run
+        id: additions-artifacts
+        if: ${{ !cancelled() && env.RECORD == 'pull-request' && steps.passed.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: recording-additions-*
+          path: ${{ runner.temp }}/suite-results/additions
+      - name: Find the additions of the run
+        id: additions
+        if: ${{ !cancelled() && steps.additions-artifacts.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 1
+        run: |
+          if [ -n "$(find "$RUNNER_TEMP/suite-results/additions" -name additions.json -print -quit 2>/dev/null)" ]; then
+            echo "found=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Download the entry times of the run
+        id: entry-times
+        if: ${{ !cancelled() && steps.additions.outputs.found == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: recording-entry-times-*
+          path: ${{ runner.temp }}/suite-results/additions/entry-times
+      - name: Check out the tested tree for the applied additions
+        id: tested-tree
+        if: ${{ !cancelled() && steps.entry-times.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event_name == 'repository_dispatch' && github.event.client_payload.sha || '' }}
+          persist-credentials: false
+      - name: Write the record of the passed results
+        id: store
+        if: ${{ !cancelled() && env.RECORD == 'pull-request' && steps.selection.outcome == 'success' && steps.passed.outcome != 'failure' && steps.additions-artifacts.outcome != 'failure' && steps.additions.outcome != 'failure' && steps.entry-times.outcome != 'failure' && steps.tested-tree.outcome != 'failure' }}
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          RESOURCE_PATH: ${{ steps.selection.outputs.path }}
+          PIPELINE_PATH: ${{ steps.resources.outputs.path }}
+          RUN_ID: ${{ github.run_id }}
+          ADDITIONS: ${{ steps.additions.outputs.found }}
+          COMMIT: ${{ needs.plan.outputs.commit }}
+          TREE: ${{ needs.plan.outputs.tree }}
+          DIGESTS: ${{ needs.plan.outputs.shared-digests }}
+        run: |
+          if [ "$ADDITIONS" = true ]; then set -- --additions "$RUNNER_TEMP/suite-results/additions" --root .; else set --; fi
+          PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" python3 "$PIPELINE_PATH/plan.py" passed-checks --needs "$RUNNER_TEMP/needs.json" --run-id "$RUN_ID" --output "$RUNNER_TEMP/passed-checks.json"
+          PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" python3 "$RESOURCE_PATH/suite_selection.py" store --needs "$RUNNER_TEMP/needs.json" --selection-job plan --passed "$RUNNER_TEMP/suite-results/passed" --checks "$RUNNER_TEMP/passed-checks.json" --run-id "$RUN_ID" --commit "$COMMIT" --tree "$TREE" --digests "$DIGESTS" "$@" --output "$RUNNER_TEMP/suite-results/record.json" --github-output "$GITHUB_OUTPUT"
+      - name: Store the passed results in the pull request's cache
+        id: cache-record
+        if: ${{ !cancelled() && steps.store.outputs.stored == 'true' && needs.plan.outputs.reads-record == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/suite-results/record.json
+          key: suite-results-${{ github.event.pull_request.number }}-run-${{ github.run_id }}-${{ github.run_attempt }}
+      # actions/cache/save ends successfully when it saved nothing, so a lookup of the key shows whether the record is there.
+      - name: Check that the cache holds the passed results
+        id: cached-record
+        if: ${{ !cancelled() && steps.cache-record.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/suite-results/record.json
+          key: suite-results-${{ github.event.pull_request.number }}-run-${{ github.run_id }}-${{ github.run_attempt }}
+          lookup-only: true
+          fail-on-cache-miss: true
+      - name: Upload the passed results of the pull request
+        id: upload-record
+        if: ${{ !cancelled() && steps.store.outputs.stored == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pull-request-record
+          path: ${{ runner.temp }}/suite-results/record.json
+          retention-days: 30
+          if-no-files-found: error
+          overwrite: true
       - name: Write the default-branch record
         id: store-default
-        if: ${{ !cancelled() && steps.verdict.outcome == 'success' && (github.event_name == 'repository_dispatch' || (github.event_name == 'push' && github.ref_type == 'branch' && github.ref_name == github.event.repository.default_branch)) }}
+        if: ${{ !cancelled() && env.RECORD == 'default-branch' && steps.selection.outcome == 'success' && steps.passed.outcome != 'failure' }}
+        continue-on-error: true
+        timeout-minutes: 1
         env:
           SELECTION_PATH: ${{ steps.selection.outputs.path }}
+          PIPELINE_PATH: ${{ steps.resources.outputs.path }}
           RUN_ID: ${{ github.run_id }}
           COMMIT: ${{ needs.plan.outputs.commit }}
           TREE: ${{ needs.plan.outputs.tree }}
           DIGESTS: ${{ needs.plan.outputs.shared-digests }}
-        run: PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" python3 "$SELECTION_PATH/suite_selection.py" store --default-branch --needs "$RUNNER_TEMP/needs.json" --selection-job plan --passed "$RUNNER_TEMP/suite-results/passed" --run-id "$RUN_ID" --commit "$COMMIT" --tree "$TREE" --digests "$DIGESTS" --output "$RUNNER_TEMP/default-branch-record/record.json" --github-output "$GITHUB_OUTPUT"
+        run: |
+          PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" python3 "$PIPELINE_PATH/plan.py" passed-checks --needs "$RUNNER_TEMP/needs.json" --run-id "$RUN_ID" --output "$RUNNER_TEMP/passed-checks.json"
+          PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" python3 "$SELECTION_PATH/suite_selection.py" store --default-branch --needs "$RUNNER_TEMP/needs.json" --selection-job plan --passed "$RUNNER_TEMP/suite-results/passed" --checks "$RUNNER_TEMP/passed-checks.json" --run-id "$RUN_ID" --commit "$COMMIT" --tree "$TREE" --digests "$DIGESTS" --output "$RUNNER_TEMP/default-branch-record/record.json" --github-output "$GITHUB_OUTPUT"
       - name: Store the default-branch record in the default branch's cache
-        if: ${{ !cancelled() && steps.verdict.outcome == 'success' && steps.store-default.outputs.stored == 'true' && (github.event_name == 'repository_dispatch' || (github.event_name == 'push' && github.ref_type == 'branch' && github.ref_name == github.event.repository.default_branch)) }}
+        id: cache-default-record
+        if: ${{ !cancelled() && steps.store-default.outputs.stored == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 1
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/default-branch-record/record.json
           key: default-branch-record-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Check that the cache holds the default-branch record
+        id: cached-default-record
+        if: ${{ !cancelled() && steps.cache-default-record.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/default-branch-record/record.json
+          key: default-branch-record-${{ github.run_id }}-${{ github.run_attempt }}
+          lookup-only: true
+          fail-on-cache-miss: true
+      - name: Report that the passed results could not be stored
+        if: ${{ !cancelled() && (steps.selection.outcome == 'failure' || steps.passed.outcome == 'failure' || steps.additions-artifacts.outcome == 'failure' || steps.additions.outcome == 'failure' || steps.entry-times.outcome == 'failure' || steps.tested-tree.outcome == 'failure' || steps.store.outcome == 'failure' || steps.cache-record.outcome == 'failure' || steps.cached-record.outcome == 'failure' || steps.upload-record.outcome == 'failure' || steps.store-default.outcome == 'failure' || steps.cache-default-record.outcome == 'failure' || steps.cached-default-record.outcome == 'failure') }}
+        continue-on-error: true
+        timeout-minutes: 1
+        run: |
+          echo '::notice title=ci-fallback::results-not-stored: a step that stores the passed results failed or reached its time limit, so later runs may run more'

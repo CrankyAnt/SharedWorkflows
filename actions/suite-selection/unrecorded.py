@@ -9,13 +9,13 @@ the checkout, or its working tree. An entry file whose part differs between the 
 holds the parts of the tested tree.
 
 - A suite job is a job that runs entry files under the selection. In the shared workflow of the suite jobs, and in a
-  consumer's own validation workflow in that form, it is a Linux shard job or the Windows job; in a consumer's
+  consumer's own validation workflow in that form, it is a Linux or a Windows shard job; in a consumer's
   validation workflow that still gates its jobs per suite, it is a job whose gate names its suites or entry files.
   Every suite job records its entry files, so a job that uses the recording step is a suite job, apart from a job that
-  runs ``select``, which loads the recording step only to take its digest; a test on the shared workflow shows that
-  each of its jobs is one. A job whose condition, strategy or environment reads the ``shards`` output of ``select``
+  runs ``select``, which loads the recording step only to take the shared digests; a test on the shared workflow shows
+  that each of its jobs is one. A job whose condition, strategy or environment reads the ``shards`` output of ``select``
   runs every Linux entry file, one that reads its ``windows`` output every Windows entry file; any other suite job runs
-  the units its gate names, or every unit without a gate. The shard job and the Windows job of the shared workflow read
+  the units its gate names, or every unit without a gate. The two shard jobs of the shared workflow read
   ``shards`` and ``windows`` as inputs of the called workflow and have no gate, so each of them runs every unit: a
   change to either job runs every suite. A repository reaches the shared workflow of the suite jobs in this walk only
   by local path, as the repository that holds the shared CI does; a consumer that calls the pipeline at ``v1`` learns of
@@ -25,14 +25,15 @@ holds the parts of the tested tree.
   caller job of the workflow that holds it, with the jobs above that caller. A job that calls a workflow which runs
   ``select`` and also reaches suite jobs, as the caller job of the pipeline does, is above those suite jobs.
 - A step of a suite job with a suite or entry-file gate belongs to the units of its gate, one whose condition names setups
-  to the entry files of the job that state any of them, and one whose condition names a language step to that language
-  step. A step after the last step that runs entry files and that uses no recording step only stores or reports results
-  and belongs to no unit. Every other step, and the job's other keys, belong to every unit of the job.
+  to the entry files of the job that state any of them, one whose condition requires a tool of the job to the entry files
+  whose setups name that tool, and one whose condition names a language step to that language step. A step after the last
+  step that runs entry files and that uses no recording step only stores or reports results and belongs to no unit. Every other step, and the job's other keys, belong to every unit of the job.
 - ``permissions``, ``env`` and ``defaults`` of a workflow that holds suite jobs belong to every unit of its suite jobs,
   and ``permissions`` of the calling workflow to every unit it reaches. ``on``, ``concurrency``, names and comments
   belong to no unit.
-- The tracked files of a local recording step's folder and the modules it loads when it runs (``recording_modules.py``)
-  belong to every unit of the jobs that use it; those of its ETW consumer only to the Windows entry files.
+- The tracked files of a local recording step's folder and the modules it loads when it runs belong to every unit of the
+  jobs that use it, a file of one platform's recording only to that platform's entry files, and a file that decides no
+  result to none (``recording_modules.platform_files``).
 """
 
 from __future__ import annotations
@@ -47,20 +48,19 @@ from typing import NamedTuple
 
 import ci_definition
 import recording_modules
+from causes import CHANGED_FILE, Cause
 from reuse import content_digest
+from suite_list import OPERATING_SYSTEMS
 
 SELECTION_WORKFLOW = "suite-selection.yml"
 SELECT_COMMAND = re.compile(r"suite_selection\.py\"?\s+select\b")
 RECORDING_ACTION = "actions/recording"
-RECORDING_SCRIPT = "recording.py"
 SELECTION_TOOL = Path(__file__).resolve().parent.name
-ETW_PARTS = ("etw-consumer/", "etw_consumer_build.py")
 ENTRY_STEP = re.compile(r"\bexec\b[^\n]*--entry\b")
 SETUP_TERM = re.compile(
     r"contains\(\s*(?:[A-Za-z_][\w.-]*\.(?:setups|pinned)|fromJSON\(\s*[\w.-]*(?:setups|pinned)[\w.-]*\s*\)|fromJSON\(\s*[\w.-]+\s*\)\.(?:setups|pinned))\s*,\s*'([^']+)'\s*\)",
     re.IGNORECASE,
 )
-LANGUAGE_TERM = re.compile(r"fromJSON\(\s*(?:inputs|(?:needs|steps)\.[A-Za-z_][A-Za-z0-9_-]*\.outputs)\.language-steps\s*\)\s*\.\s*([a-z0-9-]+)")
 SHARDS_OUTPUT = re.compile(r"\.outputs\.shards\b")
 WINDOWS_OUTPUT = re.compile(r"\.outputs\.windows\b")
 
@@ -74,18 +74,13 @@ class EntryFile(NamedTuple):
 
 @dataclass(frozen=True)
 class EntryUnit:
-    """An entry file with what the workflow reads of it on one side: its suite's operating system and its setups."""
+    """An entry file with what the workflow reads of it on one side: its suite's operating system, its setups and the
+    tools that the suite job installs for them."""
 
     file: EntryFile
     os: str
     setups: tuple[str, ...]
-
-
-class Cause(NamedTuple):
-    """Why a change selects an entry file: the changed file and the reason."""
-
-    file: str
-    reason: str
+    tools: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -132,8 +127,9 @@ class Side:
 
 
 def entry_units(suite_list) -> list[EntryUnit]:
-    """Every entry file of a resolved suite list with its suite's operating system and its setups."""
-    return [EntryUnit(EntryFile(suite.name, entry), suite.os, suite.setups_of(entry)) for suite in suite_list.suites for entry in suite.entries]
+    """Every entry file of a resolved suite list with its suite's operating system, its setups and their tools."""
+    return [EntryUnit(EntryFile(suite.name, entry), suite.os, suite.setups_of(entry), suite_list.tools_of(suite.setups_of(entry)))
+            for suite in suite_list.suites for entry in suite.entries]
 
 
 # --- the suite list ------------------------------------------------------------------------------------------
@@ -156,42 +152,42 @@ def removed_lookups(previous, current, old, suite, entry: str) -> bool:
                for directory in old.lookup_directories_of(entry))
 
 
-def suite_list_changes(previous, current, list_path: str) -> dict[EntryFile, str]:
-    """The entry files that a change of the suite list selects, with the reason: every entry file of a suite whose
+def suite_list_changes(previous, current) -> dict[EntryFile, str]:
+    """The entry files that a change of the suite list selects, with what changed in the list: every entry file of a suite whose
     command, setups, operating system or selection per entry file changed, or the job of whose operating system changed;
-    an entry file that the change adds, whose own setups it changes, or the definition of one of whose setups it changes; and an entry file from whose lists, or from whose suite's lists, the change removes a read,
-    a module lookup of a directory in which it looks up modules included."""
+    an entry file that the change adds, whose own setups it changes, or the definition of one of whose setups it changes;
+    and an entry file from whose lists, or from whose suite's lists, the change removes a read, a module lookup of a
+    directory in which it looks up modules included."""
     before = {suite.name: suite for suite in previous.suites}
     selected: dict[EntryFile, str] = {}
     if set(previous.always) - set(current.always):
         for suite in current.suites:
-            selected.update({EntryFile(suite.name, entry): f"`{list_path}` removes patterns from `always`" for entry in suite.entries})
+            selected.update({EntryFile(suite.name, entry): "removes patterns from `always`" for entry in suite.entries})
         return selected
     for suite in current.suites:
         old = before.get(suite.name)
         if old is None:
-            selected.update({EntryFile(suite.name, entry): f"the suite is new in `{list_path}`" for entry in suite.entries})
+            selected.update({EntryFile(suite.name, entry): "adds the suite" for entry in suite.entries})
             continue
         if suite_fields(old) != suite_fields(suite):
-            selected.update({EntryFile(suite.name, entry): f"its command, setups, operating system or selection per entry file in `{list_path}` changed"
+            selected.update({EntryFile(suite.name, entry): "changes the command, setups, operating system or selection per entry file of the suite"
                              for entry in suite.entries})
             continue
         if previous.job(suite.os) != current.job(suite.os):
-            selected.update({EntryFile(suite.name, entry): f"the job of its operating system in `{list_path}` changed" for entry in suite.entries})
+            selected.update({EntryFile(suite.name, entry): "changes the job of its operating system" for entry in suite.entries})
             continue
         for entry in suite.entries:
             setup = next((name for name in suite.setups_of(entry) if previous.setups_by_name.get(name) != current.setups_by_name.get(name)), None)
             if setup is not None:
-                selected[EntryFile(suite.name, entry)] = f"the setup `{setup}` in `{list_path}` changed"
+                selected[EntryFile(suite.name, entry)] = f"changes the setup `{setup}`"
             elif entry not in old.entries:
-                selected[EntryFile(suite.name, entry)] = f"`{entry}` is new in `{list_path}`"
+                selected[EntryFile(suite.name, entry)] = "adds the entry file"
             elif dict(old.entry_setups).get(entry, ()) != dict(suite.entry_setups).get(entry, ()):
-                selected[EntryFile(suite.name, entry)] = f"the setups of `{entry}` in `{list_path}` changed"
+                selected[EntryFile(suite.name, entry)] = "changes the setups of the entry file"
             elif old.paths is not None and suite.paths is not None and (any(
                     before_reads - now_reads for before_reads, now_reads in zip(stored_reads(old, entry), stored_reads(suite, entry)))
                     or removed_lookups(previous, current, old, suite, entry)):
-                holder = f"`{entry}`" if suite.entry_selection else "the suite"
-                selected[EntryFile(suite.name, entry)] = f"`{list_path}` removes reads from the lists of {holder}"
+                selected[EntryFile(suite.name, entry)] = f"removes reads from the lists of the {'entry file' if suite.entry_selection else 'suite'}"
     return selected
 
 
@@ -199,7 +195,7 @@ def added_entry_files(current, before: frozenset[str], now: frozenset[str]) -> d
     """The entry files that the change adds as tracked files, each with its cause: an entry file of the resolved suite
     list that the tracked files after the change hold and those before it lack. A file that a pattern of ``entries``
     starts to match is new this way without a change of the suite list."""
-    return {unit.file: Cause(unit.file.entry, f"`{unit.file.entry}` is a new entry file")
+    return {unit.file: Cause(CHANGED_FILE, unit.file.entry, "is a new entry file")
             for unit in entry_units(current) if unit.file.entry in now and unit.file.entry not in before}
 
 
@@ -223,42 +219,23 @@ def uses_recording(step: object) -> bool:
     return isinstance(step, dict) and uses_path(step.get("uses")).endswith(RECORDING_ACTION)
 
 
-def condition_text(node: dict) -> str:
-    text = str(node.get("if") or "").strip()
-    if text.startswith("${{") and text.endswith("}}"):
-        text = text[3:-2].strip()
-    return text
-
-
-def _safe_narrow_terms(condition: str, pattern: re.Pattern[str]) -> frozenset[str] | None:
-    """Extract narrowed names from ``condition`` only when the condition is not negated or disjoined with an
-    unevaluable branch; otherwise return None so the step falls back to selecting more."""
-    if not pattern.search(condition):
-        return None
-    # A negated match or an OR branch that does not match the pattern can run outside the named set.
-    if re.search(r"!\s*" + pattern.pattern, condition, re.IGNORECASE):
-        return None
-    if "||" in condition:
-        branches = [branch.strip() for branch in condition.split("||")]
-        if not all(pattern.search(branch) and not re.search(r"!\s*" + pattern.pattern, branch, re.IGNORECASE) for branch in branches):
-            return None
-    return frozenset(pattern.findall(condition))
-
-
 def step_role(step: dict, index: int, last_entry_step: int) -> tuple[str, frozenset[str] | ci_definition.Gate | None]:
     """What a step of a suite job belongs to: ``gate`` (its suite or entry-file gate), ``setups`` (the setups its
-    condition names), ``language`` (the language steps its condition names), ``result`` (a step after the entry files
-    that only stores or reports results) or ``job`` (every unit of the job)."""
-    condition = condition_text(step)
+    condition names), ``tools`` (the tools its condition requires), ``language`` (the language steps its condition
+    names), ``result`` (a step after the entry files that only stores or reports results) or ``job`` (every unit of the
+    job)."""
+    condition = ci_definition.condition_text(step)
     try:
         gate = ci_definition.condition_gate(condition)
     except ci_definition.WorkflowReadError:
         return "job", None
     if gate.suites:
         return "gate", gate
-    if setups := _safe_narrow_terms(condition, SETUP_TERM):
+    if tools := ci_definition.required_names(condition, ci_definition.TOOL_TERM):
+        return "tools", tools
+    if setups := ci_definition.required_names(condition, SETUP_TERM):
         return "setups", setups
-    if languages := _safe_narrow_terms(condition, LANGUAGE_TERM):
+    if languages := ci_definition.required_names(condition, ci_definition.LANGUAGE_RUN_TERM):
         return "language", languages
     if index > last_entry_step and not uses_recording(step):
         return "result", None
@@ -275,7 +252,7 @@ def suite_job_roles(job: dict) -> list[tuple[str, frozenset[str] | ci_definition
 
 def is_suite_job(job: object) -> bool:
     """Whether a job runs entry files under the recording: it uses the recording step and runs no ``select``, whose job
-    loads the recording step only to take its digest."""
+    loads the recording step only to take the shared digests."""
     return (isinstance(job, dict) and isinstance(job.get("steps"), list) and any(uses_recording(step) for step in job["steps"])
             and not runs_select(job))
 
@@ -540,17 +517,18 @@ class WorkflowWalk:
                 covered = [unit for unit in self.units if in_gate(value, unit)]
             elif role == "setups":
                 covered = [unit for unit in units if set(unit.setups) & value]
+            elif role == "tools":
+                covered = [unit for unit in units if set(unit.tools) & value]
             else:
                 covered = [] if role == "result" else units
             for unit in covered:
                 self.collection.add_step(unit.file, path, name, content, files)
 
 
-def recording_files(side: Side, folder: str) -> list[str]:
-    """The tracked files of a local recording step's folder and the modules of the shared CI it loads when it runs."""
+def recording_files(side: Side, folder: str, platform: str) -> list[str]:
+    """The tracked files that shape the results of ``platform`` in a repository that holds the recording step itself."""
     search = [str(PurePosixPath(folder).parent / SELECTION_TOOL), folder]
-    loaded = recording_modules.loaded_modules(f"{folder}/{RECORDING_SCRIPT}", side.tracked_text, search)
-    return sorted({path for path in side.tracked if path.startswith(folder + "/")} | {path for path in loaded if path in side.tracked})
+    return recording_modules.platform_files(folder, side.tracked, side.tracked_text, search, platform)
 
 
 def parts(side: Side, workflow: str, units: list[EntryUnit]) -> Parts:
@@ -565,34 +543,28 @@ def parts(side: Side, workflow: str, units: list[EntryUnit]) -> Parts:
         for key in ("permissions", "env", "defaults"):
             collection.add(reached, f"`{key}` of `{workflow}`", {workflow}, caller.get(key))
     for folder, units_of_folder in collection.recording_units.items():
-        windows = [unit for unit in units_of_folder if unit.os == "windows"]
-        for file in recording_files(side, folder):
-            etw = file[len(folder) + 1:].startswith(ETW_PARTS)
-            collection.add(windows if etw else units_of_folder, f"the recording step's file `{file}`", {file},
-                           hashlib.sha256(side.data(file) or b"").hexdigest())
+        for platform in OPERATING_SYSTEMS:
+            of_platform = [unit for unit in units_of_folder if unit.os == platform]
+            for file in recording_files(side, folder, platform) if of_platform else ():
+                collection.add(of_platform, f"the recording step's file `{file}`", {file}, hashlib.sha256(side.data(file) or b"").hexdigest())
     return collection.finish()
 
 
-def changes(previous: Parts, current: Parts, changed: set[str]) -> tuple[dict[EntryFile, Cause], set[str]]:
-    """The entry files whose parts differ between the two sides, each with its cause, and the language steps whose steps
-    differ; a part counts only when one of its files is among the changed files."""
-    def difference(before: dict[str, Part], now: dict[str, Part]) -> Cause | None:
+def changes(previous: Parts, current: Parts, changed: set[str]) -> tuple[dict[EntryFile, list[Cause]], dict[str, list[Cause]]]:
+    """The entry files whose parts differ between the two sides and the language steps whose steps differ, each with its
+    causes: every changed file that the part is made of. A part counts only when one of its files is among the changed files."""
+    def differences(before: dict[str, Part], now: dict[str, Part]) -> list[Cause]:
+        found = []
         for label in list(now) + [label for label in before if label not in now]:
             if before.get(label) == now.get(label):
                 continue
             files = set((before.get(label) or now[label]).files) | set((now.get(label) or before[label]).files)
-            file = next((file for file in sorted(files) if file in changed), None)
-            if file is not None:
-                return Cause(file, f"{label} changed")
-        return None
+            found += [Cause(CHANGED_FILE, file, f"changed {label}") for file in sorted(files & changed)]
+        return found
 
-    selected: dict[EntryFile, Cause] = {}
-    for entry_file, now in current.entries.items():
-        cause = difference(previous.entries.get(entry_file, {}), now)
-        if cause is not None:
-            selected[entry_file] = cause
-    started = {language for language in set(current.languages) | set(previous.languages)
-               if difference(previous.languages.get(language, {}), current.languages.get(language, {})) is not None}
+    selected = {entry_file: causes for entry_file, now in current.entries.items() if (causes := differences(previous.entries.get(entry_file, {}), now))}
+    started = {language: causes for language in sorted(set(current.languages) | set(previous.languages))
+               if (causes := differences(previous.languages.get(language, {}), current.languages.get(language, {})))}
     return selected, started
 
 

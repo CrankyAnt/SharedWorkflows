@@ -6,9 +6,10 @@ import datetime
 import json
 import time
 import unittest
+from collections.abc import Callable
 from unittest import mock
 
-from tests.measurement_fixtures import CONSUMER, MANAGEMENT, OTHER, MeasurementFixture, plan_zip
+from tests.measurement_fixtures import CONSUMER, MANAGEMENT, OTHER, MeasuredRepository, MeasurementFixture, plan_zip
 
 
 class MeasurementThreeMinuteTargetTests(MeasurementFixture):
@@ -278,6 +279,206 @@ class MeasurementPlanMetricsTests(MeasurementFixture):
         self.assertIn("`python-test`", outcome.summary)
 
 
+def durations(suite: str, seconds: dict[str, float]) -> dict:
+    """The document that a shard's recording step uploads with the times of its entry files."""
+    return {"suites": [{"suite": suite, "create": False, "recorded_entries": [], "durations": seconds}]}
+
+
+class MeasurementAvoidableWorkTests(MeasurementFixture):
+    """The count of avoidable work in number and measured seconds, per repository and per cause."""
+
+    FILE = [{"kind": "changed-file", "file": "src/a.py", "why": "matches `src/**`"}]
+    UNKNOWN = [{"kind": "unknown-inputs", "why": "no stored path list"}]
+    MOVED = [{"kind": "moved-digest", "digest": "platform:linux"}]
+    OLDER = {"passed-under-other-digests": {"run": 7, "digests": ["platform:linux"]}}
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.consumer = self.stand_in.repository(CONSUMER)
+        self.store = self.directory / "store.json"
+
+    def plan(self, units: dict[str, dict] | None = None, parts: dict[str, dict] | None = None, **fields) -> dict:
+        """A plan document that names every cause, whose units are those of the per-entry suite ``unit`` on one Linux shard."""
+        rows = {f"unit:{name}": {"estimate": 500.0} | row for name, row in (units or {}).items()}
+        always = {"repository-hygiene": {"run": True, "causes": [{"kind": "always"}]}}
+        return {"format": 2, "version": 1, "event": "pull_request", "run-attempt": 1, "commits": {"from": "a" * 40, "to": "b" * 40}, "lookup": None,
+                "moved-digests": {"commit": "a" * 40, "run": 7, "digests": {}}, "parts": always | (parts or {}), "units": rows, "departures": [],
+                "shards": [{"shard": 1, "estimate": 1.0, "entries": [{"suite": "unit", "entry": name} for name, row in (units or {}).items() if row["run"]]}]} | fields
+
+    def row(self, causes: list[dict], **fields) -> dict:
+        return {"run": True, "causes": causes, "key": "c" * 64} | fields
+
+    def job(self, name: str, seconds: int) -> dict:
+        return {"name": f"ci / {name}", "status": "completed", "conclusion": "success", "started_at": "2026-03-20T10:00:10Z",
+                "completed_at": f"2026-03-20T10:00:{10 + seconds}Z"}
+
+    def run_of(self, plan: dict | None, seconds: dict[str, float] | None = None, *, minute: int = 0, **fields) -> None:
+        recordings = {"recording-entry-times-linux-shard-1": (durations("unit", seconds), f"2026-03-20T10:{minute + 1:02}:00Z")} if seconds else None
+        self.consumer.add_run(f"2026-03-20T10:{minute:02}:00Z", verdict_completed_at=f"2026-03-20T10:{minute + 2:02}:00Z", plan=plan, recordings=recordings, **fields)
+
+    def measured(self, *arguments: str) -> tuple[dict, str]:
+        outcome = self.run_measurement("measure", "--own-repository", MANAGEMENT, "--store-out", str(self.store), *arguments)
+        self.assertEqual(0, outcome.status, outcome.stderr)
+        assert outcome.report is not None
+        return outcome.report["repositories"][CONSUMER]["avoidable_work"], outcome.stdout
+
+    def test_a_running_unit_counts_under_the_cause_that_makes_it_avoidable_with_its_recorded_seconds(self) -> None:
+        reused = {"run": False, "reused": True, "reused-run": 7, "causes": self.FILE}
+        cases = {
+            "a changed input": (self.row(self.FILE), {}, None),
+            "a pass that only a moved digest keeps away": (self.row(self.FILE, **self.OLDER), {}, "moved `platform:linux`"),
+            "a moved digest alone, since the last passed commit": (self.row(self.MOVED), {}, "moved `platform:linux`"),
+            "a moved digest alone, since another commit": (self.row(self.MOVED), {"commits": {"from": "d" * 40, "to": "b" * 40}}, None),
+            "two moved digests in another order than their names": (
+                self.row([{"kind": "moved-digest", "digest": name} for name in ("platform:linux", "pin:node")]), {}, "moved `pin:node`, `platform:linux`"),
+            "a moved digest and a changed input": (self.row(self.MOVED + self.FILE), {}, None),
+            "unknown inputs": (self.row(self.UNKNOWN), {}, "unknown inputs"),
+            "unknown inputs and a changed input": (self.row(self.UNKNOWN + self.FILE), {}, None),
+            "no last passed commit": (self.row([{"kind": "no-last-passed-commit"}]), {}, None),
+            "a full recording": (self.row([{"kind": "full-recording"}]), {}, None),
+        }
+        for label, (row, fields, cause) in cases.items():
+            with self.subTest(case=label):
+                self.consumer = self.stand_in.repository(CONSUMER)
+                self.run_of(self.plan({"test_a.py": row, "test_b.py": self.row(self.FILE), "test_c.py": reused}, **fields), {"test_a.py": 30.0, "test_b.py": 10.0})
+                work, _ = self.measured()
+                self.assertEqual({"checks": 2, "seconds": 40.0, "unmeasured": 0}, work["checks"])
+                self.assertEqual({cause: {"checks": 1, "seconds": 30.0, "unmeasured": 0}} if cause else {}, work["causes"])
+                self.assertEqual(0.75 if cause else 0.0, work["share"])
+
+    def test_a_part_counts_with_the_seconds_of_its_jobs_and_checks_that_share_a_job_only_when_all_are_avoidable(self) -> None:
+        folded = {"run": False, "combined-into": "python-test"}
+        self.run_of(self.plan(parts={
+            "dotnet-test": self.row(self.UNKNOWN),
+            "python-test": self.row(self.MOVED), "python-verify": folded | {"causes": self.MOVED},
+            "powershell-test": {"run": True, "reason": "selected 2 of 3 scripts", "scripts": {
+                "a.ps1": self.row(self.UNKNOWN), "b.ps1": self.row(self.FILE), "c.ps1": {"run": False, "reason": "none"}}},
+            "node-test": self.row(self.FILE),
+        }), extra_jobs=[self.job("dotnet-test (a)", 10), self.job("dotnet-test (b / c)", 5), self.job("python-test (., 3.14)", 20), self.job("powershell-test", 8)])
+        work, _ = self.measured()
+        self.assertEqual({"checks": 6, "seconds": 43.0, "unmeasured": 1}, work["checks"], "node-test has no job to time")
+        self.assertEqual({"unknown inputs": {"checks": 2, "seconds": 15.0, "unmeasured": 1}, "moved `platform:linux`": {"checks": 2, "seconds": 20.0, "unmeasured": 0}},
+                         work["causes"])
+
+    def test_an_entry_file_without_a_recorded_time_counts_as_unmeasured_and_not_with_its_estimate(self) -> None:
+        self.run_of(self.plan({"test_a.py": self.row(self.UNKNOWN), "test_b.py": self.row(self.UNKNOWN)}), {"test_a.py": 30.0})
+        self.assertEqual({"unknown inputs": {"checks": 2, "seconds": 30.0, "unmeasured": 1}}, self.measured()[0]["causes"])
+
+    JUDGED = (1, 0, {"checks": 1, "seconds": 30.0, "unmeasured": 0})
+
+    GOOD_TIMES = durations("unit", {"test_a.py": 30.0})
+
+    def beside_a_sound_run(self, plan: dict, document: dict = GOOD_TIMES, damage: Callable[[MeasuredRepository, dict], None] | None = None) -> tuple[int, int, dict]:
+        """The judged and not judged runs and the checks of a repository with one run, whose artifact of recorded times
+        ``damage`` changes, after checking that a second repository with a sound run is measured in the same command."""
+        self.consumer, other = self.stand_in.repository(CONSUMER), self.stand_in.repository(OTHER)
+        for repository, tested, times in ((self.consumer, plan, document), (other, self.plan({"test_a.py": self.row(self.UNKNOWN)}), self.GOOD_TIMES)):
+            run = repository.add_run("2026-03-20T10:00:00Z", verdict_completed_at="2026-03-20T10:02:00Z", plan=tested,
+                                     recordings={"recording-entry-times-linux-shard-1": (times, "2026-03-20T10:01:00Z")})
+            if damage is not None and repository is self.consumer:
+                damage(repository, repository.artifacts[run][-1])
+        outcome = self.run_measurement("measure", "--own-repository", MANAGEMENT)
+        self.assertEqual(0, outcome.status, outcome.stderr)
+        assert outcome.report is not None
+        found, sound = ((work["judged_runs"], work["not_judged_runs"], work["checks"])
+                        for work in (outcome.report["repositories"][name]["avoidable_work"] for name in (CONSUMER, OTHER)))
+        self.assertEqual(self.JUDGED, sound)
+        return found
+
+    def test_malformed_recorded_times_leave_their_run_without_them_and_the_other_repositories_measured(self) -> None:
+        def fields(**values) -> Callable[[MeasuredRepository, dict], None]:
+            return lambda _, artifact: artifact.update(values)
+
+        def corrupt(repository: MeasuredRepository, artifact: dict) -> None:
+            # The compressed data follows the local header of 30 bytes and the name; no deflate block starts with 0xFF.
+            archive = bytearray(repository.artifact_zips[artifact["id"]])
+            archive[30 + len("additions.json")] = 0xFF
+            repository.artifact_zips[artifact["id"]] = bytes(archive)
+
+        plan, good = self.plan({"test_a.py": self.row(self.UNKNOWN)}), self.GOOD_TIMES
+        for case, document, damage in (
+            ("no suite name", {"suites": [{"durations": {"test_a.py": 30.0}}]}, None),
+            ("a suite that is no object", {"suites": [*good["suites"], "unit"]}, None),
+            ("no list of suites", {"suites": 7}, None),
+            ("times that are no object", {"suites": [{"suite": "unit", "durations": [30.0]}]}, None),
+            ("a time that is no number", durations("unit", {"test_a.py": "soon"}), None),
+            ("a time that is not finite", durations("unit", {"test_a.py": float("nan")}), None),
+            ("a negative time", durations("unit", {"test_a.py": -1.0}), None),
+            ("an artifact without a creation time", good, fields(created_at=None)),
+            ("an artifact with an unreadable creation time", good, fields(created_at="yesterday")),
+            ("an artifact without an id", good, fields(id=None)),
+            ("an archive with corrupt data", good, corrupt),
+        ):
+            with self.subTest(case=case):
+                self.assertEqual((1, 0, {"checks": 1, "seconds": 0.0, "unmeasured": 1}), self.beside_a_sound_run(plan, document, damage))
+
+    def test_a_malformed_plan_document_leaves_its_run_not_judged_and_the_other_repositories_measured(self) -> None:
+        row = self.row(self.UNKNOWN)
+        folded = {"run": False, "combined-into": "python-test"}
+        for case, fields in (
+            ("no commits", {"commits": None}),
+            ("commits without the tested one", {"commits": {"from": "a" * 40}}),
+            ("no event", {"event": None}),
+            ("moved digests that are no object", {"moved-digests": ["platform:linux"]}),
+            ("no parts", {"parts": None}),
+            ("a part that is no object", {"parts": {"node-test": "yes"}}),
+            ("a part that does not say whether it runs", {"parts": {"node-test": {"causes": self.UNKNOWN}}}),
+            ("scripts that are no object", {"parts": {"powershell-test": {"run": True, "scripts": ["a.ps1"]}}}),
+            ("a script that does not say whether it runs", {"parts": {"powershell-test": {"run": True, "scripts": {"a.ps1": {}}}}}),
+            ("units that are no object", {"units": ["unit"]}),
+            ("a unit that is no object", {"units": {"unit:test_a.py": True}}),
+            ("a unit that does not say whether it runs", {"units": {"unit:test_a.py": {"causes": self.UNKNOWN}}}),
+            ("a running unit without causes", {"units": {"unit:test_a.py": {"run": True}}}),
+            ("a cause without a kind", {"units": {"unit:test_a.py": row | {"causes": [{"file": "src/a.py"}]}}}),
+            ("a cause about no text", {"units": {"unit:test_a.py": row | {"causes": [{"kind": "moved-digest", "digest": 7}]}}}),
+            ("a pass under other digests without digests", {"units": {"unit:test_a.py": row | {"passed-under-other-digests": {"run": 7}}}}),
+            ("a combined part without causes", {"parts": {"python-verify": folded}}),
+            ("a combined part with a cause without a kind", {"parts": {"python-verify": folded | {"causes": [{"file": "src/a.py"}]}}}),
+            ("a combined part passed under other digests without digests",
+             {"parts": {"python-verify": folded | {"causes": self.UNKNOWN, "passed-under-other-digests": {"run": 7}}}}),
+            ("shards that are no list", {"shards": 1}),
+            ("a shard without entry files", {"shards": [{"shard": 1}]}),
+            ("an entry file without a suite", {"shards": [{"shard": 1, "entries": [{"entry": "test_a.py"}]}]}),
+        ):
+            with self.subTest(case=case):
+                self.assertEqual((0, 1, {"checks": 0, "seconds": 0.0, "unmeasured": 0}),
+                                 self.beside_a_sound_run(self.plan({"test_a.py": row}) | fields))
+
+    def test_every_check_of_a_second_run_of_the_same_push_is_avoidable_and_a_manual_re_run_counts_nothing(self) -> None:
+        def landing(event: str, commit: str) -> dict:
+            return self.plan({"test_a.py": self.row(self.FILE)}, event=event, commits={"from": "a" * 40, "to": commit * 40})
+
+        for minute, (event, commit) in enumerate((("push", "1"), ("push", "1"), ("push", "2"), ("repository_dispatch", "2"), ("pull_request", "3"), ("pull_request", "3"))):
+            self.run_of(landing(event, commit), {"test_a.py": 5.0}, minute=minute, event=event)
+        self.run_of(landing("push", "4"), {"test_a.py": 5.0}, minute=9, event="push", run_attempt=2, attempt_1={"verdict_completed_at": "2026-03-20T10:11:00Z"})
+        work, _ = self.measured()
+        self.assertEqual({"second run of the same event": {"checks": 1, "seconds": 5.0, "unmeasured": 0}}, work["causes"])
+        self.assertEqual((7, 7), (work["judged_runs"], work["checks"]["checks"]))
+
+    def test_a_run_whose_plan_names_no_causes_is_not_judged_beside_the_judged_ones(self) -> None:
+        old = {"version": 1, "parts": {"python-test": {"run": True, "reason": "inputs unknown"}}, "units": {"unit": {"run": True, "reason": "changed"}},
+               "shards": [{"shard": 1, "estimate": 5.0}], "departures": []}
+        self.run_of(old)
+        self.run_of(None, minute=1)
+        work, _ = self.measured()
+        self.assertEqual((0, 2, None, {}), (work["judged_runs"], work["not_judged_runs"], work["share"], work["causes"]))
+        self.run_of(self.plan({"test_a.py": self.row(self.UNKNOWN)}), {"test_a.py": 5.0}, minute=2)
+        work, _ = self.measured()
+        self.assertEqual((1, 2, 1.0), (work["judged_runs"], work["not_judged_runs"], work["share"]))
+
+    def test_the_counts_outlive_the_plan_and_open_no_issue(self) -> None:
+        self.run_of(self.plan({"test_a.py": self.row(self.UNKNOWN)}), {"test_a.py": 5.0})
+        before, _ = self.measured()
+        for artifact in self.consumer.artifacts[1000]:
+            artifact["expired"] = True
+        after, _ = self.measured("--store-in", str(self.store), "--now", "2026-04-15T12:00:00Z")
+        self.assertEqual((1.0, before), (before["share"], after))
+        report = self.run_measurement("report", "--store", str(self.store), "--now", "2026-05-20T12:00:00Z", "--window-days", "90").report
+        assert report is not None
+        self.assertEqual(before, report["repositories"][CONSUMER]["avoidable_work"])
+        self.assertEqual([], [write.path for write in self.stand_in.writes])
+
+
 class MeasurementMissIssueTests(MeasurementFixture):
     NO_TESTS_PLAN = {
         "version": 1,
@@ -287,6 +488,29 @@ class MeasurementMissIssueTests(MeasurementFixture):
         },
         "departures": [],
     }
+
+    def test_a_run_that_could_not_store_its_passed_results_counts_one_fallback_whatever_its_verdict(self) -> None:
+        step = "Report that the passed results could not be stored"
+        for case, conclusion, steps, plan, expected in (
+            ("green verdict", "success", [(step, "success")], {}, {"results-not-stored": 1}),
+            ("red verdict", "failure", [(step, "success")], {}, {"results-not-stored": 1}),
+            ("beside the plan's fallbacks", "success", [(step, "success")], {"fallbacks": {"changed-files-unknown": 2}},
+             {"changed-files-unknown": 2, "results-not-stored": 1}),
+            ("without a readable plan", "success", [(step, "success")], None, {"results-not-stored": 1}),
+            ("everything stored", "success", [(step, "skipped")], {}, {}),
+            ("before the step existed", "success", [("Write the default-branch record", "success")], {}, {}),
+        ):
+            with self.subTest(case=case):
+                consumer = self.stand_in.repository(CONSUMER)
+                run = consumer.add_run("2026-03-31T10:00:00Z", verdict_completed_at="2026-03-31T10:01:00Z", conclusion=conclusion,
+                                       verdict_conclusion=conclusion,
+                                       plan=None if plan is None else {"version": 1, "parts": {}, "departures": [], **plan})
+                verdict = next(job for job in consumer.attempt_jobs[(run, 1)] if job["name"] == "ci / verdict")
+                verdict["steps"] = [{"name": name, "status": "completed", "conclusion": result} for name, result in steps]
+                outcome = self.run_measurement("measure", "--own-repository", MANAGEMENT)
+                self.assertEqual(0, outcome.status, outcome.stderr)
+                assert outcome.report is not None
+                self.assertEqual(expected, outcome.report["repositories"][CONSUMER]["fallbacks"])
 
     def test_a_missed_target_opens_an_issue_naming_the_repository_and_the_target_and_deduplicates_while_open(self) -> None:
         consumer = self.stand_in.repository(CONSUMER)
@@ -571,6 +795,7 @@ class MeasurementFixedCostTests(MeasurementFixture):
         completed_at: str,
         entry_conclusion: str = "success",
         lang_step: tuple[str, str, str] | None = None,
+        name: str = "linux shard",
     ) -> dict:
         steps = [
             {
@@ -591,7 +816,7 @@ class MeasurementFixedCostTests(MeasurementFixture):
                 "completed_at": lang_end,
             })
         return {
-            "name": f"ci / suite-selection-jobs / shard {number}",
+            "name": f"ci / suite-selection-jobs / {name} {number}",
             "status": "completed",
             "conclusion": "success",
             "started_at": started_at,
@@ -687,7 +912,7 @@ class MeasurementFixedCostTests(MeasurementFixture):
                     completed_at="2026-03-22T10:01:00Z",
                 ),
                 {
-                    "name": "ci / suite-selection-jobs / windows",
+                    "name": "ci / suite-selection-jobs / windows shard 2",
                     "status": "completed",
                     "conclusion": "success",
                     "started_at": "2026-03-22T10:00:18Z",
@@ -817,6 +1042,8 @@ class MeasurementFixedCostTests(MeasurementFixture):
         )
         other_fixed_cost = outcome.report["repositories"][OTHER]["fixed_cost"]
         self.assertEqual(1, other_fixed_cost["runs"])
+        # A run without the former job suite-selection-results ends with its verdict job: 10:01:20..10:01:30.
+        self.assertEqual((0.0, 10.0), (other_fixed_cost["phases"]["results"], other_fixed_cost["phases"]["verdict"]))
         self.assertAlmostEqual(55.0, other_fixed_cost["p95_seconds"], places=1)
         self.assertAlmostEqual(50.0, other_fixed_cost["outside_entry_step_seconds"], places=1)
         self.assertAlmostEqual(5.0, other_fixed_cost["step_excess_seconds"], places=1)
@@ -835,6 +1062,32 @@ class MeasurementFixedCostTests(MeasurementFixture):
         self.assertIn("167.0s", outcome.summary)
         self.assertIn("language step p95 5.0s (allowance 15s)", outcome.summary)
         self.assertEqual([], [issue for issue in self.management.issues if "language step" in issue["title"].lower()])
+
+    def test_shard_jobs_are_recognised_under_their_numbered_names_and_the_names_of_older_runs(self) -> None:
+        # Each run has one Linux shard that ends at 10:01:00, the verdict at 10:01:20 and the job that former runs used to
+        # store results at 10:01:10. The Windows job ends at 10:01:05: after the shard, so Windows decided the run.
+        repositories = {name: self.stand_in.repository(name) for name in (CONSUMER, OTHER)}
+        for day, (linux, windows) in enumerate((("linux shard", "windows shard 1"), ("shard", "windows")), start=21):
+            for repository, windows_end in ((CONSUMER, "10:00:50"), (OTHER, "10:01:05")):
+                with self.subTest(linux=linux, windows=windows, windows_end=windows_end):
+                    date = f"2026-03-{day}T"
+                    repositories[repository].add_run(
+                        f"{date}10:00:00Z", plan_completed_at=f"{date}10:00:15Z", verdict_completed_at=f"{date}10:01:20Z",
+                        plan={"version": 1, "units": {"a": {"run": True}}, "shards": [{"shard": 1, "estimate": 20.0}]},
+                        extra_jobs=[
+                            self._shard_job(1, name=linux, started_at=f"{date}10:00:18Z", entry_started_at=f"{date}10:00:30Z",
+                                            entry_completed_at=f"{date}10:00:50Z", completed_at=f"{date}10:01:00Z"),
+                            {"name": f"ci / suite-selection-jobs / {windows}", "status": "completed", "conclusion": "success",
+                             "started_at": f"{date}10:00:18Z", "completed_at": f"{date}{windows_end}Z"},
+                            {"name": "ci / suite-selection-results", "status": "completed", "conclusion": "success",
+                             "started_at": f"{date}10:01:02Z", "completed_at": f"{date}10:01:10Z"},
+                        ])
+        outcome = self.run_measurement("measure", "--own-repository", MANAGEMENT)
+        self.assertEqual(0, outcome.status, outcome.stderr)
+        assert outcome.report is not None
+        counts = {name: [outcome.report["repositories"][name]["fixed_cost"][key] for key in ("runs", "non_shard_decided_runs", "unmatched_runs")]
+                  for name in (CONSUMER, OTHER)}
+        self.assertEqual({CONSUMER: [2, 0, 0], OTHER: [0, 2, 0]}, counts)
 
     def test_language_step_p95_above_allowance_opens_and_deduplicates_finding(self) -> None:
         consumer = self.stand_in.repository(CONSUMER)
@@ -1440,7 +1693,7 @@ class MeasurementStoreDiscoveryAndMigrationTests(MeasurementFixture):
         self.assertEqual(1, outcome.report["repositories"][CONSUMER]["no_tests_runs"])
         saved = json.loads(store_out.read_text(encoding="utf-8"))
         self.assertEqual(1, saved["schema_version"])
-        self.assertEqual(2, saved["repositories"][CONSUMER]["records"][str(recent_id)]["judge_version"])
+        self.assertEqual(3, saved["repositories"][CONSUMER]["records"][str(recent_id)]["judge_version"])
         self.assertNotIn("extra_legacy_field", saved["repositories"][CONSUMER]["records"][str(recent_id)])
         # Older run (45 days old) was NOT re-fetched and kept judge_version=0.
         self.assertEqual(0, saved["repositories"][CONSUMER]["records"]["500"]["judge_version"])
@@ -1464,7 +1717,7 @@ class MeasurementBudgetsRateLimitsAndCapSplitTests(MeasurementFixture):
             "--workers",
             "1",
             "--request-budget",
-            "4",
+            "5",
         )
         self.assertEqual(0, first.status, first.stderr)
         self.assertTrue(store_path.is_file())
@@ -1682,6 +1935,144 @@ class MeasurementBudgetsRateLimitsAndCapSplitTests(MeasurementFixture):
         self.assertEqual(1, len(self.management.issues), [i["title"] for i in self.management.issues])
         self.assertIn(OTHER, self.management.issues[0]["title"])
         self.assertIn("No ci.yml workflow", self.management.issues[0]["title"])
+
+
+class MeasurementRedDefaultBranchTests(MeasurementFixture):
+    FIRST, SECOND, THIRD = "a" * 40, "b" * 40, "c" * 40
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.consumer = self.stand_in.repository(CONSUMER)
+        self.minute = 0
+
+    def landing(self, commit: str, verdict: str | None, **fields) -> int:
+        """A run on the default branch, each started after the one before it; ``verdict`` None is a run that goes on."""
+        self.minute += 1
+        started = f"2026-04-01T08:{self.minute:02d}:00Z"
+        if verdict is None:
+            state = {"status": "in_progress", "conclusion": None, "verdict_job_name": None}
+        else:
+            state = {"conclusion": verdict, "verdict_conclusion": verdict, "verdict_completed_at": started.replace("T08", "T09"),
+                     "extra_jobs": [{"name": "ci / custom", "status": "completed", "conclusion": verdict, "completed_at": started}]}
+        return self.consumer.add_run(started, **{"event": "push", "head_sha": commit, **state, **fields})
+
+    def dispatched(self, commit: str, verdict: str | None, tip: str, **fields) -> int:
+        """A dispatch run for ``commit``, started while ``tip`` was the newest commit."""
+        return self.landing(tip, verdict, event="repository_dispatch", display_title=f"dependabot-merged {commit}", **fields)
+
+    def measure(self) -> list[dict]:
+        """The open issues about a red default branch after a measurement."""
+        outcome = self.run_measurement("measure", "--own-repository", MANAGEMENT)
+        self.assertEqual(0, outcome.status, outcome.stderr)
+        return [issue for issue in self.management.issues if issue["state"] == "open" and "red-default-branch:" in issue["body"]]
+
+    def test_a_red_default_branch_has_one_issue_until_a_newer_commit_is_green(self) -> None:
+        run = self.landing(self.FIRST, "failure")
+        issue, = self.measure()
+        for named in (CONSUMER, self.FIRST, f"/actions/runs/{run}", "ci / custom"):
+            self.assertIn(named, issue["body"])
+        self.landing(self.SECOND, "failure")
+        self.assertEqual([issue], self.measure())
+        self.landing(self.THIRD, None)
+        self.assertEqual([issue], self.measure())
+        self.landing(self.THIRD, "success")
+        self.assertEqual([], self.measure())
+        self.assertEqual("closed", issue["state"])
+
+    def test_a_green_later_attempt_of_the_red_run_closes_the_issue(self) -> None:
+        run = self.landing(self.FIRST, "failure")
+        self.assertEqual(1, len(self.measure()))
+        for job in self.consumer.jobs[run]:
+            job["conclusion"] = "success"
+        self.consumer.runs[-1]["conclusion"] = "success"
+        self.assertEqual([], self.measure())
+
+    def test_the_newest_commit_with_a_finished_verdict_decides(self) -> None:
+        first, second, third = self.FIRST, self.SECOND, self.THIRD
+        late, early = {"verdict_completed_at": "2026-04-01T11:00:00Z"}, {"verdict_completed_at": "2026-04-01T09:00:00Z"}
+        table = {
+            "green, and an older commit's red run finished last": (False, lambda: (
+                self.landing(first, "failure", **late), self.landing(second, "success", **early))),
+            "red, and an older commit's green run finished last": (True, lambda: (
+                self.landing(first, "success", **late), self.landing(second, "failure", **early))),
+            "a newer commit whose run goes on": (True, lambda: (self.landing(first, "failure"), self.landing(second, None))),
+            "a cancelled run": (True, lambda: (self.landing(first, "failure"), self.landing(second, "success", conclusion="cancelled"))),
+            "a red cancelled run": (False, lambda: (self.landing(first, "success"), self.landing(second, "failure", conclusion="cancelled"))),
+            "a full recording": (False, lambda: (self.landing(first, "success"), self.landing(second, "failure", event="schedule"))),
+            "a pull request from a branch of the same name": (False, lambda: (
+                self.landing(first, "success"), self.landing(second, "failure", event="pull_request"))),
+            "a dispatch run without a commit": (False, lambda: (
+                self.landing(first, "success"),
+                self.landing(second, "failure", event="repository_dispatch", display_title="dependabot-merged"))),
+            "a dispatch run on the commit in its title": (True, lambda: (
+                self.landing(first, "success"), self.dispatched(second, "failure", tip=second))),
+            "a red dispatch run for an older commit, started after the newest landed": (False, lambda: (
+                self.landing(second, "success"), self.dispatched(first, "failure", tip=second))),
+            "a green dispatch run for an older commit, started after the newest landed": (True, lambda: (
+                self.landing(second, "failure"), self.dispatched(first, "success", tip=second))),
+            "a dispatch run for a commit between two others": (True, lambda: (
+                self.landing(first, "success"), self.landing(third, None), self.dispatched(second, "failure", tip=third))),
+            "a newer run of the same commit": (False, lambda: (
+                self.dispatched(first, "failure", tip=first), self.dispatched(first, "success", tip=first))),
+            "a newer commit whose run gave no verdict": (True, lambda: (
+                self.landing(first, "failure"), self.landing(second, "failure", verdict_conclusion="skipped"))),
+        }
+        for name, (red, runs) in table.items():
+            with self.subTest(name):
+                self.consumer.runs.clear()
+                self.management.issues.clear()
+                runs()
+                self.assertEqual(red, len(self.measure()) == 1)
+
+    def test_an_answer_that_shows_no_verdict_leaves_the_issue_open(self) -> None:
+        self.landing(self.FIRST, "failure")
+        self.assertEqual(1, len(self.measure()))
+        run = self.landing(self.SECOND, "success")
+        with mock.patch.dict(self.consumer.jobs, {run: []}):
+            self.assertEqual(1, len(self.measure()))
+        with mock.patch.object(self.consumer, "runs", []):
+            self.assertEqual(1, len(self.measure()))
+        self.assertEqual([], self.measure())
+
+    def test_a_failed_request_for_the_verdict_keeps_the_listing_and_leaves_the_issue_as_it_is(self) -> None:
+        self.landing(self.FIRST, "failure")
+        issue, = self.measure()
+        self.landing(self.SECOND, "success")
+
+        def refuse(method: str, path: str, query: dict[str, str]) -> tuple[int, str, bytes, dict[str, str]] | None:
+            return (500, "application/json", b"{}", {}) if path.endswith("/runs") and "branch" in query else None
+
+        store = self.directory / "store.json"
+        with mock.patch.object(self.stand_in, "on_request", refuse):
+            outcome = self.run_measurement("measure", "--own-repository", MANAGEMENT, "--store-out", str(store))
+        self.assertEqual((0, "open"), (outcome.status, issue["state"]), outcome.stderr)
+        self.assertEqual(2, len(json.loads(store.read_text(encoding="utf-8"))["repositories"][CONSUMER]["records"]))
+        self.assertTrue(outcome.report["repositories"][CONSUMER]["coverage"]["complete"])
+        self.assertRegex(outcome.stderr, f"{CONSUMER}: .*500")
+        self.assertEqual([], self.measure())
+
+    def test_only_a_red_default_branch_opens_an_issue_again_within_the_cooldown(self) -> None:
+        def open_issues(key: str) -> int:
+            return sum(issue["state"] == "open" and f"measurement-finding: {key} " in issue["body"] for issue in self.management.issues)
+
+        red, slow = f"red-default-branch:{CONSUMER}", f"miss:{CONSUMER}:within-3m"
+        self.landing(self.FIRST, "failure")
+        self.measure()
+        self.assertEqual({red: 1, slow: 1}, {key: open_issues(key) for key in (red, slow)})
+        for issue in self.management.issues:
+            issue.update(state="closed", closed_at="2026-03-31T12:00:00Z", updated_at="2026-03-31T12:00:00Z")
+        self.landing(self.SECOND, "failure")
+        for measurement in ("the first after the closure", "the next"):
+            self.measure()
+            for key, count in {red: 1, slow: 0}.items():
+                with self.subTest(measurement, key=key):
+                    self.assertEqual(count, open_issues(key))
+
+    def test_a_removed_repository_closes_the_issue(self) -> None:
+        self.landing(self.FIRST, "failure")
+        self.assertEqual(1, len(self.measure()))
+        self.stand_in.installed.remove(CONSUMER)
+        self.assertEqual([], self.measure())
 
 
 class MeasurementCooldownReportAndProgressTests(MeasurementFixture):

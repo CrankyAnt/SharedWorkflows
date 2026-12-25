@@ -6,7 +6,6 @@ from __future__ import annotations
 import http.server
 import json
 import subprocess
-import threading
 import time
 import unittest
 from pathlib import Path
@@ -14,6 +13,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from tests import temporary_support
 from tests.publication_fixtures import PublicationFixture, REPOSITORY_ROOT
+from tests.stand_in_server import StandInServer
 
 CHECKER = REPOSITORY_ROOT / "actions" / "publication-checks" / "check-references.cjs"
 OWNER = "example-owner"
@@ -70,16 +70,14 @@ class PublicRepositoryList:
             def log_message(self, *arguments) -> None:
                 pass
 
-        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.server = StandInServer(Handler)
+        self.url = self.server.url
 
     def requests_of(self, path: str) -> list[tuple[str, dict[str, str]]]:
         return [(requested, headers) for requested, headers in self.requests if urlsplit(requested).path == path]
 
     def close(self) -> None:
-        self.server.shutdown()
-        self.server.server_close()
+        self.server.close()
 
 
 class PublicationReferenceTests(PublicationFixture):

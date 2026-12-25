@@ -17,6 +17,7 @@ from tests.ci_policy_support import REPOSITORY_ROOT, read_workflow
 
 FULL_RECORDING = REPOSITORY_ROOT / ".github" / "workflows" / "automation.yml"
 CLOSE = "full-recording-close"
+STORE_STEP = "Add the passes of the recording to the default-branch record"
 APPLY_STEP = "Join the results, apply the removals and write the duration estimates"
 RECORDING_PART = REPOSITORY_ROOT / "actions" / "recording"
 SELECTION_PART = REPOSITORY_ROOT / "actions" / "suite-selection"
@@ -35,8 +36,11 @@ FILES = {"tests/one.py": "", "tests/two.py": "", "tests/w.py": "", "data/one.txt
          ".github/workflows/validate.yml": "name: Validate\non: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: python3 -m unittest\n"}
 
 
+DIGESTS = {"platform:linux": "b" * 64}
+
+
 def clean(suite: str, entry: str, paths: list[str]) -> dict:
-    return {"suite": suite, "entry": entry, "job": "shard-1", "exit_code": 0, "skipped": 0, "seconds": 1.0,
+    return {"suite": suite, "entry": entry, "job": "linux-shard-1", "exit_code": 0, "skipped": 0, "seconds": 1.0, "additions": False,
             "reads": {"paths": paths, "existence_reads": [], "directory_memberships": []}}
 
 
@@ -77,7 +81,7 @@ class ClosingRunTests(unittest.TestCase):
         self.b = self.git(seed, "rev-parse", "HEAD")
         self.git(seed, "push", "-q", "origin", "main")
         self.runner_temp = self.base / "temp"
-        self.downloaded({"full-recording-shard-1": RESULTS})
+        self.downloaded({"full-recording-linux-shard-1": RESULTS})
         self.summary = self.base / "summary.md"
 
     def downloaded(self, documents: dict[str, dict]) -> None:
@@ -111,6 +115,7 @@ class ClosingRunTests(unittest.TestCase):
         values = {"steps.recording.outputs.path": str(RECORDING_PART), "steps.selection.outputs.path": str(selection),
                   "github.sha": self.a, "runner.temp": str(self.runner_temp), "steps.app-token.outputs.token": "app-token",
                   "needs.full-recording.outputs.suites": "tests/suites.json", "needs.full-recording.outputs.validation-workflow": ".github/workflows/validate.yml",
+                  "needs.full-recording.outputs.shared-digests": json.dumps(DIGESTS),
                   "needs.full-recording.outputs.shards": shards, "needs.full-recording.outputs.windows": windows}
         environment = {**os.environ, "GITHUB_SERVER_URL": "https://github.example", "GITHUB_REPOSITORY": "owner/repository",
                        "GITHUB_RUN_ID": "9", "GITHUB_STEP_SUMMARY": str(self.summary), "GITHUB_OUTPUT": str(self.base / "output"),
@@ -151,6 +156,37 @@ class ClosingRunTests(unittest.TestCase):
         self.assertEqual(self.b, self.git(work, "rev-parse", f"{pushed}^"), "the review commit's parent is the moved tip B")
         self.assertEqual(["tests/suites.json"], self.git(work, "diff", "--name-only", self.b, pushed).splitlines())
 
+    def test_the_stored_passes_are_those_that_the_selection_takes_over_on_the_recorded_tree(self) -> None:
+        record = self.runner_temp / "default-branch-record" / "record.json"
+        record.parent.mkdir()
+        landing = {"version": 3, "run_id": 5, "commit": self.b, "tree": self.b, "digests": {"platform:linux": "a" * 64}, "passed": {"c" * 64: 5},
+                   "passed_on_tree": {}, "ignore_rules": []}
+        record.write_text(json.dumps(landing), encoding="utf-8")
+        work = self.checkout("main")
+        self.run_step(STORE_STEP, work)
+        self.assertEqual(("stored=true\n", ""), ((self.base / "output").read_text(encoding="utf-8"), self.git(work, "status", "--porcelain")))
+        stored = json.loads(record.read_text(encoding="utf-8"))
+        self.assertEqual(landing | {"passed": None, "ignore_rules": None}, stored | {"passed": None, "ignore_rules": None})
+        recorded = {key: run for key, run in stored["passed"].items() if key not in landing["passed"]}
+        self.assertEqual([9, 9, 9], list(recorded.values()))
+        shared, outputs = self.base / "shared.json", self.base / "select"
+        shared.write_text(json.dumps({"digests": DIGESTS, "previous": None, "reason": "fixture", "run": None}), encoding="utf-8")
+        self.assertEqual(recorded, self.taken_over(self.a, shared, record, outputs))
+        self.assertEqual(2, len(self.taken_over(self.b, shared, record, outputs)), "the tip changed what one of the three entry files reads")
+
+    def taken_over(self, commit: str, shared: Path, record: Path, outputs: Path) -> dict[str, int]:
+        """The passes that a selection of every unit at ``commit`` takes over from the default-branch record."""
+        tree = self.base / f"tree-{commit}"
+        if not tree.exists():
+            self.git(self.base, "clone", "-q", str(self.origin), str(tree))
+            self.git(tree, "checkout", "-q", "--detach", commit)
+        outputs.unlink(missing_ok=True)
+        subprocess.run([sys.executable, str(SELECTION_PART / "suite_selection.py"), "select", "--root", ".", "--suites", "tests/suites.json",
+                        "--base", commit, "--head", commit, "--workflow", ".github/workflows/validate.yml", "--shared-lookup", str(shared),
+                        "--default-record", str(record), "--json-output", str(outputs)], cwd=tree, capture_output=True, text=True, check=True)
+        lines = dict(line.split("=", 1) for line in outputs.read_text(encoding="utf-8").splitlines())
+        return json.loads(lines["reused"])
+
     def test_a_failed_selection_removes_no_stored_read_of_the_moved_tip(self) -> None:
         work = self.checkout("main")
         before = self.stored(work)
@@ -181,9 +217,9 @@ class ClosingRunTests(unittest.TestCase):
 
     def test_the_results_of_several_artifacts_are_each_applied(self) -> None:
         # Two results, each in the folder of its artifact: the shard's holds the suite per-entry, the other's whole.
-        shard2_entry = {**RESULTS["entries"][2], "job": "shard-2"}
-        self.downloaded({"full-recording-shard-1": {**RESULTS, "entries": RESULTS["entries"][:2]},
-                         "full-recording-shard-2": {**RESULTS, "entries": [shard2_entry]}})
+        shard2_entry = {**RESULTS["entries"][2], "job": "linux-shard-2"}
+        self.downloaded({"full-recording-linux-shard-1": {**RESULTS, "entries": RESULTS["entries"][:2]},
+                         "full-recording-linux-shard-2": {**RESULTS, "entries": [shard2_entry]}})
         work = self.checkout(self.a)
         shards = json.dumps([{"shard": 1, "entries": [{"suite": "per-entry", "entry": "tests/one.py"}]},
                              {"shard": 2, "entries": [{"suite": "whole", "entry": "tests/w.py"}]}])
@@ -198,8 +234,8 @@ class ClosingRunTests(unittest.TestCase):
         ran = self.start_step(APPLY_STEP, work, shards=shards)
         self.assertNotEqual(0, ran.returncode)
         self.assertIn("::error::", ran.stdout)
-        self.assertIn("shard-2", ran.stdout + ran.stderr)
-        self.assertIn("shard-2", self.summary.read_text(encoding="utf-8"))
+        self.assertIn("linux-shard-2", ran.stdout + ran.stderr)
+        self.assertIn("linux-shard-2", self.summary.read_text(encoding="utf-8"))
         self.assertEqual("", self.git(work, "status", "--porcelain"))
 
     def test_a_download_folder_without_a_result_fails_visibly_and_changes_nothing(self) -> None:

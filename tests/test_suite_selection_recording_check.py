@@ -582,7 +582,7 @@ class VforkChildWorkingDirectoryTests(unittest.TestCase):
         recording = load_recording()
         trace = Path(self.enterContext(temporary_support.Directory())) / "build.strace"
         trace.write_text("".join(lines), encoding="utf-8")
-        return recording.parse_trace(trace, (self.CHECKOUT, self.BASE), self.CHECKOUT)
+        return recording.platform_recording(etw=False).parse_trace(trace, (self.CHECKOUT, self.BASE), self.CHECKOUT)
 
     def child_first(self, lines: list[str]) -> list[str]:
         """``lines`` with each vfork child's return of its execve written before its parent's clone return."""
@@ -1052,7 +1052,8 @@ class EntryTimeoutTests(unittest.TestCase):
 
     def test_process_elapsed_seconds_measures_from_process_start(self) -> None:
         recording = load_recording()
-        elapsed = recording.process_elapsed_seconds()
+        platform = recording.platform_recording(etw=sys.platform == "win32")
+        elapsed = platform.process_elapsed_seconds()
         self.assertIsNotNone(elapsed)
         assert elapsed is not None
         self.assertGreaterEqual(elapsed, 0.0)
@@ -1062,7 +1063,7 @@ class EntryTimeoutTests(unittest.TestCase):
             "--suites", str(self.fixture.root / "suites.json"), "--root", str(self.fixture.root),
             "--suite", "unit", "--timeout", "30", "--", sys.executable, str(self.fixture.root / "tests/fast.py"),
         ]
-        with mock.patch.object(recording, "process_elapsed_seconds", return_value=0.25), mock.patch("sys.stdout"):
+        with mock.patch.object(platform, "process_elapsed_seconds", return_value=0.25), mock.patch("sys.stdout"):
             code = recording.main(options_args, include_process_startup=True)
         self.assertEqual(0, code)
         records = [json.loads(path.read_text(encoding="utf-8")) for path in (self.fixture.output / "units").glob("*.json")]

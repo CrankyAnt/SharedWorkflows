@@ -9,6 +9,7 @@ import shutil
 import stat
 import struct
 import subprocess
+import sys
 import unittest
 import warnings
 import zlib
@@ -16,10 +17,10 @@ from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 from tests import temporary_support
-from tests.pipeline_fixtures import PART_FOLDER  # noqa: F401 (adds the part folder to the module path)
 from tests.test_pipeline_fs25_testrunner import TestRunnerFixture
 
-import local_submission  # noqa: E402 (tests.pipeline_fixtures puts the part folder on the module path)
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "actions" / "pipeline"))
+import local_submission  # noqa: E402
 
 
 class NonSeekableOutput(io.BytesIO):

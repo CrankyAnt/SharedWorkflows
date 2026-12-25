@@ -58,10 +58,9 @@ class SelectionReadsTheWorkflowTests(unittest.TestCase):
             unit_doc = json.loads((Path(directory) / "unit-decisions.json").read_text(encoding="utf-8"))
             self.assertIsInstance(unit_doc["run"], bool)
             self.assertIsInstance(unit_doc["units"], dict)
-            self.assertTrue(unit_doc["units"], "unit-decisions names every selected or skipped unit with its reason")
+            self.assertTrue(unit_doc["units"], "unit-decisions names every selected or skipped unit with its causes or its reason")
             for decision in unit_doc["units"].values():
-                self.assertIsInstance(decision["run"], bool)
-                self.assertIsInstance(decision["reason"], str)
+                self.assertTrue(decision["causes"] if decision["run"] else decision["reason"], decision)
 
 class SharedWorkflowTests(unittest.TestCase):
     def test_the_legacy_suite_workflows_and_verdict_command_are_retired(self) -> None:

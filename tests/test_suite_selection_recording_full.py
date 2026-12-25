@@ -112,6 +112,14 @@ class FullRecordingTests(unittest.TestCase):
         self.assertIn("kept the list of tests/plain.py: its test runner reports no skip count", applied.stdout)
         self.assertNotIn("tests/ok.py", applied.stdout)
 
+    def test_each_result_says_whether_the_entry_file_read_outside_its_stored_lists(self) -> None:
+        fixture = self.fixture()
+        for stored, expected in (("without their reads", True), ("with the applied reads", False)):
+            with self.subTest(lists=stored):
+                self.assertEqual(0, fixture.record(ENTRIES, full=True).returncode)
+                self.assertEqual(dict.fromkeys(ENTRIES, expected), {item["entry"]: item["additions"] for item in fixture.full_result()["entries"]})
+                self.assertEqual(0, fixture.apply(fixture.output / "full-recording.json").returncode)
+
     def test_the_full_recording_stores_a_list_per_matched_file_of_a_glob_suite_and_keeps_the_pattern(self) -> None:
         # tests/ok.py has a stored list; the pattern matches the two other files, which have none; tests/gone.py is no file.
         fixture = RUNNERS.fixture(self.addCleanup, [suite("glob", ["tests/*.py"], entry_selection=True, paths=["tests/ok.py", STALE],

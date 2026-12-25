@@ -697,7 +697,7 @@ class StoredStraceClassificationTests(ClassificationRules, unittest.TestCase):
         recording = load_recording()
         path = f"{self.fixture.root}/{relative}"
         return any(event.kind in ("absent", "exec-absent") and event.path == path for trace in (self.fixture.output / "traces").iterdir()
-                   for event in recording.parse_trace(trace, (str(self.fixture.base),), str(self.fixture.root)))
+                   for event in recording.platform_recording(etw=False).parse_trace(trace, (str(self.fixture.base),), str(self.fixture.root)))
 
     def holds_call(self, relative: str) -> bool:
         """Whether the stored recording holds a call on the checkout path ``relative``."""
@@ -977,7 +977,7 @@ class StatOnlyClassificationTests(unittest.TestCase):
             f'100 openat(AT_FDCWD<{self.ROOT}>, "pipe_read", O_RDONLY) = 5<pipe:[12345]>\n',
             encoding="utf-8",
         )
-        events = recording.parse_trace(trace, (self.ROOT,), self.ROOT)
+        events = recording.platform_recording(etw=False).parse_trace(trace, (self.ROOT,), self.ROOT)
         reads = [(event.kind, event.path) for event in events]
         self.assertEqual([
             ("read", f"{self.ROOT}/link.txt"),
@@ -995,7 +995,7 @@ class StatOnlyClassificationTests(unittest.TestCase):
             f'100 openat(AT_FDCWD<{self.ROOT}>, "trunc.txt", O_RDWR|O_TRUNC) = 5<{self.ROOT}/trunc.txt>\n',
             encoding="utf-8",
         )
-        events = recording.parse_trace(trace, (self.ROOT,), self.ROOT)
+        events = recording.platform_recording(etw=False).parse_trace(trace, (self.ROOT,), self.ROOT)
         self.assertEqual([
             ("write", f"{self.ROOT}/out.txt"),
             ("write", f"{self.ROOT}/data/keep.txt"),
@@ -1267,7 +1267,7 @@ class GitAttributionTests(unittest.TestCase):
                          self.git_reads(("git", "show", "HEAD~1:old_dir")).paths)
 
     def test_windows_attached_drive_options_resolve_paths(self) -> None:
-        converted = self.recording.windows_arguments(
+        converted = self.recording.platform_recording(etw=True).windows_arguments(
             ["git", "-CD:\\checkout\\src", "--work-tree=D:\\checkout", "diff", "--", "sub/mod.py"]
         )
         self.assertEqual(["git", "-C/D:/checkout/src", "--work-tree=/D:/checkout", "diff", "--", "sub/mod.py"], converted)

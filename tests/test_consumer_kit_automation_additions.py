@@ -266,7 +266,7 @@ class ApplyAdditionsSteps(unittest.TestCase):
         write(self.fixtures / (path.replace("/", "_") + ".json"), json.dumps(document))
 
     def given_run(self, *, event: str = "pull_request", head_repository: str | None = REPOSITORY, pull_requests: list[dict] | None = None,
-                  artifacts: tuple[str, ...] = ("recording-additions-shard-1",), expired: bool = False, message: str = "feat: adopt\n\nbody") -> None:
+                  artifacts: tuple[str, ...] = ("recording-additions-linux-shard-1",), expired: bool = False, message: str = "feat: adopt\n\nbody") -> None:
         self.api(f"repos/{REPOSITORY}/actions/runs/{RUN_ID}", {
             "id": int(RUN_ID), "event": event, "head_branch": HEAD_BRANCH, "head_sha": self.head_sha, "head_commit": {"message": message},
             "head_repository": None if head_repository is None else {"full_name": head_repository},
@@ -348,15 +348,15 @@ class ApplyAdditionsRunTest(ApplyAdditionsSteps):
     # --- the refusals of a start by hand -------------------------------------------------------------------------
 
     def test_a_pull_request_run_with_additions_names_its_head_branch_and_pull_request(self) -> None:
-        self.given_run(artifacts=["recording-additions-shard-1", "suite-results-linux", "recording-additions-windows"])
+        self.given_run(artifacts=["recording-additions-linux-shard-1", "suite-results-linux-shard-1", "recording-additions-windows-shard-1"])
         self.given_open_pull_requests(self.head_sha)
         ran, outputs = self.run_find_step()
         self.assertEqual(0, ran.returncode, ran.stdout + ran.stderr)
         self.assertEqual({"apply": "true", "ref": self.head_sha, "head-branch": HEAD_BRANCH, "head-sha": self.head_sha, "pull-request": "7"}, outputs)
 
     def test_a_run_without_an_additions_artifact_fails_and_names_the_reason(self) -> None:
-        for artifacts, expired in (([], False), (["suite-results-linux"], False), (["recording-entry-times-shard-1"], False),
-                                   (["recording-additions-shard-1"], True)):
+        for artifacts, expired in (([], False), (["suite-results-linux-shard-1"], False), (["recording-entry-times-linux-shard-1"], False),
+                                   (["recording-additions-linux-shard-1"], True)):
             with self.subTest(artifacts=artifacts, expired=expired):
                 self.given_run(artifacts=artifacts, expired=expired)
                 ran, outputs = self.run_find_step()
@@ -412,8 +412,8 @@ class ApplyAdditionsRunTest(ApplyAdditionsSteps):
         self.assertEqual({"apply": "true", "ref": self.head_sha, "head-branch": HEAD_BRANCH, "head-sha": self.head_sha, "pull-request": "7"}, outputs)
 
     def test_a_run_without_additions_artifacts_ends_without_a_commit_and_without_a_comment(self) -> None:
-        for artifacts, expired in (([], False), (["suite-results-linux"], False), (["recording-entry-times-shard-1"], False),
-                                   (["recording-additions-shard-1"], True)):
+        for artifacts, expired in (([], False), (["suite-results-linux-shard-1"], False), (["recording-entry-times-linux-shard-1"], False),
+                                   (["recording-additions-linux-shard-1"], True)):
             with self.subTest(artifacts=artifacts, expired=expired):
                 self.given_run(artifacts=artifacts, expired=expired)
                 self.given_open_pull_requests(self.head_sha)
@@ -530,9 +530,10 @@ class ApplyAdditionsRunTest(ApplyAdditionsSteps):
         self.given_open_pull_requests(self.head_sha)
         durations_only = {"kind": "additions", "suite_list": ".github/suites.json",
                           "suites": [{"suite": "lint", "create": False, "recorded_entries": ["checks/lint.py"], "durations": {"checks/lint.py": 12.5}}]}
-        self.downloaded({"recording-additions-shard-1": additions("unit", "checks/test_a.py", ["lib/data.txt"]),
-                         "recording-entry-times-shard-2": durations_only,
-                         "recording-additions-windows": additions("unit", "checks/test_a.py", ["lib/rules.toml"])})
+        self.downloaded({"recording-additions-linux-shard-1": additions("unit", "checks/test_a.py", ["lib/data.txt"]),
+                         "recording-entry-times-linux-shard-2": durations_only,
+                         "recording-additions-windows-shard-1": additions("unit", "checks/test_a.py", ["lib/rules.toml"]),
+                         "recording-additions-windows-shard-2": additions("lint", "checks/lint.py", ["lib/rules.toml"])})
         self.assertEqual({"changed": "true"}, self.apply(work))
         ran, _ = self.run_step("Check the changed files", work)
         self.assertEqual(0, ran.returncode, ran.stderr)
@@ -542,7 +543,7 @@ class ApplyAdditionsRunTest(ApplyAdditionsSteps):
         changed = subprocess.run(["git", "-C", str(remote), "diff", "--name-only", HEAD_BRANCH, PROPOSAL], capture_output=True, text=True, check=True)
         self.assertEqual(".github/suites.json\n", changed.stdout)
         proposed = json.loads(git(remote, "show", f"{PROPOSAL}:.github/suites.json"))
-        self.assertEqual({"unit": ["checks/test_a.py", "lib/data.txt", "lib/rules.toml"], "lint": ["checks/lint.py"]},
+        self.assertEqual({"unit": ["checks/test_a.py", "lib/data.txt", "lib/rules.toml"], "lint": ["checks/lint.py", "lib/rules.toml"]},
                          {item["name"]: item["paths"] for item in proposed["suites"]})
         self.assertEqual({"lint": {"checks/lint.py": 12.5}},
                          {item["name"]: item["entry_durations"] for item in proposed["suites"] if "entry_durations" in item})
@@ -560,7 +561,7 @@ class ApplyAdditionsRunTest(ApplyAdditionsSteps):
     def test_the_additions_of_a_run_with_one_artifact_are_applied_and_proposed_onto_the_head_branch(self) -> None:
         remote, work = self.consumer(suite_list())
         self.given_open_pull_requests(self.head_sha)
-        self.downloaded({"recording-additions-shard-1": additions("unit", "checks/test_a.py", ["lib/data.txt"])})
+        self.downloaded({"recording-additions-linux-shard-1": additions("unit", "checks/test_a.py", ["lib/data.txt"])})
         self.assertEqual([self.runner_temp / "additions" / "additions.json"], list((self.runner_temp / "additions").iterdir()))
         self.assertEqual({"changed": "true"}, self.apply(work))
         for key in ("Check the changed files", "Commit the applied additions", "Push the proposal branch",
@@ -580,7 +581,7 @@ class ApplyAdditionsRunTest(ApplyAdditionsSteps):
                     temporary_support.remove_tree(self.base / folder)
                 remote, work = self.consumer(suite_list())
                 self.given_open_pull_requests(self.head_sha)
-                self.downloaded({"recording-additions-shard-1": additions("unit", "checks/test_a.py", ["lib/data.txt"])})
+                self.downloaded({"recording-additions-linux-shard-1": additions("unit", "checks/test_a.py", ["lib/data.txt"])})
                 self.apply(work)
                 ran, _ = self.run_step("Commit the applied additions", work, outputs=self.run_outputs())
                 self.assertEqual(0, ran.returncode, ran.stderr)
@@ -600,8 +601,8 @@ class ApplyAdditionsRunTest(ApplyAdditionsSteps):
         remote, work = self.consumer(suite_list())
         before = self.head_sha
         self.given_open_pull_requests(before)
-        self.downloaded({"recording-additions-shard-1": additions("unit", "checks/test_a.py", ["lib/data.txt"]),
-                         "recording-additions-windows": additions("lint", "checks/lint.py", ["lib/rules.toml"])})
+        self.downloaded({"recording-additions-linux-shard-1": additions("unit", "checks/test_a.py", ["lib/data.txt"]),
+                         "recording-additions-windows-shard-1": additions("lint", "checks/lint.py", ["lib/rules.toml"])})
         self.assertEqual({"changed": "true"}, self.apply(work, "workflow_run"))
         for key in ("Check the changed files", "Commit the applied additions", "Push the applied additions to the pull request's branch"):
             ran, _ = self.run_step(key, work, event="workflow_run", outputs=self.run_outputs())
@@ -626,7 +627,7 @@ class ApplyAdditionsRunTest(ApplyAdditionsSteps):
                 remote, work = self.consumer(suite_list())
                 before = self.head_sha
                 self.given_open_pull_requests(before)
-                self.downloaded({"recording-additions-shard-1": additions("unit", "checks/test_a.py", ["lib/data.txt"])})
+                self.downloaded({"recording-additions-linux-shard-1": additions("unit", "checks/test_a.py", ["lib/data.txt"])})
                 self.apply(work, "workflow_run")
                 ran, _ = self.run_step("Commit the applied additions", work, event="workflow_run", outputs=self.run_outputs())
                 self.assertEqual(0, ran.returncode, ran.stderr)
@@ -654,7 +655,7 @@ class ApplyAdditionsRunTest(ApplyAdditionsSteps):
         _, work = self.consumer(suite_list())
         self.given_open_pull_requests(self.head_sha)
         subprocess.run(["git", "-C", str(work), "remote", "set-url", "--push", "origin", str(self.base / "missing.git")], check=True)
-        self.downloaded({"recording-additions-shard-1": additions("unit", "checks/test_a.py", ["lib/data.txt"])})
+        self.downloaded({"recording-additions-linux-shard-1": additions("unit", "checks/test_a.py", ["lib/data.txt"])})
         self.apply(work, "workflow_run")
         self.run_step("Commit the applied additions", work, event="workflow_run", outputs=self.run_outputs())
         ran, _ = self.run_step("Push the applied additions to the pull request's branch", work, event="workflow_run", outputs=self.run_outputs())
@@ -663,7 +664,7 @@ class ApplyAdditionsRunTest(ApplyAdditionsSteps):
 
     def test_a_change_to_any_file_beside_the_suite_list_fails_the_check_before_the_token(self) -> None:
         _, work = self.consumer(suite_list())
-        self.downloaded({"recording-additions-shard-1": additions("unit", "checks/test_a.py", ["lib/data.txt"])})
+        self.downloaded({"recording-additions-linux-shard-1": additions("unit", "checks/test_a.py", ["lib/data.txt"])})
         self.apply(work, "workflow_run")
         write(work / "checks" / "lint.py", "changed\n")
         ran, _ = self.run_step("Check the changed files", work, event="workflow_run")
@@ -672,7 +673,7 @@ class ApplyAdditionsRunTest(ApplyAdditionsSteps):
 
     def test_a_download_folder_without_an_additions_file_fails_with_the_cannot_read_error(self) -> None:
         _, work = self.consumer(suite_list())
-        for layout in ([], ["recording-additions-shard-1/other.json"]):
+        for layout in ([], ["recording-additions-linux-shard-1/other.json"]):
             with self.subTest(layout=layout):
                 temporary_support.remove_tree(self.runner_temp / "additions")
                 (self.runner_temp / "additions").mkdir()
@@ -687,7 +688,7 @@ class ApplyAdditionsRunTest(ApplyAdditionsSteps):
         _, work = self.consumer(suite_list())
         document = additions("unit", "checks/test_a.py", ["lib/data.txt"])
         document["suites"][0]["reads"]["paths"] = "lib/data.txt"
-        self.downloaded({"recording-additions-shard-1": document})
+        self.downloaded({"recording-additions-linux-shard-1": document})
         ran = self.run_apply_step(work, "workflow_run")
         self.assertNotEqual(0, ran.returncode)
         self.assertIn("is no valid additions document: suites[0].reads: paths is no list of strings", ran.stderr)
@@ -705,7 +706,7 @@ class ApplyAdditionsRunTest(ApplyAdditionsSteps):
 
     def test_additions_that_change_nothing_open_no_pull_request_and_the_summary_says_so(self) -> None:
         _, work = self.consumer(suite_list(["checks/lint.py", "lib/rules.toml"]))
-        self.downloaded({"recording-additions-shard-1": additions("lint", "checks/lint.py", ["lib/rules.toml"])})
+        self.downloaded({"recording-additions-linux-shard-1": additions("lint", "checks/lint.py", ["lib/rules.toml"])})
         self.assertEqual({"changed": "false"}, self.apply(work))
         self.assertIn(f"Applying the additions of run {RUN_ID} changes nothing in the suite list; no pull request opens.",
                       self.summary.read_text(encoding="utf-8"))
@@ -713,7 +714,7 @@ class ApplyAdditionsRunTest(ApplyAdditionsSteps):
 
     def test_on_the_automatic_route_additions_that_change_nothing_commit_nothing_and_comment_once(self) -> None:
         _, work = self.consumer(suite_list(["checks/lint.py", "lib/rules.toml"]))
-        self.downloaded({"recording-additions-shard-1": additions("lint", "checks/lint.py", ["lib/rules.toml"])})
+        self.downloaded({"recording-additions-linux-shard-1": additions("lint", "checks/lint.py", ["lib/rules.toml"])})
         self.assertEqual({"changed": "false"}, self.apply(work, "workflow_run"))
         self.assertIn(f"Applying the additions of run {RUN_ID} changes nothing in the suite list; nothing is committed.",
                       self.summary.read_text(encoding="utf-8"))
@@ -745,7 +746,7 @@ class AutomaticRoutesSteps(ApplyAdditionsSteps):
             "id": int(RUN_ID), "event": "pull_request", "head_branch": self.branch, "head_sha": self.head_sha, "head_commit": {"message": message},
             "head_repository": {"full_name": REPOSITORY}, "pull_requests": [{"number": 9}]})
         self.api(f"repos/{REPOSITORY}/actions/runs/{RUN_ID}/artifacts",
-                 {"total_count": 1, "artifacts": [{"name": "recording-additions-shard-1", "expired": False}]})
+                 {"total_count": 1, "artifacts": [{"name": "recording-additions-linux-shard-1", "expired": False}]})
         self.message = message
 
     def given_pull_request(self, *, author: str = "dependabot[bot]", files: tuple[str, ...] = SOURCE_CHANGE, head: str | None = None,
@@ -842,7 +843,7 @@ class AutomaticRoutesSteps(ApplyAdditionsSteps):
         root.mkdir()
         (root / "actions").symlink_to(REPOSITORY_ROOT / "actions", target_is_directory=True)
         work = self.clone(root / "pull-request")
-        write(self.runner_temp / "additions" / "recording-additions-shard-1" / "additions.json",
+        write(self.runner_temp / "additions" / "recording-additions-linux-shard-1" / "additions.json",
               json.dumps(additions("unit", "checks/test_a.py", ["lib/data.txt"])))
         write(self.runner_temp / "etw-consumer-build" / "EtwConsumer.dll", "rebuild\n")
         self.api("users/updater[bot]", {"id": 1})

@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import json
+import re
 import unittest
 
-from tests.pipeline_fixtures import CONFIGURATION, SCHEMAS, PipelineFixture
+from tests.pipeline_fixtures import CONFIGURATION, SCHEMAS, PipelineFixture, hygiene_steps, plan_program
 
 
 def plan_output(switched_off: tuple[str, ...] = (), added: tuple[str, ...] = (), compared: bool = True,
@@ -40,7 +41,7 @@ class VerdictTests(PipelineFixture):
         unselected = self.plan()
         self.assertEqual(0, unselected.status, unselected.summary)
         self.assertFalse(unselected.plan["parts"]["fs25-verify"]["run"])
-        self.assertEqual(0, self.verdict(needs(outputs=unselected.outputs, repository_hygiene="success",
+        self.assertEqual(0, self.verdict(needs(outputs=unselected.outputs | {"hygiene-result": "success"}, repository_hygiene="success",
                                                fs25_verify="skipped")).status)
 
     def test_a_failed_or_missing_powershell_job_fails_the_real_plan_s_verdict(self) -> None:
@@ -111,6 +112,82 @@ class VerdictTests(PipelineFixture):
         outcome = self.verdict(needs(plan="failure", outputs=outputs, fixture_floor="success", fixture_test="success"))
         self.assertEqual(1, outcome.status, "a failed light check fails the verdict when every part passed")
         self.assertIn("**Failed.** `plan` ended failure; the light check of relative links in tracked Markdown in `plan` failed.", outcome.summary)
+
+    def test_the_passed_checks_name_what_ran_and_passed_or_took_over_a_pass_and_no_check_that_was_skipped(self) -> None:
+        linters_passed = hygiene_steps(actionlint="success", zizmor="success", reuse="success")
+        every = {"light-coverage": "success", "light-links": "success", "language-steps": '{"python":"run"}'}
+        nothing = {"light-coverage": "skipped", "light-links": "skipped", "language-steps": '{"python":"skip"}'}
+        linters = {"hygiene:actionlint": 12, "hygiene:reuse": 12, "hygiene:zizmor": 12}
+        for label, plan, job, suites, expected in (
+                ("everything passed", every, linters_passed, "success", linters | {"hygiene:markdown": 12, "hygiene:packages": 12, "language:python": 12}),
+                ("nothing that a check reads changed", nothing, hygiene_steps(actionlint="skipped", zizmor="skipped", reuse="skipped"), "skipped", {}),
+                ("failed checks", every | {"light-links": "failure"}, hygiene_steps(actionlint="success", zizmor="failure", reuse="success"), "failure",
+                 {"hygiene:actionlint": 12, "hygiene:packages": 12, "hygiene:reuse": 12}),
+                ("passes taken over", nothing | {"hygiene-taken-over": '{"markdown":7}', "language-steps-taken-over": '{"python":8}'}, {}, "success",
+                 {"hygiene:markdown": 7, "language:python": 8}),
+                ("a check in the planning job", nothing | linters_passed, {}, "skipped", linters),
+                ("no outputs", {}, {}, "skipped", {})):
+            with self.subTest(label):
+                needs_file, output = self.directory / "needs.json", self.directory / "passed-checks.json"
+                needs_file.write_text(json.dumps({"plan": {"result": "success", "outputs": plan}, "repository-hygiene": {"result": "success", "outputs": job},
+                                                  "suite-selection-jobs": {"result": suites, "outputs": {}}}), encoding="utf-8")
+                self.assertEqual(0, plan_program.main(["passed-checks", "--needs", str(needs_file), "--run-id", "12", "--output", str(output)]))
+                self.assertEqual(expected, json.loads(output.read_text(encoding="utf-8")))
+
+    def test_the_verdict_needs_a_pass_of_the_hygiene_checks_from_the_job_that_the_plan_names(self) -> None:
+        def in_plan(result: str, **outputs: str) -> dict:
+            return needs(plan=result, outputs=planned("plan") | outputs, repository_hygiene="skipped")
+
+        def beside(result: str | None, **steps: str) -> dict:
+            context = needs(outputs=planned("repository-hygiene"))
+            return context if result is None else context | {"repository-hygiene": {"result": result, "outputs": hygiene_steps(**steps)}}
+
+        def planned(job: str) -> dict:
+            return plan_output(parts={"repository-hygiene": {"run": True, "reason": "always runs", "config": {}, "job": job}})
+
+        failed = {"hygiene-result": "failure", **hygiene_steps(actionlint="failure", zizmor="success", gitleaks="failure")}
+        named = ("actionlint", "gitleaks", "repository-hygiene")
+        for case, context, failures in (
+                ("passed in plan", in_plan("success", **{"hygiene-result": "success"}), ()),
+                ("passed beside", beside("success", gitleaks="success"), ()),
+                ("failed in plan", in_plan("failure", **failed), ("plan", *named)),
+                ("failed beside", beside("failure", actionlint="failure", gitleaks="failure"), named),
+                ("plan failed before hygiene", in_plan("failure", **{"hygiene-result": "skipped"}), ("plan", "repository-hygiene")),
+                ("plan ran no hygiene", in_plan("success", **{"hygiene-result": "skipped"}), ("repository-hygiene",)),
+                ("plan reported none", in_plan("success"), ("repository-hygiene",)),
+                ("plan timed out", in_plan("cancelled"), ("plan",)),
+                ("the job never reported", beside(None), ("repository-hygiene",)),
+                ("the job was skipped", beside("skipped"), ("repository-hygiene",)),
+                ("the job passed but the plan put hygiene in plan", in_plan("success") | {"repository-hygiene": {"result": "success", "outputs": {}}},
+                 ("repository-hygiene",))):
+            with self.subTest(case):
+                outcome = self.verdict(context)
+                self.assertEqual(1 if failures else 0, outcome.status, outcome.summary)
+                reasons = next((line for line in outcome.summary.splitlines() if line.startswith("**Failed.**")), "")
+                self.assertEqual(failures, tuple(re.findall(r"`([^`]+)`", reasons)))
+
+    def test_only_a_failed_text_check_counts_as_a_text_failure_wherever_hygiene_ran(self) -> None:
+        for job in ("plan", "repository-hygiene"):
+            for case, outcomes, light, text_only in (
+                    ("title", {"title": "failure", "gitleaks": "success"}, "success", True),
+                    ("title and references", {"title": "failure", "gitleaks": "success"}, "failure", True),
+                    ("title and commits", {"title": "failure", "commits": "failure"}, "success", False),
+                    ("title and an installation", {"title": "failure", "install-zizmor": "failure", "zizmor": "skipped"}, "success", False),
+                    ("the credential scan", {"title": "success", "gitleaks": "failure"}, "success", False),
+                    ("no outcomes", {}, "success", False)):
+                with self.subTest(case, job=job):
+                    outputs = plan_output(parts={"repository-hygiene": {"run": True, "reason": "always runs", "config": {}, "job": job}})
+                    outputs["light-pr-references"] = light
+                    steps = hygiene_steps(**outcomes)
+                    context = needs(plan="failure" if job == "plan" or light == "failure" else "success", outputs=outputs)
+                    if job == "plan":
+                        outputs |= {"hygiene-result": "failure", **steps}
+                    context["repository-hygiene"] = {"result": "skipped" if job == "plan" else "failure", "outputs": {} if job == "plan" else steps}
+                    path, output = self.directory / "needs.json", self.directory / "verdict-output"
+                    output.unlink(missing_ok=True)
+                    path.write_text(json.dumps(context), encoding="utf-8")
+                    self.assertEqual(1, self.run_program("verdict", "--needs", str(path), "--github-output", str(output)).status)
+                    self.assertEqual(text_only, output.exists())
 
     def test_a_failed_light_check_in_a_plan_that_gave_no_plan_output_is_named_and_fails_the_verdict(self) -> None:
         outcome = self.verdict(needs(plan="failure", outputs={"plan": "", "light-branch": "failure"}))
@@ -202,8 +279,8 @@ class VerdictTests(PipelineFixture):
             "repository-hygiene": {"run": True, "reason": "always runs", "config": {}},
             "suite-selection": {"run": True, "reason": "switched on", "config": {"suites": "tests/suites.json"}},
         })
-        selected_outputs = {"shards": json.dumps([{"shard": 1, "entries": ["tests/a.py"]}]), "windows": ""}
-        passed = needs(outputs=suite_plan, repository_hygiene="success", suite_selection_jobs="success", suite_selection_results="skipped")
+        selected_outputs = {"shards": json.dumps([{"shard": 1, "entries": ["tests/a.py"]}]), "windows": "[]"}
+        passed = needs(outputs=suite_plan, repository_hygiene="success", suite_selection_jobs="success")
         passed["suite-selection"] = {"result": "success", "outputs": selected_outputs}
         self.assertEqual(0, self.verdict(passed).status)
 
@@ -219,17 +296,17 @@ class VerdictTests(PipelineFixture):
                 self.assertIn(expected, outcome.summary)
 
         missing_jobs = needs(outputs=suite_plan, repository_hygiene="success")
-        missing_jobs["suite-selection"] = {"result": "success", "outputs": {"shards": "[]", "windows": '{"entries":["tests/w.py"]}'}}
+        missing_jobs["suite-selection"] = {"result": "success", "outputs": {"shards": "[]", "windows": '[{"shard":1,"entries":["tests/w.py"]}]'}}
         outcome = self.verdict(missing_jobs)
         self.assertEqual(1, outcome.status)
         self.assertIn("`suite-selection-jobs` never started", outcome.summary)
 
-        none_selected = needs(outputs=suite_plan, repository_hygiene="success", suite_selection_jobs="skipped", suite_selection_results="skipped")
-        none_selected["suite-selection"] = {"result": "success", "outputs": {"shards": "[]", "windows": ""}}
+        none_selected = needs(outputs=suite_plan, repository_hygiene="success", suite_selection_jobs="skipped")
+        none_selected["suite-selection"] = {"result": "success", "outputs": {"shards": "[]", "windows": "[]"}}
         self.assertEqual(0, self.verdict(none_selected).status)
 
         unplanned_jobs_ran = needs(outputs=suite_plan, repository_hygiene="success", suite_selection_jobs="failure")
-        unplanned_jobs_ran["suite-selection"] = {"result": "success", "outputs": {"shards": "[]", "windows": ""}}
+        unplanned_jobs_ran["suite-selection"] = {"result": "success", "outputs": {"shards": "[]", "windows": "[]"}}
         self.assertEqual(0, self.verdict(unplanned_jobs_ran).status)
 
         bad_outputs = needs(outputs=suite_plan, repository_hygiene="success", suite_selection_jobs="skipped")
@@ -244,18 +321,12 @@ class VerdictTests(PipelineFixture):
         self.assertEqual(1, missing_out.status)
         self.assertIn("`suite-selection`", missing_out.summary)
 
-        failed_store = needs(outputs=suite_plan, repository_hygiene="success", suite_selection_jobs="success", suite_selection_results="failure")
-        failed_store["suite-selection"] = {"result": "success", "outputs": selected_outputs}
-        store_out = self.verdict(failed_store)
-        self.assertEqual(1, store_out.status)
-        self.assertIn("`suite-selection-results` ended failure", store_out.summary)
-
         unplanned_selection = plan_output(parts={
             "repository-hygiene": {"run": True, "reason": "always runs", "config": {}},
             "suite-selection": {"run": False, "reason": "switched off", "config": {}},
         })
         ignored = needs(outputs=unplanned_selection, repository_hygiene="success", suite_selection="failure",
-                        suite_selection_jobs="failure", suite_selection_results="failure")
+                        suite_selection_jobs="failure")
         self.assertEqual(0, self.verdict(ignored).status)
 
     def test_suite_selection_inside_plan_evaluates_suite_selection_jobs_from_plan_outputs(self) -> None:
@@ -263,8 +334,8 @@ class VerdictTests(PipelineFixture):
             "repository-hygiene": {"run": True, "reason": "always runs", "config": {}},
             "suite-selection": {"run": True, "reason": "1 Linux shard", "config": {"suites": "tests/suites.json"}},
         })
-        plan_with_shards = {**suite_plan, "shards": json.dumps([{"shard": 1, "entries": ["tests/a.py"]}]), "windows": ""}
-        passed = needs(outputs=plan_with_shards, repository_hygiene="success", suite_selection_jobs="success", suite_selection_results="skipped")
+        plan_with_shards = {**suite_plan, "shards": json.dumps([{"shard": 1, "entries": ["tests/a.py"]}]), "windows": "[]"}
+        passed = needs(outputs=plan_with_shards, repository_hygiene="success", suite_selection_jobs="success")
         outcome = self.verdict(passed)
         self.assertEqual(0, outcome.status, outcome.stdout + outcome.summary)
         self.assertIn("| `suite-selection-jobs` | ran | success | 1 Linux shard |", outcome.summary)
@@ -274,15 +345,15 @@ class VerdictTests(PipelineFixture):
         self.assertEqual(1, failed.status)
         self.assertIn("`suite-selection-jobs` ended skipped", failed.summary)
 
-        identical_plan = plan_output(parts={
+        taken_plan = plan_output(parts={
             "repository-hygiene": {"run": True, "reason": "always runs", "config": {}},
-            "suite-selection": {"run": False, "reused": True, "reason": "the tree equals a passed tested tree", "config": {"suites": "tests/suites.json"}},
+            "suite-selection": {"run": False, "reused": True, "reason": "2 passed units taken over", "config": {"suites": "tests/suites.json"}},
         })
-        identical_ctx = needs(outputs={**identical_plan, "shards": "[]", "windows": "", "identical": "true"},
-                              repository_hygiene="success", suite_selection_jobs="skipped", suite_selection_results="skipped")
-        identical_out = self.verdict(identical_ctx)
-        self.assertEqual(0, identical_out.status, identical_out.stdout + identical_out.summary)
-        self.assertIn("| `suite-selection` | taken over | not run | the tree equals a passed tested tree |", identical_out.summary)
+        taken_context = needs(outputs={**taken_plan, "shards": "[]", "windows": "[]"},
+                              repository_hygiene="success", suite_selection_jobs="skipped")
+        taken_over = self.verdict(taken_context)
+        self.assertEqual(0, taken_over.status, taken_over.stdout + taken_over.summary)
+        self.assertIn("| `suite-selection` | taken over | not run | 2 passed units taken over |", taken_over.summary)
 
     def test_an_unreadable_needs_context_is_an_error_of_its_own(self) -> None:
         path = self.directory / "needs.json"
@@ -329,13 +400,19 @@ class VerdictSummaryTests(PipelineFixture):
             "suite-selection": {"run": True, "reason": "switched on", "config": {"suites": "tests/suites.json"}},
         })
         for label, sel_outputs, jobs_result, expected_row in (
-            ("ran", {"shards": json.dumps([{"shard": 1}]), "windows": ""}, "success",
+            ("ran", {"shards": json.dumps([{"shard": 1}]), "windows": "[]"}, "success",
              "| `suite-selection-jobs` | ran | success | 1 Linux shard |"),
-            ("skipped", {"shards": "[]", "windows": ""}, "skipped",
+            ("ran-on-both", {"shards": json.dumps([{"shard": 1}]), "windows": json.dumps([{"shard": 1}, {"shard": 2}])}, "success",
+             "| `suite-selection-jobs` | ran | success | 1 Linux shard and 2 Windows shards |"),
+            ("skipped", {"shards": "[]", "windows": "[]"}, "skipped",
              "| `suite-selection-jobs` | skipped | not run | no suites selected |"),
-            ("taken-over-identical", {"shards": "[]", "windows": "", "identical": "true"}, "skipped",
-             "| `suite-selection-jobs` | taken over | not run | the tree equals a passed tested tree |"),
-            ("taken-over-reused", {"shards": "[]", "windows": "", "reused": json.dumps({"tests/a.py": {"run_id": 7}})}, "skipped",
+            ("carried", {"shards": "[]", "windows": "[]", "reused": json.dumps({"a": {"run_id": 7}, "b": {"run_id": 7}}), "reused-units": "{}"}, "skipped",
+             "| `suite-selection-jobs` | skipped | not run | no suites selected |"),
+            ("ran-and-taken-over", {"shards": json.dumps([{"shard": 1}]), "windows": "[]", "reused": json.dumps({"a": {"run_id": 7}, "b": {"run_id": 7}}),
+                                    "reused-units": json.dumps({"a": {"run_id": 7}})}, "success",
+             "| `suite-selection-jobs` | ran | success | 1 Linux shard; 1 passed unit taken over |"),
+            ("taken-over", {"shards": "[]", "windows": "[]", "reused": json.dumps({"a": {"run_id": 7}, "b": {"run_id": 7}}),
+                            "reused-units": json.dumps({"a": {"run_id": 7}})}, "skipped",
              "| `suite-selection-jobs` | taken over | not run | 1 passed unit taken over |"),
         ):
             with self.subTest(case=label):
@@ -344,6 +421,12 @@ class VerdictSummaryTests(PipelineFixture):
                 outcome = self.verdict(context)
                 self.assertEqual(0, outcome.status, outcome.stdout + outcome.summary)
                 self.assertIn(expected_row, outcome.summary)
+
+    def test_the_summary_lists_the_hygiene_checks_and_language_steps_whose_pass_the_run_took_over(self) -> None:
+        taken_over = {"hygiene-taken-over": json.dumps({"zizmor": 41, "reuse": 42}), "language-steps-taken-over": json.dumps({"python": 43})}
+        summary = self.verdict(needs(outputs=plan_output() | taken_over, fixture_floor="success", fixture_test="success")).summary
+        for name, run in (("hygiene:zizmor", 41), ("hygiene:reuse", 42), ("language:python", 43)):
+            self.assertIn(f"| `{name}` | taken over | not run | takes over the pass of run {run} |", summary)
 
     def test_the_verdict_lists_what_the_plan_of_a_real_change_found(self) -> None:
         base = self.commit({CONFIGURATION: "version: 1\nparts:\n  fixture-build: {}\n"})
@@ -368,7 +451,7 @@ class VerdictSummaryTests(PipelineFixture):
         unrelated = self.commit({"README.md": "2\n"})
         skipped_plan = self.plan("--base", changed_cs, "--head", unrelated)
         self.assertFalse(skipped_plan.plan["parts"]["dotnet-verify"]["run"])
-        self.assertEqual(0, self.verdict(needs(outputs=skipped_plan.outputs, repository_hygiene="success", dotnet_verify="skipped")).status)
+        self.assertEqual(0, self.verdict(needs(outputs=skipped_plan.outputs | {"hygiene-result": "success"}, repository_hygiene="success", dotnet_verify="skipped")).status)
 
 
 if __name__ == "__main__":

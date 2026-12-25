@@ -7,12 +7,12 @@ import http.server
 import io
 import json
 import os
-import threading
 import unittest
 import zipfile
 from unittest import mock
 
-from tests.pipeline_fixtures import CONFIGURATION, FIXTURE_PARTS, SCHEMAS, Outcome, PipelineFixture, git
+from tests.pipeline_fixtures import CONFIGURATION, FIXTURE_PARTS, SCHEMAS, Outcome, PipelineFixture, git, hygiene_steps
+from tests.stand_in_server import StandInServer
 
 
 class ConfigurationTests(PipelineFixture):
@@ -212,16 +212,16 @@ class PartDecisionTests(PipelineFixture):
                 head = self.commit({path: "changed\n"})
                 run, reason = self.decision(self.plan("--base", base, "--head", head))
                 self.assertEqual(runs, run, reason)
-                self.assertEqual(f"{path} changed" if runs else "no changed path matches its paths", reason)
+                self.assertEqual(f"`{path}` changed" if runs else "no changed path matches its paths", reason)
 
     def test_a_removed_and_a_renamed_file_count_as_changes_of_their_paths(self) -> None:
         base = self.commit({CONFIGURATION: self.CONFIGURATION_WITH_PATHS, "src/old.py": "one\ntwo\nthree\n", "other/keep.py": "four\nfive\nsix\n"})
         head = self.commit({"src/old.py": None})
-        self.assertEqual((True, "src/old.py changed"), self.decision(self.plan("--base", base, "--head", head)))
+        self.assertEqual((True, "`src/old.py` changed"), self.decision(self.plan("--base", base, "--head", head)))
         git(self.repository, "reset", "--quiet", "--hard", base)
         git(self.repository, "mv", "src/old.py", "other/moved.py")
         head = self.commit({})
-        self.assertEqual((True, "src/old.py changed"), self.decision(self.plan("--base", base, "--head", head)))
+        self.assertEqual((True, "`src/old.py` changed"), self.decision(self.plan("--base", base, "--head", head)))
 
     def test_a_pull_request_is_compared_with_its_merge_base_and_a_push_with_its_previous_head(self) -> None:
         fork_point = self.commit({CONFIGURATION: self.CONFIGURATION_WITH_PATHS, "README.md": "one\n"})
@@ -230,7 +230,7 @@ class PartDecisionTests(PipelineFixture):
         git(self.repository, "switch", "--quiet", "main")
         base = self.commit({"src/app.py": "moved on\n"})
         self.assertEqual((False, "no changed path matches its paths"), self.decision(self.plan("--base", base, "--head", head, "--compare", "merge-base")))
-        self.assertEqual((True, "src/app.py changed"), self.decision(self.plan("--base", fork_point, "--head", base, "--compare", "direct")))
+        self.assertEqual((True, "`src/app.py` changed"), self.decision(self.plan("--base", fork_point, "--head", base, "--compare", "direct")))
 
     def test_a_part_with_paths_runs_when_the_changed_files_are_unknown(self) -> None:
         head = self.commit({CONFIGURATION: self.CONFIGURATION_WITH_PATHS})
@@ -241,9 +241,9 @@ class PartDecisionTests(PipelineFixture):
     def test_a_part_with_paths_runs_when_its_own_configuration_changed(self) -> None:
         base = self.commit({CONFIGURATION: "version: 1\n"})
         switched_on = self.commit({CONFIGURATION: self.CONFIGURATION_WITH_PATHS})
-        self.assertEqual((True, "its configuration changed"), self.decision(self.plan("--base", base, "--head", switched_on)))
+        self.assertEqual((True, "`.github/ci-config.yml` changed the configuration of the part"), self.decision(self.plan("--base", base, "--head", switched_on)))
         other_value = self.commit({CONFIGURATION: self.CONFIGURATION_WITH_PATHS + "    level: high\n"})
-        self.assertEqual((True, "its configuration changed"), self.decision(self.plan("--base", switched_on, "--head", other_value)))
+        self.assertEqual((True, "`.github/ci-config.yml` changed the configuration of the part"), self.decision(self.plan("--base", switched_on, "--head", other_value)))
         other_part = self.commit({CONFIGURATION: self.CONFIGURATION_WITH_PATHS + "    level: high\n  fixture-build: {}\n"})
         self.assertEqual((False, "no changed path matches its paths"), self.decision(self.plan("--base", other_value, "--head", other_part)))
 
@@ -306,8 +306,8 @@ class PowerShellPlanTests(PipelineFixture):
         outcome = self.plan_for(self.commit({CONFIGURATION: config, "README.md": "changed"}))
         part = outcome.plan["parts"]["powershell-test"]
         self.assertEqual(["checks/second.ps1", "checks/first.ps1"], part["selected-scripts"])
-        self.assertEqual("its configuration changed", part["scripts"]["checks/second.ps1"]["reason"])
-        self.assertEqual("inputs unknown", part["scripts"]["checks/first.ps1"]["reason"])
+        self.assertEqual("`.github/ci-config.yml` changed the configuration of the script", part["scripts"]["checks/second.ps1"]["reason"])
+        self.assertEqual("inputs unknown and 1 more cause", part["scripts"]["checks/first.ps1"]["reason"])
         self.assertIn("`checks/first.ps1`: inputs unknown", outcome.summary)
         self.assertEqual(1, outcome.plan["fallbacks"]["inputs-unknown"])
 
@@ -493,224 +493,22 @@ class PushLookupPlanTests(PipelineFixture):
         path.write_text(payload if isinstance(payload, str) else json.dumps(payload), encoding="utf-8")
         return str(path)
 
-    def test_an_identical_tree_push_turns_off_every_non_always_part_including_parts_without_paths(self) -> None:
-        base = self.commit({CONFIGURATION: "version: 1\nparts:\n  fixture-build: {}\n  fixture-test:\n    paths: [src/]\n", "src/a.py": "1\n"})
-        head = self.commit({"src/a.py": "2\n"})
-        lookup = self.write_lookup({"case": "identical", "head": head, "landing_base": base, "pull_request": 12, "reason": "identical tree"})
-        outcome = self.plan("--lookup", lookup)
-        self.assertEqual(0, outcome.status, outcome.summary)
-        self.assertTrue(outcome.plan["compared"])
-        for part in ("fixture-build", "fixture-test"):
-            with self.subTest(part=part):
-                self.assertIs(False, outcome.plan["parts"][part]["run"])
-                self.assertIs(True, outcome.plan["parts"][part]["reused"])
-                self.assertIn("#12", outcome.plan["parts"][part]["reason"])
-        self.assertIs(True, outcome.plan["parts"]["fixture-floor"]["run"])
-
-    def test_an_identical_tree_push_with_the_real_schema_turns_off_language_and_test_parts(self) -> None:
-        self.schemas = SCHEMAS
-        config = """\
-            version: 1
-            parts:
-              custom:
-                script: ci/check.sh
-              python-verify:
-                projects:
-                  - python-version: "3.14"
-              python-test:
-                projects:
-                  - python-version: "3.14"
-              dotnet-test:
-                projects:
-                  - sdk-version: "10.0.x"
-                    project: App.Tests.csproj
-              node-test:
-                projects:
-                  - working-directory: web
-              suite-selection:
-                suites: tests/suites.json
-            """
-        base = self.commit({CONFIGURATION: config, "src/app.py": "1\n"})
-        head = self.commit({"src/app.py": "2\n"})
-        lookup = self.write_lookup({"case": "identical", "head": head, "landing_base": base, "pull_request": 42, "reason": "identical tree"})
-        outcome = self.plan("--lookup", lookup)
-        self.assertEqual(0, outcome.status, outcome.summary)
-        for part in ("custom", "python-verify", "python-test", "dotnet-test", "node-test", "suite-selection"):
-            with self.subTest(part=part):
-                self.assertIs(False, outcome.plan["parts"][part]["run"])
-                self.assertIs(True, outcome.plan["parts"][part]["reused"])
-        self.assertIs(True, outcome.plan["parts"]["repository-hygiene"]["run"])
-
-    def test_an_identical_tree_push_compares_part_digests_with_tested_digests_not_the_default_branch_record(self) -> None:
-        self.schemas = SCHEMAS
-        config = """\
-            version: 1
-            parts:
-              custom:
-                script: ci/check.sh
-                paths: [ci/]
-              dotnet-test:
-                projects:
-                  - sdk-version: "10.0.x"
-                    project: tests/App.Tests.csproj
-                paths: [tests/]
-              node-test:
-                projects:
-                  - working-directory: web
-                paths: [web/]
-            """
-        base = self.commit({CONFIGURATION: config, "ci/check.sh": "exit 0\n", "tests/App.Tests.csproj": "<Project />\n", "web/package.json": "{}\n"})
-        head = self.commit({"ci/check.sh": "exit 0\n# edit\n"})
-        digests_a = {"part:custom": "a" * 64, "part:dotnet-test": "b" * 64, "part:node-test": "c" * 64}
-        digests_b = {**digests_a, "part:dotnet-test": "9" * 64}
-        shared = self.directory / "shared-lookup.json"
-
-        # Current digests equal tested digests and differ from the previous default-branch record -> every part is taken
-        # over (no double work after a v1 move and a passing PR run).
-        shared.write_text(json.dumps({"digests": digests_b, "previous": digests_a}), encoding="utf-8")
-        lookup = self.write_lookup({"case": "identical", "head": head, "landing_base": base, "pull_request": 42,
-                                    "tested_digests": digests_b, "reason": "identical tree"})
-        outcome = self.plan("--lookup", lookup, "--shared-lookup", str(shared))
-        self.assertEqual(0, outcome.status, outcome.summary)
-        for part in ("custom", "dotnet-test", "node-test"):
-            self.assertIs(False, outcome.plan["parts"][part]["run"], part)
-            self.assertIs(True, outcome.plan["parts"][part]["reused"], part)
-        self.assertNotIn("fallbacks", outcome.plan)
-
-        # Current digests differ from tested digests (e.g. a v1 rollback back to the previous default-branch record
-        # after the PR passed under newer digests) -> moved part runs, unaffected parts stay taken over.
-        shared.write_text(json.dumps({"digests": digests_a, "previous": digests_a}), encoding="utf-8")
-        lookup = self.write_lookup({"case": "identical", "head": head, "landing_base": base, "pull_request": 42,
-                                    "tested_digests": digests_b, "reason": "identical tree"})
-        outcome = self.plan("--lookup", lookup, "--shared-lookup", str(shared))
-        self.assertEqual(0, outcome.status, outcome.summary)
-        self.assertIs(True, outcome.plan["parts"]["dotnet-test"]["run"])
-        self.assertNotIn("reused", outcome.plan["parts"]["dotnet-test"])
-        self.assertIn("part:dotnet-test", outcome.plan["parts"]["dotnet-test"]["reason"])
-        for part in ("custom", "node-test"):
-            self.assertIs(False, outcome.plan["parts"][part]["run"], part)
-            self.assertIs(True, outcome.plan["parts"][part]["reused"], part)
-
-        # Missing digest on either side (present in T, missing in D) counts as moved.
-        shared.write_text(json.dumps({"digests": {"part:custom": "a" * 64, "part:node-test": "c" * 64}, "previous": digests_a}), encoding="utf-8")
-        lookup = self.write_lookup({"case": "identical", "head": head, "landing_base": base, "pull_request": 42,
-                                    "tested_digests": digests_a, "reason": "identical tree"})
-        outcome = self.plan("--lookup", lookup, "--shared-lookup", str(shared))
-        self.assertEqual(0, outcome.status, outcome.summary)
-        self.assertIs(True, outcome.plan["parts"]["dotnet-test"]["run"])
-        self.assertIs(False, outcome.plan["parts"]["custom"]["run"])
-
-        # Absent or unreadable tested_digests -> every part with a digest runs and counts unreadable-tested-digests.
-        shared.write_text(json.dumps({"digests": digests_a, "previous": digests_a}), encoding="utf-8")
-        for bad_tested in (None, {}, "not-a-dict", {"part:custom": "not-hex"}):
-            with self.subTest(tested_digests=bad_tested):
-                lookup = self.write_lookup({"case": "identical", "head": head, "landing_base": base, "pull_request": 42,
-                                            "tested_digests": bad_tested, "reason": "identical tree"})
-                outcome = self.plan("--lookup", lookup, "--shared-lookup", str(shared))
-                self.assertEqual(0, outcome.status, outcome.summary)
-                for part in ("custom", "dotnet-test", "node-test"):
-                    self.assertIs(True, outcome.plan["parts"][part]["run"], part)
-                self.assertEqual({"unreadable-tested-digests": 3}, outcome.plan["fallbacks"])
-                self.assertIn("::notice title=ci-fallback::unreadable-tested-digests:", outcome.stdout)
-
-    def test_a_behind_push_compares_part_digests_with_tested_digests(self) -> None:
-        self.schemas = SCHEMAS
-        config = """\
-            version: 1
-            parts:
-              custom:
-                script: ci/check.sh
-                paths: [ci/]
-              dotnet-test:
-                projects:
-                  - sdk-version: "10.0.x"
-                    project: tests/App.Tests.csproj
-                paths: [tests/]
-              node-test:
-                projects:
-                  - working-directory: web
-                paths: [web/]
-            """
-        tested_base = self.commit({CONFIGURATION: config, "ci/check.sh": "exit 0\n", "tests/App.Tests.csproj": "<Project />\n", "web/package.json": "{}\n", "README.md": "1\n"})
-        landing = self.commit({"README.md": "2\n"})
-        head = self.commit({"ci/check.sh": "exit 0\n# pr\n"})
-        digests_a = {"part:custom": "a" * 64, "part:dotnet-test": "b" * 64, "part:node-test": "c" * 64}
-        digests_b = {**digests_a, "part:dotnet-test": "9" * 64}
-        shared = self.directory / "shared-lookup.json"
-
-        # Current digests equal tested digests and differ from the previous default-branch record -> untouched
-        # dotnet-test stays off even though the previous record differs.
-        shared.write_text(json.dumps({"digests": digests_b, "previous": digests_a}), encoding="utf-8")
-        lookup = self.write_lookup({"case": "behind", "head": head, "landing_base": landing, "tested_base": tested_base,
-                                    "pull_request": 12, "tested_digests": digests_b, "reason": "behind"})
-        outcome = self.plan("--lookup", lookup, "--shared-lookup", str(shared))
-        self.assertEqual(0, outcome.status, outcome.summary)
-        self.assertIs(True, outcome.plan["parts"]["custom"]["run"])
-        self.assertIs(False, outcome.plan["parts"]["dotnet-test"]["run"])
-        self.assertIs(False, outcome.plan["parts"]["node-test"]["run"])
-
-        # Current digests differ from tested digests (while matching the previous default-branch record) -> untouched
-        # dotnet-test runs because its tested digest differs from the current digest.
-        shared.write_text(json.dumps({"digests": digests_a, "previous": digests_a}), encoding="utf-8")
-        lookup = self.write_lookup({"case": "behind", "head": head, "landing_base": landing, "tested_base": tested_base,
-                                    "pull_request": 12, "tested_digests": digests_b, "reason": "behind"})
-        outcome = self.plan("--lookup", lookup, "--shared-lookup", str(shared))
-        self.assertEqual(0, outcome.status, outcome.summary)
-        self.assertIs(True, outcome.plan["parts"]["dotnet-test"]["run"])
-        self.assertIn("part:dotnet-test", outcome.plan["parts"]["dotnet-test"]["reason"])
-        self.assertIs(False, outcome.plan["parts"]["node-test"]["run"])
-
-        # Unreadable tested_digests on behind -> runs every part with a digest and counts unreadable-tested-digests.
-        lookup = self.write_lookup({"case": "behind", "head": head, "landing_base": landing, "tested_base": tested_base,
-                                    "pull_request": 12, "tested_digests": None, "reason": "behind"})
-        outcome = self.plan("--lookup", lookup, "--shared-lookup", str(shared))
-        self.assertEqual(0, outcome.status, outcome.summary)
-        for part in ("custom", "dotnet-test", "node-test"):
-            self.assertIs(True, outcome.plan["parts"][part]["run"], part)
-        self.assertEqual({"unreadable-tested-digests": 3}, outcome.plan["fallbacks"])
-
-    def test_a_behind_push_runs_parts_affected_by_either_the_pull_request_or_the_newer_base(self) -> None:
-        parts = {
-            **FIXTURE_PARTS,
-            "fixture-docs": {"description": "Docs part.", "configuration": {"type": "object", "additionalProperties": False, "properties": {"paths": {"$ref": "#/$defs/paths"}}}},
-            "fixture-web": {"description": "Web part.", "configuration": {"type": "object", "additionalProperties": False, "properties": {"paths": {"$ref": "#/$defs/paths"}}}},
-        }
-        self.schemas = self.schema_folder("behind", versions=(1,), parts=parts)
-        config = """\
-            version: 1
-            parts:
-              fixture-test:
-                paths: [src/]
-              fixture-docs:
-                paths: [docs/]
-              fixture-web:
-                paths: [web/]
-            """
-        tested_base = self.commit({CONFIGURATION: config, "src/a.py": "1\n", "docs/a.md": "1\n", "web/a.js": "1\n"})
-        landing = self.commit({"docs/a.md": "2\n"})
-        head = self.commit({"src/a.py": "2\n"})
-        lookup = self.write_lookup({"case": "behind", "head": head, "landing_base": landing, "tested_base": tested_base, "pull_request": 12, "reason": "behind"})
-        outcome = self.plan("--lookup", lookup)
-        self.assertEqual(0, outcome.status, outcome.summary)
-        self.assertIs(True, outcome.plan["parts"]["fixture-test"]["run"])
-        self.assertIs(True, outcome.plan["parts"]["fixture-docs"]["run"])
-        self.assertIs(False, outcome.plan["parts"]["fixture-web"]["run"])
-
-    def test_an_own_or_pull_request_lookup_compares_from_the_landing_base_and_falls_back_when_absent(self) -> None:
+    def test_a_landing_selects_its_parts_over_every_change_since_the_last_passed_commit(self) -> None:
         config = "version: 1\nparts:\n  fixture-test:\n    paths: [src/]\n"
-        base = self.commit({CONFIGURATION: config, "README.md": "1\n", "src/a.py": "1\n"})
+        passed = self.commit({CONFIGURATION: config + "  fixture-build: {}\n", "README.md": "1\n", "src/a.py": "1\n"})
+        landing_base = self.commit({CONFIGURATION: config, "src/a.py": "2\n"})
         head = self.commit({"README.md": "2\n"})
-        for case in ("own", "pull-request"):
-            with self.subTest(case=case):
-                lookup = self.write_lookup({"case": case, "head": head, "landing_base": base, "reason": "fallback"})
-                outcome = self.plan("--lookup", lookup)
-                self.assertEqual(0, outcome.status, outcome.summary)
-                self.assertIs(False, outcome.plan["parts"]["fixture-test"]["run"])
-        lookup = self.write_lookup({"case": "own", "head": head, "landing_base": None, "reason": "no landing base"})
-        outcome = self.plan("--lookup", lookup)
-        self.assertEqual(0, outcome.status, outcome.summary)
-        self.assertIs(True, outcome.plan["parts"]["fixture-test"]["run"])
-        self.assertEqual("the changed files are unknown", outcome.plan["parts"]["fixture-test"]["reason"])
+        for last_passed, reason in ((passed, "`src/a.py` changed"), (landing_base, None), (None, "no last passed commit was found")):
+            for case in ("identical", "behind", "pull-request", "own"):
+                with self.subTest(last_passed=last_passed, case=case):
+                    lookup = self.write_lookup({"case": case, "head": head, "landing_base": landing_base, "tested_base": passed, "reason": "recorded",
+                                                "last_passed": last_passed and {"commit": last_passed, "run": 1}, "fallbacks": {"no-pull-request": "none"}})
+                    outcome = self.plan("--lookup", lookup)
+                    self.assertEqual(0, outcome.status, outcome.summary)
+                    part = outcome.plan["parts"]["fixture-test"]
+                    self.assertEqual((reason is not None, reason or "no changed path matches its paths"), (part["run"], part["reason"]))
+                    self.assertEqual((True, []), (outcome.plan["compared"], outcome.plan["switched-off"]), "the landing itself switched no part off")
+                    self.assertEqual({"no-pull-request": 1}, outcome.plan["fallbacks"], "without a suite selection the plan counts the lookup's fallbacks")
 
     def test_an_unreadable_lookup_file_falls_back_to_unknown_changed_files(self) -> None:
         self.commit({CONFIGURATION: "version: 1\nparts:\n  fixture-test:\n    paths: [src/]\n"})
@@ -742,8 +540,8 @@ class UnitDecisionPlanTests(PipelineFixture):
             "reused": False,
             "reason": "1 Linux shard",
             "units": {
-                "pipeline:tests/test_pipeline_plan.py": {"run": True, "reason": "actions/pipeline/plan.py changed"},
-                "pipeline:tests/test_pipeline_verdict.py": {"run": False, "reused": True, "reason": "reuses the passed result of run 7"},
+                "pipeline:tests/test_pipeline_plan.py": {"run": True, "causes": [{"kind": "changed-file", "file": "actions/pipeline/plan.py"}]},
+                "pipeline:tests/test_pipeline_verdict.py": {"run": False, "reused": True, "reused-run": 7, "causes": [{"kind": "moved-digest", "digest": "tool:node"}]},
                 "sync": {"run": False, "reason": "no read changed"},
             },
         })
@@ -753,17 +551,17 @@ class UnitDecisionPlanTests(PipelineFixture):
         self.assertEqual("1 Linux shard", outcome.plan["parts"]["suite-selection"]["reason"])
         self.assertEqual(
             {
-                "pipeline:tests/test_pipeline_plan.py": {"run": True, "reason": "actions/pipeline/plan.py changed"},
-                "pipeline:tests/test_pipeline_verdict.py": {"run": False, "reused": True, "reason": "reuses the passed result of run 7"},
+                "pipeline:tests/test_pipeline_plan.py": {"run": True, "causes": [{"kind": "changed-file", "file": "actions/pipeline/plan.py"}]},
+                "pipeline:tests/test_pipeline_verdict.py": {"run": False, "reused": True, "reused-run": 7, "causes": [{"kind": "moved-digest", "digest": "tool:node"}]},
                 "sync": {"run": False, "reason": "no read changed"},
             },
-            outcome.plan["units"],
+            outcome.document["units"],
         )
-        self.assertIn("| `pipeline:tests/test_pipeline_plan.py` | yes | actions/pipeline/plan.py changed |", outcome.summary)
-        self.assertIn("| `pipeline:tests/test_pipeline_verdict.py` | no (taken over) | reuses the passed result of run 7 |", outcome.summary)
+        self.assertIn("| `pipeline:tests/test_pipeline_plan.py` | yes | `actions/pipeline/plan.py` changed |", outcome.summary)
+        self.assertIn("| `pipeline:tests/test_pipeline_verdict.py` | no (taken over) | takes over the pass of run 7 |", outcome.summary)
         self.assertIn("| `sync` | no | no read changed |", outcome.summary)
 
-    def test_the_plan_copies_each_shard_s_number_and_estimate_into_ci_plan_json(self) -> None:
+    def test_the_stored_plan_names_each_shard_s_estimate_and_entry_files_on_both_platforms(self) -> None:
         self.commit({CONFIGURATION: "version: 1\nparts:\n  suite-selection:\n    suites: tests/suites.json\n"})
         units_file = self.write_units({
             "run": True,
@@ -772,15 +570,25 @@ class UnitDecisionPlanTests(PipelineFixture):
             "units": {"pipeline:tests/test_pipeline_plan.py": {"run": True, "reason": "changed"}},
             "shards": [
                 {"shard": 1, "estimate": 42.5, "entries": [{"suite": "pipeline", "entry": "tests/test_pipeline_plan.py"}]},
-                {"shard": 2, "estimate": 18.0},
+                {"shard": 2, "estimate": 18.0, "entries": [{"suite": "sync", "entry": "tests/test_sync.py"}]},
             ],
+            "windows": [{"shard": 1, "estimate": 7.0, "entries": [{"suite": "windows", "entry": "tests/test_win.py"}]}],
         })
-        destination = self.directory / "ci-plan.json"
-        outcome = self.plan("--unit-decisions", units_file, "--output", str(destination))
+        outcome = self.plan("--unit-decisions", units_file)
         self.assertEqual(0, outcome.status, outcome.summary)
-        expected = [{"shard": 1, "estimate": 42.5}, {"shard": 2, "estimate": 18.0}]
-        self.assertEqual(expected, outcome.plan["shards"])
-        self.assertEqual(expected, json.loads(destination.read_text(encoding="utf-8"))["shards"])
+        planned = {name: [(shard["shard"], shard["estimate"], [entry["entry"] for entry in shard["entries"]]) for shard in outcome.document[name]]
+                   for name in ("shards", "windows")}
+        self.assertEqual({"shards": [(1, 42.5, ["tests/test_pipeline_plan.py"]), (2, 18.0, ["tests/test_sync.py"])], "windows": [(1, 7.0, ["tests/test_win.py"])]}, planned)
+
+    def test_the_output_that_the_jobs_read_stays_small_when_many_units_run_for_many_files(self) -> None:
+        """Linux takes no environment variable over 128 KiB, and the verdict reads this output in one with those of every other job."""
+        self.commit({CONFIGURATION: "version: 1\nparts:\n  suite-selection:\n    suites: tests/suites.json\n"})
+        causes = [{"kind": "changed-file", "file": f"src/file_{number}.py"} for number in range(400)]
+        units = {f"unit:tests/test_{number}.py": {"run": True, "causes": causes, "key": "a" * 64, "estimate": 1.0} for number in range(200)}
+        shards = [{"shard": 1, "estimate": 200.0, "entries": [{"suite": "unit", "entry": name} for name in units]}]
+        outcome = self.plan("--unit-decisions", self.write_units({"run": True, "reused": False, "reason": "1 Linux shard", "units": units, "shards": shards}))
+        self.assertEqual(units, outcome.document["units"])
+        self.assertLess(len(outcome.outputs["plan"]), 4096)
 
     def test_the_plan_counts_its_own_fallbacks_by_reason_beside_those_of_the_suite_selection_and_prints_them(self) -> None:
         configuration = ("version: 1\nparts:\n  custom:\n    script: ci/check.sh\n    paths: [ci/]\n"
@@ -859,7 +667,8 @@ class UnitDecisionPlanTests(PipelineFixture):
         base = self.commit({CONFIGURATION: "version: 1\nparts:\n  custom:\n    script: ci/check.sh\n  suite-selection:\n    suites: tests/suites.json\n"})
         head = self.commit({"README.md": "x\n"})
         lookup = self.directory / "push-lookup.json"
-        lookup.write_text(json.dumps({"case": "identical", "head": head, "landing_base": base, "pull_request": 5, "reason": "identical"}), encoding="utf-8")
+        lookup.write_text(json.dumps({"case": "identical", "head": head, "landing_base": base, "pull_request": 5, "reason": "identical",
+                                      "last_passed": {"commit": base, "run": 1}}), encoding="utf-8")
         units_file = self.write_units({
             "run": True,
             "reused": False,
@@ -868,8 +677,6 @@ class UnitDecisionPlanTests(PipelineFixture):
         })
         outcome = self.plan("--lookup", str(lookup), "--unit-decisions", units_file)
         self.assertEqual(0, outcome.status, outcome.summary)
-        self.assertIs(False, outcome.plan["parts"]["custom"]["run"])
-        self.assertIs(True, outcome.plan["parts"]["custom"]["reused"])
         self.assertIs(True, outcome.plan["parts"]["suite-selection"]["run"])
         self.assertNotIn("reused", outcome.plan["parts"]["suite-selection"])
 
@@ -896,12 +703,9 @@ class EditedPullRequestTests(PipelineFixture):
         self.schemas = SCHEMAS
         self.routes: dict[str, tuple[int, object]] = {}
         handler = type("Handler", (_FakeGitHubApi,), {"routes": self.routes})
-        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
-        self.addCleanup(self.server.server_close)
-        thread = threading.Thread(target=self.server.serve_forever, daemon=True)
-        thread.start()
-        self.addCleanup(self.server.shutdown)
-        self.api_url = f"http://127.0.0.1:{self.server.server_port}"
+        server = StandInServer(handler)
+        self.addCleanup(server.close)
+        self.api_url = server.url
 
     def plan_edited(self, base: str, head: str, run_id: int = 200):
         return self.plan("--base", base, "--head", head, "--compare", "merge-base",
@@ -963,17 +767,17 @@ class EditedPullRequestTests(PipelineFixture):
         needs = {
             "plan": {"result": "success", "outputs": {"plan": plan.outputs["plan"]}},
             "wait-for-code": {"result": "success", "outputs": {"code-results": result}},
-            "repository-hygiene": {"result": "failure", "outputs": {"title": "failure", "references": "success"}},
+            "repository-hygiene": {"result": "failure", "outputs": hygiene_steps(title="failure", pr_references="success")},
         }
         verdict = self.verdict(needs)
         self.assertEqual(1, verdict.status)
         self.assertIn("the pull request title", verdict.summary)
-        needs["repository-hygiene"]["outputs"] = {"title": "success", "references": "failure"}
+        needs["repository-hygiene"]["outputs"] = hygiene_steps(title="success", pr_references="failure")
         verdict = self.verdict(needs)
         self.assertEqual(1, verdict.status)
         self.assertIn("the references in the pull request title and description", verdict.summary)
         needs["repository-hygiene"]["result"] = "success"
-        needs["repository-hygiene"]["outputs"] = {"title": "success", "references": "success"}
+        needs["repository-hygiene"]["outputs"] = hygiene_steps(title="success", pr_references="success")
         self.assertEqual(0, self.verdict(needs).status)
 
     def test_an_edited_run_runs_only_title_and_description_checks_and_takes_over_passed_head_results(self) -> None:
@@ -1004,11 +808,11 @@ class EditedPullRequestTests(PipelineFixture):
         self.assertIs(False, outcome.plan["parts"]["suite-selection"]["run"])
         self.assertNotIn("head-results", outcome.plan)
         timeouts = outcome.plan["timeouts"]
-        self.assertEqual(5, timeouts["verdict"])
+        self.assertEqual(12, timeouts["verdict"])
         self.assertGreater(
             timeouts["wait-for-code"],
             timeouts["plan"] + max(timeouts["suite-selection-linux"], timeouts["suite-selection-windows"])
-            + timeouts["suite-selection-results"] + timeouts["verdict"] + 5,
+            + timeouts["verdict"] + 5,
         )
         self.routes[f"/repos/example/repo/actions/workflows/ci.yml/runs?head_sha={head}&event=pull_request&per_page=100"][1]["workflow_runs"][1]["pull_requests"] = [{"number": 12}]
 
@@ -1018,7 +822,6 @@ class EditedPullRequestTests(PipelineFixture):
             "repository-hygiene": {"result": "success", "outputs": {}},
             "custom": {"result": "skipped", "outputs": {}},
             "suite-selection-jobs": {"result": "skipped", "outputs": {}},
-            "suite-selection-results": {"result": "skipped", "outputs": {}},
         }
         verdict = self.verdict(needs)
         self.assertEqual(0, verdict.status, verdict.stdout + verdict.summary)
@@ -1072,14 +875,13 @@ class EditedPullRequestTests(PipelineFixture):
                 {"name": "ci / plan (PR #12)", "status": "completed", "conclusion": "success",
                  "steps": [{"name": "Decide which checks the changed files can affect", "conclusion": "success"}]},
                 {"name": "ci / repository-hygiene", "status": "completed", "conclusion": "failure",
-                 "steps": [{"name": "Check the pull request title", "conclusion": "success"},
-                           {"name": "Gitleaks over added commits", "conclusion": "failure"}]},
+                 "steps": [{"name": "Run the hygiene checks", "conclusion": "failure"}]},
                 {"name": "ci / verdict", "status": "completed", "conclusion": "failure"},
             ]},
         )
         failed_gitleaks = json.loads(self.wait_for_code(head))
         self.assertFalse(failed_gitleaks["passed"])
-        self.assertIn("`Gitleaks over added commits`", failed_gitleaks["failures"][0])
+        self.assertIn("did not pass its verdict", failed_gitleaks["failures"][0])
 
         # Subcase B: Only title and reference checks failed -> cleared when edited run passes both
         self.routes["/repos/example/repo/actions/runs/100/jobs?per_page=100"] = (
@@ -1089,8 +891,7 @@ class EditedPullRequestTests(PipelineFixture):
                  "steps": [{"name": "Decide which checks the changed files can affect", "conclusion": "success"},
                           {"name": "Check the references in the pull request title and description", "conclusion": "failure"}]},
                 {"name": "ci / repository-hygiene", "status": "completed", "conclusion": "failure",
-                 "steps": [{"name": "Check the pull request title", "conclusion": "failure"},
-                           {"name": "Gitleaks over added commits", "conclusion": "success"}]},
+                 "steps": [{"name": "Run the hygiene checks", "conclusion": "failure"}]},
                 {"name": "ci / verdict", "status": "completed", "conclusion": "failure"},
             ]},
         )
@@ -1102,7 +903,7 @@ class EditedPullRequestTests(PipelineFixture):
         plan = {"parts": {"repository-hygiene": {"run": True}, "custom": {"run": True}}}
         code_needs = {
             "plan": {"result": "success", "outputs": {"plan": json.dumps(plan)}},
-            "repository-hygiene": {"result": "failure", "outputs": {"title": "failure"}},
+            "repository-hygiene": {"result": "failure", "outputs": hygiene_steps(title="failure", gitleaks="success")},
             "custom": {"result": "skipped", "outputs": {}},
         }
         needs.write_text(json.dumps(code_needs), encoding="utf-8")
@@ -1176,7 +977,7 @@ class EditedPullRequestTests(PipelineFixture):
         verdict = self.verdict(needs)
         self.assertEqual(1, verdict.status)
         self.assertIn("the wait for code results", verdict.summary)
-        self.assertIn("expired after 35 minutes: code run 101 is still in_progress", verdict.summary)
+        self.assertIn("expired after 42 minutes: code run 101 is still in_progress", verdict.summary)
 
         self.routes[runs_path] = (200, {"workflow_runs": []})
         needs["wait-for-code"] = self.wait_need(head)
@@ -1213,6 +1014,39 @@ class EditedPullRequestTests(PipelineFixture):
                     self.assertIn("tested-state", result["failures"][0])
 
 
+class HygienePlaceTests(PipelineFixture):
+    def test_hygiene_runs_in_the_planning_job_only_when_the_plan_starts_no_other_job(self) -> None:
+        self.schemas = SCHEMAS
+        custom = "version: 1\nparts:\n  custom:\n    script: ci/check.sh\n    paths: [src/]\n"
+        suites = "version: 1\nparts:\n  suite-selection:\n    suites: tests/suites.json\n"
+        units = self.directory / "unit-decisions.json"
+
+        def decisions(run: bool, reused: bool = False) -> tuple[str, ...]:
+            units.write_text(json.dumps({"run": run, "reused": reused, "reason": "decided", "units": {}}), encoding="utf-8")
+            return "--unit-decisions", str(units)
+
+        for case, configuration, changed, options, place in (
+                ("no part switched on", "version: 1\n", "README.md", (), "plan"),
+                ("no changed path of a part", custom, "README.md", (), "plan"),
+                ("a selected part", custom, "src/app.py", (), "repository-hygiene"),
+                ("selected suites", suites, "README.md", (True,), "repository-hygiene"),
+                ("no suite selected", suites, "README.md", (False,), "plan"),
+                ("every suite taken over", suites, "README.md", (False, True), "plan"),
+                ("an edit, whose wait is a job", custom, "README.md", ("edited",), "repository-hygiene")):
+            with self.subTest(case):
+                base = self.commit({CONFIGURATION: configuration, "README.md": f"before {case}\n", "src/app.py": f"before {case}\n"})
+                head = self.commit({changed: f"after {case}\n"})
+                arguments = ("--event", "pull_request", "--event-action", "edited") if options == ("edited",) else decisions(*options) if options else ()
+                outcome = self.plan("--base", base, "--head", head, "--compare", "direct", *arguments)
+                self.assertEqual(0, outcome.status, outcome.summary)
+                self.assertEqual((True, place), tuple(outcome.plan["parts"]["repository-hygiene"][key] for key in ("run", "job")))
+
+    def test_every_part_runs_beside_hygiene_when_the_changed_files_are_unknown(self) -> None:
+        self.schemas = SCHEMAS
+        self.commit({CONFIGURATION: "version: 1\nparts:\n  custom:\n    script: ci/check.sh\n    paths: [src/]\n"})
+        self.assertEqual("repository-hygiene", self.plan().plan["parts"]["repository-hygiene"]["job"])
+
+
 class TimeLimitTests(PipelineFixture):
     def test_the_plan_sets_a_positive_timeout_minutes_for_every_job_of_the_pipeline(self) -> None:
         self.schemas = SCHEMAS
@@ -1223,11 +1057,11 @@ class TimeLimitTests(PipelineFixture):
         expected_jobs = {
             "plan", "custom", "dotnet-test", "dotnet-verify", "fs25-verify", "node-test", "powershell-test", "python-test", "python-verify",
             "repository-hygiene", "suite-selection-linux", "suite-selection-windows",
-            "suite-selection-results", "verdict",
+            "verdict",
         }
         self.assertEqual(expected_jobs, set(timeouts))
         self.assertNotIn("wait-for-code", outcome.plan)
-        self.assertEqual(5, timeouts["verdict"])
+        self.assertEqual(12, timeouts["verdict"])
         for job, minutes in timeouts.items():
             with self.subTest(job=job):
                 self.assertIsInstance(minutes, int)
@@ -1335,13 +1169,125 @@ class PartInputsAndDeparturesTests(PipelineFixture):
                 outcome = self.plan("--base", base, "--head", head)
                 self.assertEqual(0, outcome.status, outcome.summary)
                 self.assertIs(True, outcome.plan["parts"][expected_part]["run"], outcome.summary)
-                self.assertEqual(f"{changed_file} changed", outcome.plan["parts"][expected_part]["reason"])
+                self.assertEqual(f"`{changed_file}` changed", outcome.plan["parts"][expected_part]["reason"])
         # An unrelated file selects none of these parts.
         git(self.repository, "reset", "--quiet", "--hard", base)
         head = self.commit({"README.md": "updated\n"})
         outcome = self.plan("--base", base, "--head", head)
         for part in ("custom", "dotnet-test", "node-test", "python-test", "python-verify"):
             self.assertIs(False, outcome.plan["parts"][part]["run"], part)
+
+    IMPLIED_INPUTS_CONFIGURATION = """\
+        version: 1
+        parts:
+          dotnet-test:
+            projects:
+              - sdk-version: "10.0.x"
+                project: services/shop/Shop.Tests.csproj
+              - sdk-version: "10.0.x"
+                project: services/shop/Shop.slnx
+            paths: [src/]
+          python-test:
+            projects:
+              - python-version: "3.14"
+                working-directory: services/shop
+            paths: [src/]
+          python-verify:
+            projects:
+              - python-version: "3.13"
+                working-directory: services/shop
+            paths: [src/]
+          node-test:
+            projects:
+              - working-directory: services/shop
+            paths: [src/]
+        """
+
+    def selected(self, base: str, head: str) -> dict[str, str]:
+        """The project parts that run for the change, each with its reason."""
+        outcome = self.plan("--base", base, "--head", head)
+        self.assertEqual(0, outcome.status, outcome.summary)
+        self.assertEqual({}, outcome.plan["unmatched-paths"])
+        parts = {name: outcome.plan["parts"][name] for name in ("dotnet-test", "python-test", "python-verify", "node-test")}
+        return {name: part["reason"] for name, part in parts.items() if part["run"]}
+
+    def test_a_configuration_file_that_a_tool_finds_by_itself_selects_the_parts_that_run_the_tool(self) -> None:
+        names = {
+            "dotnet-test": ["global.json", "nuget.config", "NuGet.Config", ".editorconfig", ".globalconfig", "Directory.Build.props",
+                            "Directory.Build.targets", "Directory.Build.rsp", "Directory.Packages.props", "Directory.Solution.props",
+                            "Directory.Solution.targets"],
+            # The two files that both Python parts read come first in both lists, so that one commit holds each of them once.
+            "python-test": ["pyproject.toml", "setup.cfg", "pytest.toml", ".pytest.toml", "pytest.ini", ".pytest.ini", "tox.ini", "conftest.py"],
+            "python-verify": ["pyproject.toml", "setup.cfg", "ruff.toml", ".ruff.toml", "mypy.ini", ".mypy.ini"],
+            "node-test": ["package.json", ".browserslistrc", "browserslist", ".postcssrc", ".postcssrc.json", ".postcssrc.yaml", ".postcssrc.yml",
+                          ".postcssrc.ts", ".postcssrc.cts", ".postcssrc.mts", ".postcssrc.js", ".postcssrc.cjs", ".postcssrc.mjs",
+                          "postcss.config.ts", "postcss.config.cts", "postcss.config.mts", "postcss.config.js", "postcss.config.cjs",
+                          "postcss.config.mjs", "postcss.config.json"],
+        }
+        base = self.commit({CONFIGURATION: self.IMPLIED_INPUTS_CONFIGURATION, "src/a.txt": "1\n"})
+        for index in range(max(map(len, names.values()))):
+            added = {part: f"services/{files[index]}" for part, files in names.items() if index < len(files)}
+            with self.subTest(added=added):
+                head = self.commit(dict.fromkeys(added.values(), "1\n"))
+                self.assertEqual({part: f"`{path}` changed" for part, path in added.items()}, self.selected(base, head))
+                git(self.repository, "reset", "--quiet", "--hard", base)
+        head = self.commit({"services/eslint.config.js": "1\n", "services/ci.runsettings": "1\n"})
+        self.assertEqual({}, self.selected(base, head))
+
+    def test_an_implied_input_selects_its_part_from_the_project_s_folder_up_to_the_root_and_nowhere_else(self) -> None:
+        names = {"dotnet-test": "Directory.Build.props", "python-test": "pytest.ini", "python-verify": "ruff.toml", "node-test": ".browserslistrc"}
+        base = self.commit({CONFIGURATION: self.IMPLIED_INPUTS_CONFIGURATION, "src/a.txt": "1\n"})
+        for folder in ("", "services/", "services/shop/"):
+            for change, text in (("added", "1\n"), ("changed", "2\n"), ("removed", None)):
+                with self.subTest(folder=folder, change=change):
+                    head = self.commit({folder + name: text for name in names.values()})
+                    self.assertEqual(set(names), set(self.selected(base, head)))
+                    base = head
+        head = self.commit({folder + name: "1\n" for folder in ("other/", "services/shopping/", "services/other/", "docs/services/shop/")
+                            for name in names.values()})
+        self.assertEqual({}, self.selected(base, head))
+
+    def test_the_target_files_named_after_a_solution_select_its_part_from_the_solution_s_folder_only(self) -> None:
+        base = self.commit({CONFIGURATION: self.IMPLIED_INPUTS_CONFIGURATION, "src/a.txt": "1\n"})
+        for path, runs in (
+            ("services/shop/before.Shop.sln.targets", True),
+            ("services/shop/after.Shop.slnx.targets", True),
+            ("after.Shop.sln.targets", False),
+        ):
+            with self.subTest(path=path):
+                head = self.commit({path: "<Project />\n"})
+                self.assertIs(runs, "dotnet-test" in self.selected(base, head))
+                base = head
+
+    def test_the_python_language_step_selects_a_python_test_part_only_when_that_part_runs_it(self) -> None:
+        def configuration(verify: str) -> str:
+            return ("version: 1\nparts:\n  python-test:\n    projects:\n"
+                    "      - {python-version: \"3.14\", working-directory: backend, install: dev}\n    paths: [src/]\n" + verify)
+
+        def verify(project: str) -> str:
+            return f"  python-verify:\n    projects:\n      - {{{project}}}\n    paths: [src/]\n"
+
+        same = {"part:python-test": "a" * 64, "part:python-verify": "b" * 64, "language:python": "c" * 64}
+        shared = self.directory / "shared-lookup.json"
+        for case, text, runs in (
+            ("no verification", configuration(""), False),
+            ("another version", configuration(verify('python-version: "3.13", working-directory: backend, install: dev')), False),
+            ("another folder", configuration(verify('python-version: "3.14", working-directory: cli')), False),
+            ("the same project", configuration(verify('python-version: "3.14", working-directory: backend')), True),
+        ):
+            base = self.commit({CONFIGURATION: text, "README.md": f"{case}\n"})
+            for source, files, current in (
+                ("digest", {"README.md": "2\n"}, {**same, "language:python": "d" * 64}),
+                ("shared code", {"actions/python-language-step/python_language_step.py": f"{case}\n"}, same),
+                ("pins", {"actions/repository-hygiene/pins.json": f"{case}\n"}, same),
+            ):
+                with self.subTest(case=case, source=source):
+                    shared.write_text(json.dumps({"digests": current, "previous": same}), encoding="utf-8")
+                    head = self.commit(files)
+                    outcome = self.plan("--base", base, "--head", head, "--shared-lookup", str(shared))
+                    self.assertEqual(0, outcome.status, outcome.summary)
+                    self.assertIs(runs, outcome.plan["parts"]["python-test"]["run"])
+                    base = head
 
     def test_a_paths_pattern_that_matches_no_tracked_file_is_reported_by_the_plan(self) -> None:
         base = self.commit({
@@ -1519,14 +1465,6 @@ class PartInputsAndDeparturesTests(PipelineFixture):
                 for unchanged in ("custom", "node-test", "python-test"):
                     self.assertIs(False, outcome.plan["parts"][unchanged]["run"], unchanged)
 
-    def test_output_writes_the_plan_json_document(self) -> None:
-        base = self.commit({CONFIGURATION: "version: 1\nparts:\n  custom:\n    script: ci/check.sh\n", "ci/check.sh": "exit 0\n", "README.md": "1\n"})
-        head = self.commit({"README.md": "2\n"})
-        destination = self.directory / "ci-plan.json"
-        outcome = self.plan("--base", base, "--head", head, "--output", str(destination))
-        self.assertEqual(0, outcome.status, outcome.summary)
-        self.assertEqual(outcome.plan, json.loads(destination.read_text(encoding="utf-8")))
-
 
 class DotnetVerifyPlanTests(PipelineFixture):
     """Automatic input selection, conservative fallbacks, reuse and digest invalidation for ``dotnet-verify``."""
@@ -1664,7 +1602,7 @@ class DotnetVerifyPlanTests(PipelineFixture):
             self.assertTrue(run, reason)
             self.assertEqual({"dotnet-verify-unreadable-config": 1}, outcome.plan.get("fallbacks"))
 
-    def test_root_working_directory_and_behind_push_selection(self) -> None:
+    def test_root_working_directory_selection(self) -> None:
         configuration = 'version: 1\nparts:\n  dotnet-verify:\n    sdk-version: "10.0.x"\n'
         base = self.commit({
             CONFIGURATION: configuration,
@@ -1684,55 +1622,8 @@ class DotnetVerifyPlanTests(PipelineFixture):
                 run, reason = self.decision(self.plan("--base", base, "--head", head))
                 self.assertEqual(expected, run, reason)
 
-        # Behind push: base-side .cs change selects dotnet-verify even when the PR itself changed only README.md.
-        git(self.repository, "reset", "--quiet", "--hard", base)
-        landing_base = self.commit({"src/App.cs": "class A { int X; }\n"})
-        pushed_head = self.commit({"README.md": "pr\n"})
-        digests = {"part:dotnet-verify": "a" * 64}
-        push_lookup = self.directory / "behind-lookup.json"
-        shared_lookup = self.directory / "behind-shared.json"
-        push_lookup.write_text(json.dumps({
-            "case": "behind", "head": pushed_head, "tested_base": base, "landing_base": landing_base, "tested_digests": digests,
-        }), encoding="utf-8")
-        shared_lookup.write_text(json.dumps({"digests": digests, "previous": digests}), encoding="utf-8")
-        run, reason = self.decision(self.plan("--lookup", str(push_lookup), "--shared-lookup", str(shared_lookup)))
-        self.assertTrue(run, reason)
-        self.assertIn("src/App.cs", reason)
-
-        # Behind push where both base and PR changed only unrelated files skips dotnet-verify.
-        git(self.repository, "reset", "--quiet", "--hard", base)
-        unrelated_base = self.commit({"README.md": "base\n"})
-        unrelated_head = self.commit({"NOTES.txt": "pr\n"})
-        push_lookup.write_text(json.dumps({
-            "case": "behind", "head": unrelated_head, "tested_base": base, "landing_base": unrelated_base, "tested_digests": digests,
-        }), encoding="utf-8")
-        run, reason = self.decision(self.plan("--lookup", str(push_lookup), "--shared-lookup", str(shared_lookup)))
-        self.assertFalse(run, reason)
-
-    def test_identical_reuse_digest_invalidation_edited_pr_and_omitted_part(self) -> None:
-        configuration = 'version: 1\nparts:\n  dotnet-verify:\n    sdk-version: "10.0.x"\n'
-        base = self.commit({
-            CONFIGURATION: configuration,
-            ".csharpierrc.json": json.dumps({"overrides": [{"files": "*.custom", "formatter": "csharp"}]}),
-            "README.md": "1\n",
-        })
-        head = self.commit({"README.md": "2\n"})
-        digests = {"part:dotnet-verify": "a" * 64}
-        push_lookup = self.directory / "push-lookup.json"
-        shared_lookup = self.directory / "shared-lookup.json"
-        push_lookup.write_text(json.dumps({"case": "identical", "head": head, "landing_base": base, "pull_request": 9, "tested_digests": digests}), encoding="utf-8")
-        shared_lookup.write_text(json.dumps({"digests": digests, "previous": digests}), encoding="utf-8")
-        outcome = self.plan("--lookup", str(push_lookup), "--shared-lookup", str(shared_lookup))
-        run, reason = self.decision(outcome)
-        self.assertFalse(run, reason)
-        self.assertTrue(outcome.plan["parts"]["dotnet-verify"].get("reused"))
-
-        # Moved part:dotnet-verify digest invalidates identical reuse.
-        shared_lookup.write_text(json.dumps({"digests": {"part:dotnet-verify": "b" * 64}, "previous": digests}), encoding="utf-8")
-        outcome = self.plan("--lookup", str(push_lookup), "--shared-lookup", str(shared_lookup))
-        run, reason = self.decision(outcome)
-        self.assertTrue(run, reason)
-        self.assertIn("part:dotnet-verify", reason)
+    def test_an_edited_pull_request_and_a_repository_without_the_part_do_not_run_it(self) -> None:
+        self.commit({CONFIGURATION: 'version: 1\nparts:\n  dotnet-verify:\n    sdk-version: "10.0.x"\n', "README.md": "1\n"})
 
         # Title-only PR edit does not rerun dotnet-verify.
         edited = self.plan("--event", "pull_request", "--event-action", "edited")

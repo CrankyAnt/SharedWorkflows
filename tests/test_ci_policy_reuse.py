@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import unittest
 
-from tests.ci_policy_support import REPOSITORY_ROOT, condition_holds, passed_list_steps, read_workflow
+from tests.ci_policy_support import REPOSITORY_ROOT, condition_holds, expression_value, hygiene_check_steps, passed_list_steps, read_workflow
 
 WORKFLOWS = REPOSITORY_ROOT / ".github" / "workflows"
 PREFIX = "suite-results-${{ github.event.pull_request.number }}-run-"
@@ -23,11 +24,6 @@ DISPATCH_IF = "github.event_name == 'repository_dispatch' && github.event.client
 UPLOADED = (
     "${{ !cancelled() && ((github.event_name == 'pull_request' && (steps.check.outcome == 'success' || steps.keep.outcome == 'success'))"
     f" || ({DEFAULT_BRANCH_ONLY} && steps.check.outcome == 'success')) }}}}"
-)
-DEFAULT_RECORD_SAVE_IF = (
-    "${{ !cancelled() && steps.verdict.outcome == 'success'"
-    " && steps.store-default.outputs.stored == 'true'"
-    f" && {DEFAULT_BRANCH_ONLY} }}}}"
 )
 DEFAULT_RECORD_SAVE_WITH = {
     "path": "${{ runner.temp }}/default-branch-record/record.json",
@@ -48,6 +44,31 @@ def steps_of(workflow: dict, job: str) -> list[dict]:
     return workflow["jobs"][job]["steps"]
 
 
+DECISION = "Decide the verdict from the plan and the results of the parts"
+TEXT_ONLY = "Record that only the pull request text checks failed"
+FAILURE_REPORT = "Report that the passed results could not be stored"
+
+
+def storing_steps_that_run(steps: list[dict], record: str, *, verdict: str = "success", suite_jobs: str = "success", reads_record: str = "true",
+                           additions: str = "", failing: str = "") -> list[str]:
+    """The ids, or names, of the steps after the decision that run in a run that was not cancelled, whose ``RECORD`` is
+    ``record`` and whose step ``failing`` fails."""
+    decision = next(index for index, step in enumerate(steps) if step.get("id") == "verdict")
+    values = {f"steps.{step['id']}.outcome": "skipped" for step in steps if "id" in step}
+    values |= {"env.RECORD": record, "needs.suite-selection-jobs.result": suite_jobs, "needs.plan.outputs.reads-record": reads_record, "steps.verdict.outcome": verdict,
+               "steps.additions.outputs.found": additions, "steps.store.outputs.stored": "", "steps.store-default.outputs.stored": ""}
+    ran = []
+    for step in steps[decision + 1:]:
+        if step["name"] == TEXT_ONLY or not condition_holds(step["if"], values):
+            continue
+        key = step.get("id") or step["name"]
+        ran.append(key)
+        values[f"steps.{key}.outcome"] = "failure" if key == failing else "success"
+        if key in ("store", "store-default") and key != failing:
+            values[f"steps.{key}.outputs.stored"] = "true"
+    return ran
+
+
 class SelectionStepTests(unittest.TestCase):
     def setUp(self) -> None:
         self.text, workflow = read_workflow(WORKFLOWS / "pipeline.yml")
@@ -64,12 +85,22 @@ class SelectionStepTests(unittest.TestCase):
         self.assertTrue(restore_default["uses"].startswith("actions/cache/restore@"))
         lookup = next(step for step in self.steps if step.get("name") == "Look up the tested tree of the pushed commit's pull request")
         self.assertIn('suite_selection.py" lookup --root . --sha "$SHA"', lookup["run"])
-        self.assertIn('--default-record "$RUNNER_TEMP/default-branch-record/record.json"', lookup["run"])
+        self.assertIn('--branch "$BRANCH" --run-id "$RUN_ID"', lookup["run"])
+        self.assertNotIn("default-branch-record", lookup["run"], "an evicted record changes no last passed commit")
+        self.assertEqual("${{ github.event.repository.default_branch }}", lookup["env"]["BRANCH"])
+        self.assertEqual("${{ github.run_id }}", lookup["env"]["RUN_ID"])
         self.assertEqual("github.event_name == 'push' || github.event_name == 'repository_dispatch'", lookup["if"])
         self.assertEqual("${{ github.event_name == 'repository_dispatch' && github.event.client_payload.sha || github.sha }}", lookup["env"]["SHA"])
         self.assertEqual("${{ github.run_attempt }}", lookup["env"]["RUN_ATTEMPT"])
         select = next(step for step in self.steps if step.get("id") == "select")
-        self.assertIn('--lookup "$RUNNER_TEMP/push-lookup.json"', select["run"])
+        # The record of the run that tested the landing goes from the lookup to the selection, and its digests' comparison
+        # starts from the last passed commit that the lookup names.
+        record = '"$RUNNER_TEMP/pull-request-record/record.json"'
+        self.assertIn(f"--pull-request-record {record}", lookup["run"])
+        self.assertIn(f'--lookup "$RUNNER_TEMP/push-lookup.json" --results {record} ', select["run"])
+        shared = next(step for step in self.steps if step.get("name") == "Look up the shared CI digests of the default branch")
+        self.assertIn(f'--lookup "$RUNNER_TEMP/push-lookup.json" --pull-request-record {record}', shared["run"])
+        self.assertEqual("${{ github.token }}", shared["env"]["GITHUB_TOKEN"])
 
     def test_plan_makes_read_only_cache_lookups_for_default_branch_and_pull_request_records_and_writes_tested_state(self) -> None:
         restores = [step for step in self.steps if str(step.get("uses", "")).startswith("actions/cache/")]
@@ -91,106 +122,177 @@ class SelectionStepTests(unittest.TestCase):
         self.assertTrue(upload_state["uses"].startswith("actions/upload-artifact@"))
         self.assertEqual("tested-state", upload_state["with"]["name"])
 
-    def test_the_plan_outputs_carry_the_units_the_reused_results_and_the_identical_tree(self) -> None:
-        for output in ("units", "reused", "reused-units", "identical"):
+    def test_the_plan_of_the_parts_reads_both_records_and_hands_on_its_keys_and_passes(self) -> None:
+        plan = next(step for step in self.steps if step.get("id") == "plan")
+        self.assertIn('--lookup "$RUNNER_TEMP/push-lookup.json" --results "$RUNNER_TEMP/pull-request-record/record.json"', plan["run"])
+        self.assertIn('--compare "$COMPARE" --results "$RUNNER_TEMP/suite-results/record.json"', plan["run"])
+        self.assertIn('--default-record "$RUNNER_TEMP/default-branch-record/record.json" --run-attempt "$RUN_ATTEMPT"', plan["run"])
+        self.assertEqual("${{ github.run_attempt }}", plan["env"]["RUN_ATTEMPT"])
+        restore = next(step for step in self.steps if step.get("name") == "Restore the passed results of the pull request")
+        self.assertIn("github.run_attempt == 1 && steps.initial-plan.outputs.reads-record == 'true'", restore["if"])
+        for output in ("part-keys", "reused-parts", "reads-record"):
+            self.assertEqual(f"${{{{ steps.plan.outputs.{output} }}}}", self.outputs.get(output))
+
+    def test_the_plan_outputs_carry_the_units_and_the_reused_results(self) -> None:
+        for output in ("units", "reused", "reused-units", "ignore-rules"):
             with self.subTest(output=output):
                 self.assertEqual(f"${{{{ steps.select.outputs.{output} }}}}", self.outputs.get(output))
 
 
 class StoreStepTests(unittest.TestCase):
-    def test_only_the_pipeline_stores_results_on_pull_requests_and_the_gitleaks_marker_on_the_default_branch(self) -> None:
+    def test_the_pipeline_stores_results_and_the_gitleaks_marker_and_beside_it_only_the_full_recording_stores(self) -> None:
         for path in sorted(WORKFLOWS.glob("*.yml")):
-            if path.name != "pipeline.yml":
+            if path.name not in ("pipeline.yml", "automation.yml"):
                 with self.subTest(workflow=path.name):
                     self.assertNotIn("actions/cache/save", path.read_text(encoding="utf-8"))
         pipeline_text, pipeline = read_workflow(WORKFLOWS / "pipeline.yml")
-        self.assertEqual(3, pipeline_text.count("uses: actions/cache/save"))
+        self.assertEqual(2, pipeline_text.count("uses: actions/cache/save"))
         pipeline_saves = {
             job: [step for step in body.get("steps", ()) if str(step.get("uses", "")).startswith("actions/cache/save@")]
             for job, body in pipeline["jobs"].items()
             if any(str(step.get("uses", "")).startswith("actions/cache/save@") for step in body.get("steps", ()))
         }
-        self.assertEqual({"repository-hygiene", "suite-selection-results", "verdict"}, set(pipeline_saves))
-        self.assertEqual(1, len(pipeline_saves["suite-selection-results"]))
-        self.assertEqual(1, len(pipeline_saves["repository-hygiene"]))
-        self.assertEqual(1, len(pipeline_saves["verdict"]))
-        verdict_steps = steps_of(pipeline, "verdict")
-        verdict_decision = next(step for step in verdict_steps if step.get("id") == "verdict")
-        store_default = next(step for step in verdict_steps if step.get("id") == "store-default")
-        default_save = pipeline_saves["verdict"][0]
-        self.assertLess(verdict_steps.index(verdict_decision), verdict_steps.index(store_default))
-        self.assertLess(verdict_steps.index(store_default), verdict_steps.index(default_save))
-        self.assertEqual("Store the default-branch record in the default branch's cache", default_save["name"])
-        self.assertEqual(DEFAULT_RECORD_SAVE_IF, default_save["if"])
-        self.assertEqual(DEFAULT_RECORD_SAVE_WITH, default_save["with"])
-        for event, ref_type, ref_name, verdict_outcome, stored, expected in (
-            ("push", "branch", "main", "success", "true", True),
-            ("repository_dispatch", "branch", "main", "success", "true", True),
-            ("pull_request", "branch", "main", "success", "true", False),
-            ("push", "branch", "feat-branch", "success", "true", False),
-            ("push", "tag", "main", "success", "true", False),
-            ("push", "branch", "main", "failure", "true", False),
-            ("push", "branch", "main", "success", "", False),
-        ):
-            with self.subTest(event=event, ref_type=ref_type, ref_name=ref_name, verdict_outcome=verdict_outcome, stored=stored):
-                self.assertEqual(expected, condition_holds(default_save["if"], {
-                    "github.event_name": event, "github.ref_type": ref_type, "github.ref_name": ref_name,
-                    "github.event.repository.default_branch": "main",
-                    "steps.verdict.outcome": verdict_outcome, "steps.store-default.outputs.stored": stored,
-                }))
-        results = pipeline["jobs"]["suite-selection-results"]
-        self.assertEqual(
-            "${{ !cancelled() && needs.plan.outputs.plan != '' && github.event_name == 'pull_request' && (needs.plan.outputs.units != '' || needs.plan.outputs.reused != '') }}",
-            results["if"],
-        )
-        self.assertEqual({
+        self.assertEqual({"verdict"}, set(pipeline_saves))
+        self.assertEqual([{
             "path": "${{ runner.temp }}/suite-results/record.json",
             "key": PREFIX + "${{ github.run_id }}-${{ github.run_attempt }}",
-        }, results["steps"][-1]["with"], "the pipeline stores under the key that the selection restores")
-        self.assertEqual(results["steps"][-1], pipeline_saves["suite-selection-results"][0])
-        wf_steps = steps_of(pipeline, "repository-hygiene")
-        marker_save = pipeline_saves["repository-hygiene"][0]
+        }, DEFAULT_RECORD_SAVE_WITH], [step["with"] for step in pipeline_saves["verdict"]],
+            "the pipeline stores under the keys that the plan restores")
+        wf_steps = hygiene_check_steps()
+        [marker_save] = [step for step in wf_steps if str(step.get("uses", "")).startswith("actions/cache/save@")]
         gitleaks = next(step for step in wf_steps if step.get("id") == "gitleaks")
         self.assertLess(wf_steps.index(gitleaks), wf_steps.index(marker_save))
         self.assertEqual("Store the default-branch Gitleaks scan marker", marker_save["name"])
         self.assertEqual(MARKER_SAVE_IF, marker_save["if"])
         self.assertEqual(MARKER_SAVE_WITH, marker_save["with"])
 
+    def test_a_run_writes_the_record_of_its_pull_request_or_of_the_default_branch(self) -> None:
+        record = read_workflow(WORKFLOWS / "pipeline.yml")[1]["jobs"]["verdict"]["env"]["RECORD"]
+        planned = {"plan": "written", "units": "{}", "reused": "{}"}
+        for case, event, ref_type, ref_name, outputs, expected in (
+            ("pull request", "pull_request", "branch", "12/merge", planned, "pull-request"),
+            ("pull request that took every unit over", "pull_request", "branch", "12/merge", {**planned, "units": ""}, "pull-request"),
+            ("pull request without a plan", "pull_request", "branch", "12/merge", {**planned, "plan": ""}, ""),
+            ("pull request without a selection", "pull_request", "branch", "12/merge", {"plan": "written", "units": "", "reused": ""}, "pull-request"),
+            ("edited pull request", "pull_request edited", "branch", "12/merge", planned, ""),
+            ("default-branch push", "push", "branch", "main", planned, "default-branch"),
+            ("default-branch push without a selection", "push", "branch", "main", {"plan": "written", "units": "", "reused": ""}, "default-branch"),
+            ("dispatch run", "repository_dispatch", "branch", "main", planned, "default-branch"),
+            ("push to another branch", "push", "branch", "topic", planned, ""),
+            ("tag named as the default branch", "push", "tag", "main", planned, ""),
+        ):
+            with self.subTest(case=case):
+                name, _, action = event.partition(" ")
+                self.assertEqual(expected, expression_value(record, {
+                    "github": {"event_name": name, "ref_type": ref_type, "ref_name": ref_name, "event": {"action": action, "repository": {"default_branch": "main"}}},
+                    "needs": {"plan": {"outputs": outputs}},
+                }))
+
+    def test_the_verdict_job_stores_after_its_decision_what_the_verdict_allows(self) -> None:
+        steps = steps_of(read_workflow(WORKFLOWS / "pipeline.yml")[1], "verdict")
+        fetch = ["selection", "passed", "additions-artifacts", "additions"]
+        written = ["store", "cache-record", "cached-record", "upload-record"]
+        default = ["store-default", "cache-default-record", "cached-default-record"]
+        for case, record, state, expected in (
+            ("green pull request", "pull-request", {}, [*fetch, *written]),
+            ("red pull request", "pull-request", {"verdict": "failure", "suite_jobs": "failure"}, [*fetch, *written]),
+            ("pull request with additions", "pull-request", {"verdict": "failure", "suite_jobs": "failure", "additions": "true"},
+             [*fetch, "entry-times", "tested-tree", *written]),
+            ("pull request that took every unit over", "pull-request", {"suite_jobs": "skipped"}, ["selection", *written]),
+            ("pull request without suites and parts", "pull-request", {"suite_jobs": "skipped", "reads_record": "false"}, ["selection", "store", "upload-record"]),
+            ("pull request without a decision", "pull-request", {"verdict": "skipped"}, []),
+            ("green default branch", "default-branch", {}, ["selection", "passed", *default]),
+            ("green default branch without suite jobs", "default-branch", {"suite_jobs": "skipped"}, ["selection", *default]),
+            ("red default branch", "default-branch", {"verdict": "failure", "suite_jobs": "failure"}, []),
+            ("neither record", "", {}, []),
+        ):
+            with self.subTest(case=case):
+                self.assertEqual(expected, storing_steps_that_run(steps, record, **state))
+
+    def test_a_storing_step_that_fails_is_reported_and_stores_no_partial_record(self) -> None:
+        steps = steps_of(read_workflow(WORKFLOWS / "pipeline.yml")[1], "verdict")
+        saves = {"cache-record", "upload-record", "cache-default-record"}
+        for record, additions in (("pull-request", "true"), ("default-branch", "")):
+            for failing in storing_steps_that_run(steps, record, additions=additions):
+                with self.subTest(record=record, failing=failing):
+                    ran = storing_steps_that_run(steps, record, additions=additions, failing=failing)
+                    self.assertEqual(FAILURE_REPORT, ran[-1])
+                    if failing in ("cached-record", "cached-default-record"):
+                        continue
+                    if failing not in saves:
+                        self.assertEqual(set(), saves & set(ran), "a record without all its passes replaces no earlier one")
+                    elif record == "pull-request":
+                        self.assertLessEqual({"cache-record", "upload-record"}, set(ran), "each copy is stored on its own")
+
+    def test_no_storing_step_can_turn_the_verdict_red_or_run_before_it(self) -> None:
+        _, pipeline = read_workflow(WORKFLOWS / "pipeline.yml")
+        steps = steps_of(pipeline, "verdict")
+        names = [step["name"] for step in steps]
+        self.assertEqual(["Load the plan program from this workflow revision", DECISION, TEXT_ONLY], names[:3])
+        for step in steps[3:]:
+            with self.subTest(step=step["name"]):
+                self.assertEqual("true", str(step.get("continue-on-error")).lower())
+                self.assertEqual("1", str(step.get("timeout-minutes")))
+        for step in steps[:3]:
+            self.assertNotIn("continue-on-error", step)
+        limit = json.loads((REPOSITORY_ROOT / "actions" / "pipeline" / "timeouts.json").read_text(encoding="utf-8"))["verdict"]
+        for record, additions in (("pull-request", "true"), ("default-branch", "")):
+            minutes = len(storing_steps_that_run(steps, record, additions=additions)) + 1
+            self.assertGreater(limit, minutes, "storing steps and their report that all reach their limit leave the job time for its decision")
+
     def test_store_keys_the_passed_units_under_the_run_s_additions_in_a_checkout_of_the_tested_tree(self) -> None:
         _, pipeline = read_workflow(WORKFLOWS / "pipeline.yml")
-        steps = steps_of(pipeline, "suite-selection-results")
-        names = [step.get("name") or step.get("uses", "").split("@")[0] for step in steps]
-        found = names.index("Find the additions of the run")
-        additions = steps[found - 1]
-        self.assertTrue(additions["uses"].startswith("actions/download-artifact@"))
-        self.assertEqual({"pattern": "recording-additions-*", "path": "${{ runner.temp }}/suite-results/additions"}, additions["with"],
+        steps = {step["id"]: step for step in steps_of(pipeline, "verdict") if "id" in step}
+        self.assertEqual({"pattern": "suite-results-*", "path": "${{ runner.temp }}/suite-results/passed"}, steps["passed"]["with"])
+        self.assertEqual({"pattern": "recording-additions-*", "path": "${{ runner.temp }}/suite-results/additions"}, steps["additions-artifacts"]["with"],
                          "the artifacts that the additions workflow applies")
-        self.assertEqual("additions", steps[found]["id"])
-        self.assertIn('-name additions.json', steps[found]["run"])
-        entry_times = steps[found + 1]
-        self.assertTrue(entry_times["uses"].startswith("actions/download-artifact@"))
-        self.assertIn("steps.additions.outputs.found == 'true'", entry_times["if"])
-        self.assertEqual({"pattern": "recording-entry-times-*", "path": "${{ runner.temp }}/suite-results/additions/entry-times"}, entry_times["with"])
-        checkout = steps[found + 2]
+        self.assertIn("-name additions.json", steps["additions"]["run"])
+        self.assertEqual({"pattern": "recording-entry-times-*", "path": "${{ runner.temp }}/suite-results/additions/entry-times"}, steps["entry-times"]["with"])
+        checkout = steps["tested-tree"]
         self.assertTrue(checkout["uses"].startswith("actions/checkout@"))
-        self.assertIn("steps.additions.outputs.found == 'true'", checkout["if"])
         self.assertEqual("false", str(checkout["with"]["persist-credentials"]).lower(), "the tested tree of the run, without a token")
         self.assertIn(checkout["with"].get("ref", ""), ("", "${{ github.event_name == 'repository_dispatch' && github.event.client_payload.sha || '' }}"),
                       "the commit that select checked out")
-        store = steps[found + 3]
-        self.assertEqual("store", store["id"])
+        store = steps["store"]
         self.assertEqual("${{ steps.additions.outputs.found }}", store["env"]["ADDITIONS"])
         self.assertIn('if [ "$ADDITIONS" = true ]; then set -- --additions "$RUNNER_TEMP/suite-results/additions" --root .; else set --; fi',
                       store["run"])
-        self.assertIn('--run-id "$RUN_ID" "$@" --output', store["run"])
+        self.assertIn('--run-id "$RUN_ID" --commit "$COMMIT" --tree "$TREE" --digests "$DIGESTS" "$@" --output', store["run"])
+        self.assertIn('--needs "$RUNNER_TEMP/needs.json" --selection-job plan ', store["run"], "the needs context that the verdict read")
 
-    def test_the_store_steps_decide_no_result_the_verdict_reads(self) -> None:
-        # A job that reports additions fails on its check; storing its passes changes neither that job nor the verdict.
-        _, workflow = read_workflow(WORKFLOWS / "pipeline.yml")
-        for step in steps_of(workflow, "suite-selection-results"):
-            with self.subTest(workflow="pipeline.yml", step=step.get("name") or step.get("uses")):
-                self.assertNotIn("continue-on-error", step)
-                self.assertNotIn("steps.store.outputs", str(step.get("env", {})), "no verdict reads what store wrote")
+    def test_both_records_get_the_checks_that_the_plan_program_reads_from_the_needs_context(self) -> None:
+        _, pipeline = read_workflow(WORKFLOWS / "pipeline.yml")
+        steps = {step["id"]: step for step in steps_of(pipeline, "verdict") if "id" in step}
+        for name in ("store", "store-default"):
+            with self.subTest(step=name):
+                collect, store = [line for line in steps[name]["run"].splitlines() if "python3" in line]
+                self.assertIn('plan.py" passed-checks --needs "$RUNNER_TEMP/needs.json" --run-id "$RUN_ID" --output "$RUNNER_TEMP/passed-checks.json"', collect)
+                self.assertIn('--checks "$RUNNER_TEMP/passed-checks.json" ', store)
+        for job in ("plan", "repository-hygiene"):
+            self.assertEqual("${{ steps.hygiene-checks.outputs.steps }}", pipeline["jobs"][job]["outputs"]["hygiene-steps"])
+        self.assertLessEqual({"actionlint", "zizmor", "reuse"}, {step["id"] for step in hygiene_check_steps()})
+        plan = pipeline["jobs"]["plan"]["outputs"]
+        self.assertEqual(("${{ steps.changes.outputs.taken-over }}", "${{ steps.select.outputs.language-steps-taken-over }}"),
+                         (plan["hygiene-taken-over"], plan["language-steps-taken-over"]))
+
+    def test_a_record_that_the_cache_did_not_take_fails_a_storing_step(self) -> None:
+        # actions/cache/save ends successfully when it saved nothing.
+        _, pipeline = read_workflow(WORKFLOWS / "pipeline.yml")
+        steps = {step["id"]: step for step in steps_of(pipeline, "verdict") if "id" in step}
+        for save, check in (("cache-record", "cached-record"), ("cache-default-record", "cached-default-record")):
+            with self.subTest(save=save):
+                self.assertTrue(steps[check]["uses"].startswith("actions/cache/restore@"))
+                self.assertEqual({**steps[save]["with"], "lookup-only": "true", "fail-on-cache-miss": "true"},
+                                 {name: value if isinstance(value, str) else str(value).lower() for name, value in steps[check]["with"].items()})
+
+    def test_a_pull_request_run_uploads_the_record_that_it_caches(self) -> None:
+        _, pipeline = read_workflow(WORKFLOWS / "pipeline.yml")
+        steps = {step["id"]: step for step in steps_of(pipeline, "verdict") if "id" in step}
+        upload = steps["upload-record"]
+        self.assertTrue(upload["uses"].startswith("actions/upload-artifact@"))
+        self.assertEqual(steps["cache-record"]["with"]["path"], upload["with"]["path"])
+        self.assertEqual("30", str(upload["with"]["retention-days"]))
+        self.assertFalse(upload["with"]["name"].startswith(("suite-results-", "recording-")), "no download of a run's passes or additions takes the record")
 
 
 def outside_the_full_recording(workflow: dict) -> dict:
@@ -210,10 +312,10 @@ class SuiteJobTests(unittest.TestCase):
 
     def test_each_job_that_runs_units_uploads_its_passed_entry_files_after_its_check_without_those_with_additions(self) -> None:
         for job, name, keep, expected_env in (
-                ("linux", "suite-results-shard-${{ matrix.shard.shard }}",
+                ("linux", "suite-results-linux-shard-${{ matrix.shard.shard }}",
                  'PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" python3 "$RECORDING/recording.py" keep --additions "$ADDITIONS" "$RUNNER_TEMP/suite-results/passed.json"',
                  {"RECORDING": "${{ steps.recording.outputs.path }}", "ADDITIONS": "${{ steps.check.outputs.additions }}"}),
-                ("windows", "suite-results-windows",
+                ("windows", "suite-results-windows-shard-${{ matrix.shard.shard }}",
                  'python "$env:RECORDING\\recording.py" keep --additions "$env:ADDITIONS" "$env:RUNNER_TEMP\\suite-results\\passed.json"\n'
                  "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }",
                  {"RECORDING": "${{ steps.recording.outputs.path }}", "ADDITIONS": "${{ steps.check.outputs.additions }}",

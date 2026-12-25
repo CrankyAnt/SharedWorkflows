@@ -20,8 +20,9 @@ from unittest import mock
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from tests import temporary_support
-from tests.pipeline_fixtures import REPOSITORY_ROOT
+from tests.stand_in_server import StandInServer
 
+REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 MEASUREMENT_FOLDER = REPOSITORY_ROOT / "actions" / "measurement"
 SCRIPT = MEASUREMENT_FOLDER / "measurement.py"
 
@@ -156,11 +157,14 @@ class MeasuredRepository:
         plan_expired: bool = False,
         plan_created_at: str | None = None,
         extra_artifacts: list[tuple[dict, str, bool]] | None = None,
+        recordings: dict[str, tuple[dict, str]] | None = None,  # per artifact of a shard's recording step its document and creation time
         extra_jobs: list[dict] | None = None,
         attempt_1: dict | None = None,
         workflow: str = "ci.yml",
         updated_at: str | None = None,
         head_branch: str = "main",
+        head_sha: str = "0" * 40,
+        display_title: str = "a change",
     ) -> int:
         run_id = self._next_run
         self._next_run += 1
@@ -172,6 +176,8 @@ class MeasuredRepository:
             "conclusion": conclusion,
             "run_attempt": run_attempt,
             "head_branch": head_branch,
+            "head_sha": head_sha,
+            "display_title": display_title,
             "created_at": created_at,
             "updated_at": updated_at or verdict_completed_at or created_at,
             "html_url": f"https://github.example/{self.full_name}/actions/runs/{run_id}",
@@ -237,6 +243,11 @@ class MeasuredRepository:
                 "workflow_run": {"id": run_id, "head_branch": head_branch},
             })
             self.artifact_zips[artifact_id] = plan_zip(extra_plan)
+        for name, (document, recorded_at) in (recordings or {}).items():
+            artifact_id = self._next_artifact
+            self._next_artifact += 1
+            artifacts.append({"id": artifact_id, "name": name, "expired": False, "created_at": recorded_at, "workflow_run": {"id": run_id, "head_branch": head_branch}})
+            self.artifact_zips[artifact_id] = plan_zip(document, "additions.json")
         self.artifacts[run_id] = artifacts
         return run_id
 
@@ -349,13 +360,11 @@ class MeasurementStandIn:
             def log_message(self, *arguments) -> None:
                 pass
 
-        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.server = StandInServer(Handler)
+        self.url = self.server.url
 
     def close(self) -> None:
-        self.server.shutdown()
-        self.server.server_close()
+        self.server.close()
 
     def repository(self, full_name: str, *, installed: bool = True, archived: bool = False, has_workflow: bool = True) -> MeasuredRepository:
         repo = MeasuredRepository(full_name, archived=archived, has_workflow=has_workflow)
@@ -393,6 +402,8 @@ class MeasurementStandIn:
                 return self._json(404, {"message": "Not Found"})
             workflow = wf_match.group(1)
             matching = [r for r in repo.runs if r["path"] == f".github/workflows/{workflow}"]
+            if "branch" in query:
+                matching = sorted((r for r in matching if r["head_branch"] == query["branch"]), key=lambda r: r["id"], reverse=True)
             if "created" in query:
                 matching = [r for r in matching if _matches_created_filter(r["created_at"], query["created"])]
             total_count = len(matching)

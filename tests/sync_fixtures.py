@@ -13,7 +13,6 @@ import os
 import re
 import subprocess
 import sys
-import threading
 from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import dataclass
 from pathlib import Path
@@ -23,6 +22,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 from tests import temporary_support
 from tests.consumer_checks_fixtures import CALLERS, SHARED, SYNC_BRANCH, WORKFLOWS, template
 from tests.pipeline_fixtures import CONFIGURATION, REPOSITORY_ROOT, PipelineFixture, write
+from tests.stand_in_server import StandInServer
 
 SYNC_FOLDER = REPOSITORY_ROOT / "actions" / "sync"
 SCRIPT = SYNC_FOLDER / "sync.py"
@@ -173,13 +173,11 @@ class GitHubStandIn:
             def log_message(self, *arguments) -> None:
                 pass
 
-        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.server = StandInServer(Handler)
+        self.url = self.server.url
 
     def close(self) -> None:
-        self.server.shutdown()
-        self.server.server_close()
+        self.server.close()
 
     def repository(self, full_name: str, files: dict[str, str], installed: bool = True) -> Repository:
         self.repositories[full_name] = Repository(full_name, files)

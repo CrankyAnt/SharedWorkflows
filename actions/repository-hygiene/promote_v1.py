@@ -58,15 +58,15 @@ that start they ask GitHub about no other repository and send none an event. "Pr
 from __future__ import annotations
 
 import argparse
-import ast
 import base64
 import contextlib
-import hashlib
 import json
 import os
 import re
 import shlex
 import subprocess
+import sys
+import tarfile
 import tempfile
 import time
 import urllib.error
@@ -90,58 +90,12 @@ GITLEAKS_OPTIONS = ("--config", ".gitleaks.toml", "--baseline-path", ".gitleaks-
 SCRIPT_COMMAND = "python3 actions/repository-hygiene/promote_v1.py"
 PROMOTION, ROLLBACK, FIRST_CREATION = "promotion", "rollback", "first creation"
 SCAN_REFUSAL = "the Gitleaks scan of the tag push reports a finding or could not run"
-# Shared digest inputs, matching actions/recording/recording.py.
-RECORDING_DIR = "actions/recording"
-WINDOWS_ONLY_PARTS = ("etw-consumer/", "etw_consumer_build.py")
-SUITE_JOBS_WORKFLOW = ".github/workflows/suite-jobs.yml"
-PIPELINE_WORKFLOW = ".github/workflows/pipeline.yml"
-TIMEOUTS_FILE = "actions/pipeline/timeouts.json"
-TOOL_INSTALLER_FILES = ("actions/repository-hygiene/install_tools.py", "actions/repository-hygiene/pins.py")
-LANGUAGE_STEP_FOLDERS = {"python": "actions/python-language-step"}
-LANGUAGE_STEP_PYTHON_TOOLS = {"python": ("ruff", "mypy")}
-# The folders whose files each part's job runs, apart from the consumer kit; with the part's extra files, its time
-# limit in ``timeouts.json`` and its job in the pipeline workflow they make up its part digest.
-# ``SharedDigestScopeTests`` in tests/test_suite_selection_reuse.py ties these scopes to those of
-# actions/recording/recording.py.
-PART_DIGEST_FOLDERS: dict[str, tuple[str, ...]] = {
-    "custom": (),
-    "dotnet-test": ("actions/dotnet-test",),
-    "dotnet-verify": ("actions/dotnet-verify",),
-    "fs25-verify": ("actions/fs25-verify",),
-    "node-test": ("actions/node-test",),
-    "powershell-test": ("actions/powershell-test",),
-    "python-test": ("actions/python-tests",),
-    "python-verify": ("actions/python-tests",),
-}
-PART_DIGEST_FILES: dict[str, tuple[str, ...]] = {
-    "custom": ("actions/pipeline/schema/v1/setups.json",),
-    "fs25-verify": ("actions/repository-hygiene/action.yml",),
-}
-PART_EXCLUDED_FOLDERS = ("consumer-kit",)
-HYGIENE_DIR = "actions/repository-hygiene"
-HYGIENE_DIGEST_SCRIPTS: dict[str, tuple[str, ...]] = {
-    "actionlint": ("hygiene.py", "install_tools.py", "pins.py"),
-    "zizmor": ("hygiene.py", "install_tools.py", "pins.py"),
-    "zizmor-policy": ("zizmor-policy.yml",),
-    "packages": ("hygiene.py", "dependabot_coverage.py", "package-ecosystems.json"),
-    "markdown": ("hygiene.py", "link_check.py"),
-    "reuse": ("hygiene.py", "install_tools.py", "pins.py"),
-}
-HYGIENE_DIGEST_PINS: dict[str, tuple[tuple[str, str], ...]] = {
-    "actionlint": (("tools", "actionlint"), ("tools", "shellcheck")),
-    "zizmor": (("tools", "zizmor"),),
-    "reuse": (("python", "reuse"),),
-}
-HYGIENE_DIGEST_WORKFLOW: dict[str, tuple[str, str]] = {
-    "actionlint": ("job", "repository-hygiene"),
-    "zizmor": ("job", "repository-hygiene"),
-    "packages": ("plan-step", "coverage"),
-    "markdown": ("plan-step", "links"),
-    "reuse": ("job", "repository-hygiene"),
-}
-# The line that ends a job's block in the pipeline workflow, as ``recording.JOB_BOUNDARY``.
-JOB_BOUNDARY = re.compile(r"^(?:  )?[A-Za-z_][A-Za-z0-9_-]*:(?:\s|$)")
-RECORDING_MODULE_SEARCH = ("actions/suite-selection", "actions/recording")
+# What a commit's program of the shared digests reads, and the command that prints them, newest first. A commit from
+# before ``digests.py`` prints them with the recording step. That command stays for good, because a rollback can move
+# ``v1`` to any validated commit.
+DIGEST_TREES = ("actions", ".github/workflows")
+DIGEST_COMMANDS = (("actions/recording/digests.py",), ("actions/recording/recording.py", "digest"))
+DIGEST_LINE = re.compile(r"^shared CI digests (\{.*\})$", re.MULTILINE)
 # GitHub's Ed25519 host key, as https://api.github.com/meta lists it under ssh_keys.
 GITHUB_HOST_KEY = "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
 MANAGEMENT_KEY = "sharedworkflows.managementRepository"
@@ -159,7 +113,7 @@ Fetcher = Callable[[str], bytes | None]
 
 
 class DigestScopeError(RuntimeError):
-    """A shared digest of a commit cannot be taken over all that it covers; the message names the part and the file."""
+    """The shared digests of a commit cannot be taken; the message holds what its program said."""
 
 
 class CiReadError(RuntimeError):
@@ -342,266 +296,33 @@ def verdict_stay_reason(conclusion: str | None) -> str | None:
     return f"the verdict `{VERDICT_CHECK}` of this commit had not completed when the wait ended."
 
 
-def _tree_blobs(root: Path, commit: str, paths: Sequence[str]) -> dict[str, str]:
-    """Map of tracked path to Git blob SHA in ``commit`` under ``paths``."""
-    result = subprocess.run(
-        ["git", "-C", str(root), "ls-tree", "-r", "--format=%(objectname)\t%(path)", commit, "--", *paths],
-        capture_output=True, text=True, check=False,
-    )
-    if result.returncode != 0:
-        return {}
-    blobs: dict[str, str] = {}
-    for line in result.stdout.splitlines():
-        blob, _, path = line.partition("\t")
-        if blob and path:
-            blobs[path] = blob
-    return blobs
-
-
-def _blob_bytes(root: Path, blob: str) -> bytes | None:
-    result = subprocess.run(["git", "-C", str(root), "cat-file", "blob", blob], capture_output=True, check=False)
-    return result.stdout if result.returncode == 0 else None
-
-
-def _loaded_recording_modules(root: Path, blobs: Mapping[str, str]) -> set[str]:
-    """Shared modules outside ``actions/recording`` that ``actions/recording/recording.py`` imports in a commit."""
-    entry = f"{RECORDING_DIR}/recording.py"
-    if entry not in blobs:
-        return set()
-    seen: set[str] = set()
-    pending = [entry]
-    while pending:
-        current = pending.pop()
-        if current in seen:
-            continue
-        seen.add(current)
-        raw = _blob_bytes(root, blobs[current])
-        if raw is None:
-            continue
-        try:
-            tree = ast.parse(raw.decode("utf-8"))
-        except (UnicodeDecodeError, SyntaxError):
-            continue
-        names: set[str] = set()
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Import):
-                names.update(alias.name.split(".", 1)[0] for alias in node.names)
-            elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
-                names.add(node.module.split(".", 1)[0])
-        for name in names:
-            for folder in RECORDING_MODULE_SEARCH:
-                candidate = f"{folder}/{name}.py"
-                if candidate in blobs and candidate not in seen:
-                    pending.append(candidate)
-                    break
-    return seen
-
-
-def _digest_entries(entries: Mapping[str, str]) -> str:
-    lines = "".join(f"{entries[name]}  {name}\n" for name in sorted(entries))
-    return hashlib.sha256(lines.encode("utf-8")).hexdigest()
-
-
-def part_job_text(workflow: str, job: str) -> str | None:
-    """The lines of the pipeline workflow that a part's job runs under, read as ``recording.part_job_text`` reads them:
-    the lines before ``jobs:`` and the job's block up to the next job line or top-level key (``JOB_BOUNDARY``) or the
-    end of the file, without trailing blank lines and trailing comments at the job's indentation or less; None when the
-    workflow has no such job."""
-    lines = workflow.splitlines()
-    try:
-        jobs = lines.index("jobs:")
-        start = lines.index(f"  {job}:", jobs + 1)
-    except ValueError:
-        return None
-    end = start + 1
-    while end < len(lines) and not JOB_BOUNDARY.match(lines[end]):
-        end += 1
-    block = lines[start:end]
-    while block and (not block[-1].strip() or (block[-1].lstrip().startswith("#") and not block[-1].startswith("   "))):
-        block.pop()
-    return "\n".join(lines[:jobs] + block) + "\n"
-
-
-def plan_step_text(workflow: str, step_id: str) -> str | None:
-    """The lines of the pipeline workflow that one light-check step of ``plan`` runs under, read as
-    ``recording.plan_step_text`` reads them."""
-    lines = workflow.splitlines()
-    try:
-        jobs = lines.index("jobs:")
-        plan_start = lines.index("  plan:", jobs + 1)
-    except ValueError:
-        return None
-    plan_end = plan_start + 1
-    while plan_end < len(lines) and not JOB_BOUNDARY.match(lines[plan_end]):
-        plan_end += 1
-    try:
-        steps_start = lines.index("    steps:", plan_start + 1, plan_end)
-    except ValueError:
-        return None
-    step_starts = [i for i in range(steps_start + 1, plan_end) if lines[i].startswith("      - ")]
-    for pos, start in enumerate(step_starts):
-        end = step_starts[pos + 1] if pos + 1 < len(step_starts) else plan_end
-        block = lines[start:end]
-        if any(line in (f"        id: {step_id}", f"      - id: {step_id}") for line in block):
-            while block and (not block[-1].strip() or (block[-1].lstrip().startswith("#") and not block[-1].startswith("       "))):
-                block.pop()
-            return "\n".join(lines[:jobs] + block) + "\n"
-    return None
-
-
-def _load_timeouts_blob(root: Path, commit: str, blobs: Mapping[str, str], *, require_complete: bool) -> dict[str, int]:
-    """Read and validate ``actions/pipeline/timeouts.json`` from ``commit``; fails loudly when unreadable or malformed,
-    and when missing if ``require_complete`` is True."""
-    if TIMEOUTS_FILE not in blobs:
-        if require_complete:
-            raise DigestScopeError(f"{TIMEOUTS_FILE} is missing in {commit}; part digests cannot be taken")
-        return {}
-    raw = _blob_bytes(root, blobs[TIMEOUTS_FILE])
-    if raw is None:
-        raise DigestScopeError(f"{TIMEOUTS_FILE} in {commit} cannot be read")
-    try:
-        document = json.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError) as error:
-        raise DigestScopeError(f"{TIMEOUTS_FILE} in {commit} cannot be read: {error}") from error
-    if (not isinstance(document, dict)
-            or not all(isinstance(k, str) and k and isinstance(v, int) and not isinstance(v, bool) and v > 0
-                       for k, v in document.items())):
-        raise DigestScopeError(f"{TIMEOUTS_FILE} in {commit} must map job names to positive integer minute limits")
-    return document
-
-
-def commit_digests(root: Path, commit: str, pins_path: str = "actions/repository-hygiene/pins.json", *,
-                   require_complete: bool = True) -> dict[str, str]:
-    """Per-platform, per-tool, per-language-step, per-part and per-hygiene-check digest fingerprints of ``commit``,
-    keyed like ``shared-digests``."""
-    return {name: _digest_entries(entries) for name, entries in commit_digest_entries(root, commit, pins_path, require_complete=require_complete).items()}
-
-
-def commit_digest_scopes(root: Path, commit: str, pins_path: str = "actions/repository-hygiene/pins.json") -> dict[str, list[str]]:
-    """The entry names of every digest of ``commit``: the repository path of each file and the name of each extra entry."""
-    return {name: sorted(entries) for name, entries in commit_digest_entries(root, commit, pins_path).items()}
-
-
-def commit_digest_entries(root: Path, commit: str, pins_path: str = "actions/repository-hygiene/pins.json", *,
-                          require_complete: bool = True) -> dict[str, dict[str, str]]:
-    """The entries of every shared digest of ``commit``, sorted by digest name: each file's path with its blob id, and
-    each extra entry with its value."""
+def commit_digests(root: Path, commit: str) -> dict[str, str]:
+    """The shared digests that the runs of ``commit`` take, by name, as that commit's own program prints them on its
+    files; none for a commit without such a program. The caller names only commits that landed, as this runs their code."""
     if not commit or not has_commit(root, commit):
         return {}
-    part_folders = tuple(dict.fromkeys(folder for folders in PART_DIGEST_FOLDERS.values() for folder in folders))
-    part_extra_files = tuple(dict.fromkeys(path for paths in PART_DIGEST_FILES.values() for path in paths))
-    hygiene_scripts = tuple(dict.fromkeys(f"{HYGIENE_DIR}/{script}" for scripts in HYGIENE_DIGEST_SCRIPTS.values() for script in scripts))
-    scope = [RECORDING_DIR, SUITE_JOBS_WORKFLOW, PIPELINE_WORKFLOW, TIMEOUTS_FILE, *part_extra_files,
-             *hygiene_scripts, *TOOL_INSTALLER_FILES, *LANGUAGE_STEP_FOLDERS.values(), *part_folders, *RECORDING_MODULE_SEARCH, pins_path]
-    blobs = _tree_blobs(root, commit, scope)
-    digests: dict[str, dict[str, str]] = {}
-    recording_files = {path: blob for path, blob in blobs.items() if path.startswith(f"{RECORDING_DIR}/")}
-    if recording_files or SUITE_JOBS_WORKFLOW in blobs:
-        loaded = _loaded_recording_modules(root, blobs)
-        shared_extra = {path: blobs[path] for path in loaded if path in blobs}
-        if SUITE_JOBS_WORKFLOW in blobs:
-            shared_extra[SUITE_JOBS_WORKFLOW] = blobs[SUITE_JOBS_WORKFLOW]
-        linux_entries = {**{path: blob for path, blob in recording_files.items()
-                            if not path.removeprefix(f"{RECORDING_DIR}/").startswith(WINDOWS_ONLY_PARTS)}, **shared_extra}
-        windows_entries = {**recording_files, **shared_extra}
-        digests["platform:linux"] = linux_entries
-        digests["platform:windows"] = windows_entries
-    installer = {path: blobs[path] for path in TOOL_INSTALLER_FILES if path in blobs}
-    pins: dict = {}
-    if pins_path in blobs:
-        raw = _blob_bytes(root, blobs[pins_path])
-        if raw is not None:
-            try:
-                loaded_pins = json.loads(raw.decode("utf-8"))
-                if isinstance(loaded_pins, dict):
-                    pins = loaded_pins
-            except (UnicodeDecodeError, ValueError):
-                pass
-    if isinstance(pins.get("node"), dict):
-        digests["tool:node"] = {"pins:node": json.dumps(pins["node"], sort_keys=True, separators=(",", ":"))}
-    for section in ("tools", "python"):
-        entries = pins.get(section)
-        if isinstance(entries, dict):
-            for name, entry in sorted(entries.items()):
-                digests[f"tool:{name}"] = {**installer, f"pins:{section}/{name}": json.dumps(entry, sort_keys=True, separators=(",", ":"))}
-    python_pins = pins.get("python") if isinstance(pins.get("python"), dict) else {}
-    for name, folder in sorted(LANGUAGE_STEP_FOLDERS.items()):
-        lang_files = {path: blob for path, blob in blobs.items()
-                      if path.startswith(f"{folder}/") and path.removeprefix(f"{folder}/").split("/")[0] not in PART_EXCLUDED_FOLDERS}
-        if lang_files:
-            extra = {f"pins:python/{tool}": json.dumps(python_pins[tool], sort_keys=True, separators=(",", ":"))
-                     for tool in LANGUAGE_STEP_PYTHON_TOOLS.get(name, ()) if tool in python_pins}
-            digests[f"language:{name}"] = {**lang_files, **installer, **extra}
-    raw_workflow = _blob_bytes(root, blobs[PIPELINE_WORKFLOW]) if PIPELINE_WORKFLOW in blobs else None
-    workflow = raw_workflow.decode("utf-8", errors="replace") if raw_workflow is not None else None
-    any_part_folder = any(path.startswith(f"{folder}/") for folder in part_folders for path in blobs)
-    if workflow is not None or any_part_folder:
-        if workflow is None:
-            raise DigestScopeError(f"{PIPELINE_WORKFLOW} is missing in {commit}; part digests cannot be taken")
-        timeouts = _load_timeouts_blob(root, commit, blobs, require_complete=require_complete)
-        for name, folders in sorted(PART_DIGEST_FOLDERS.items()):
-            job = part_job_text(workflow, name)
-            extra_files = PART_DIGEST_FILES.get(name, ())
-            if (not require_complete and job is None and name not in timeouts
-                    and not any(path.startswith(f"{folder}/") for folder in folders for path in blobs)
-                    and not (not folders and any(path in blobs for path in extra_files))):
-                # This commit predates the part. A partially present part still fails below.
-                continue
-            part_files: dict[str, str] = {}
-            for folder in folders:
-                folder_files = {path: blob for path, blob in blobs.items()
-                                if path.startswith(f"{folder}/") and path.removeprefix(f"{folder}/").split("/")[0] not in PART_EXCLUDED_FOLDERS}
-                if not folder_files:
-                    raise DigestScopeError(f"the part folder {folder} for part {name} is missing or empty in {commit}; "
-                                           f"its part digest cannot be taken")
-                part_files.update(folder_files)
-            for path in extra_files:
-                if path in blobs:
-                    part_files[path] = blobs[path]
-            if job is None:
-                raise DigestScopeError(f"the job of the part {name} cannot be found in {PIPELINE_WORKFLOW} of {commit} as a line "
-                                       f"`  {name}:` under `jobs:`; its part digest cannot be taken")
-            part_files[f"{PIPELINE_WORKFLOW}#jobs.{name}"] = hashlib.sha256(job.encode("utf-8")).hexdigest()
-            if name in timeouts:
-                part_files[f"{TIMEOUTS_FILE}#{name}"] = json.dumps(timeouts[name], sort_keys=True, separators=(",", ":"))
-            digests[f"part:{name}"] = part_files
-    for name, scripts in sorted(HYGIENE_DIGEST_SCRIPTS.items()):
-        hygiene_entries: dict[str, str] = {}
-        for script in scripts:
-            rel = f"{HYGIENE_DIR}/{script}"
-            if rel in blobs:
-                hygiene_entries[rel] = blobs[rel]
-        for section, tool in HYGIENE_DIGEST_PINS.get(name, ()):
-            section_pins = pins.get(section)
-            if isinstance(section_pins, dict) and tool in section_pins:
-                hygiene_entries[f"pins:{section}/{tool}"] = json.dumps(section_pins[tool], sort_keys=True, separators=(",", ":"))
-        if workflow is not None and name in HYGIENE_DIGEST_WORKFLOW:
-            kind, target = HYGIENE_DIGEST_WORKFLOW[name]
-            if kind == "job":
-                job = part_job_text(workflow, target)
-                if job is None:
-                    if require_complete:
-                        raise DigestScopeError(f"the job {target} for hygiene check {name} cannot be found in {PIPELINE_WORKFLOW} of {commit} "
-                                               f"as a line `  {target}:` under `jobs:`; its digest cannot be taken")
-                else:
-                    hygiene_entries[f"{PIPELINE_WORKFLOW}#jobs.{target}"] = hashlib.sha256(job.encode("utf-8")).hexdigest()
-            else:
-                step = plan_step_text(workflow, target)
-                if step is None:
-                    if require_complete:
-                        raise DigestScopeError(f"the step {target} of plan for hygiene check {name} cannot be found in {PIPELINE_WORKFLOW} of {commit}; "
-                                               f"its digest cannot be taken")
-                else:
-                    hygiene_entries[f"{PIPELINE_WORKFLOW}#jobs.plan.steps.{target}"] = hashlib.sha256(step.encode("utf-8")).hexdigest()
-        if hygiene_entries:
-            digests[f"hygiene:{name}"] = hygiene_entries
-    return dict(sorted(digests.items()))
+    held = set(git(root, "ls-tree", "-r", "--name-only", commit, "--", *DIGEST_TREES).splitlines())
+    command = next((command for command in DIGEST_COMMANDS if command[0] in held), None)
+    if command is None:
+        return {}
+    trees = [tree for tree in DIGEST_TREES if any(path.startswith(f"{tree}/") for path in held)]
+    with tempfile.TemporaryDirectory(prefix="shared-digests-") as folder:
+        archive = Path(folder) / "commit.tar"
+        # The files as the commit holds them, whatever line endings this machine's configuration asks for.
+        git(root, "-c", "core.autocrlf=false", "-c", "core.eol=lf", "archive", "--format=tar", f"--output={archive}", commit, "--", *trees)
+        files = Path(folder) / "files"
+        with tarfile.open(archive) as bundle:
+            bundle.extractall(files, filter="data")
+        taken = subprocess.run([sys.executable, str(files / command[0]), *command[1:]], capture_output=True, text=True, encoding="utf-8", check=False)
+    printed = DIGEST_LINE.search(taken.stdout)
+    if taken.returncode != 0 or printed is None:
+        raise DigestScopeError(f"the shared digests of {commit} cannot be taken: {(taken.stderr or taken.stdout).strip()}")
+    return json.loads(printed[1])
 
 
-def moved_digests(root: Path, old_commit: str, new_commit: str, pins_path: str = "actions/repository-hygiene/pins.json") -> list[str]:
+def moved_digests(root: Path, old_commit: str, new_commit: str) -> list[str]:
     """The sorted names of the shared digests that differ between ``old_commit`` and ``new_commit``."""
-    before = commit_digests(root, old_commit, pins_path, require_complete=False) if old_commit else {}
-    after = commit_digests(root, new_commit, pins_path)
+    before, after = commit_digests(root, old_commit), commit_digests(root, new_commit)
     return sorted(name for name in set(before) | set(after) if before.get(name) != after.get(name))
 
 
@@ -728,11 +449,11 @@ def decide(root: Path, commit: str, v1: str, surface: dict, v1_object: str = "",
         if refusal is None:
             return Decision(True, f"a pins-only pull request of the updater App from {surface['updater_branch']}, merged by the repository owner, landed, and the "
                                   f"shared surface otherwise stays in the read class compared with `v1`. {follows}", lease, commit)
-        digests = moved_digests(root, v1, commit, surface["pins"])
+        digests = moved_digests(root, v1, commit)
         return stay(f"the changes compared with v1 leave the read class: {class_text(outside)}. The pins file moves automatically only with the updater's "
                     f"pull request, and {refusal}.", move_question(v1, commit, PROMOTION, grouped, digests))
     if outside:
-        digests = moved_digests(root, v1, commit, surface["pins"])
+        digests = moved_digests(root, v1, commit)
         return stay(f"the changes compared with v1 leave the read class: {class_text(outside)}.", move_question(v1, commit, PROMOTION, grouped, digests))
     return Decision(True, f"its changes compared with `v1` stay in the read class: {', '.join(surface_files)}. {follows}", lease, commit)
 
@@ -865,7 +586,7 @@ class Preparation:
     classes: Mapping[str, str] = field(default_factory=dict)
     management: bool = False
     caller_changes: bool = False
-    changed_digests: list[str] = field(default_factory=list)
+    changed_digests: list[str] | None = field(default_factory=list)  # None when they were not taken
 
     @property
     def grouped(self) -> dict[str | None, list[str]]:
@@ -878,7 +599,7 @@ class Preparation:
         lines = [f"Current v1: {current}", f"Target: {self.target}", f"Kind of move: {self.kind or 'none: the target and v1 are unrelated'}",
                  "Changed shared-surface files:",
                  *([f"  {path} ({name} class)" if name else f"  {path} (no promotion class)" for name, members in self.grouped.items() for path in members] or ["  (none)"]),
-                 f"Changed shared digests: {', '.join(self.changed_digests) if self.changed_digests else '(none)'}",
+                 f"Changed shared digests: {'(not taken, as the target has not landed)' if self.changed_digests is None else ', '.join(self.changed_digests) or '(none)'}",
                  "Commits between:", *(f"  {commit}" for commit in self.commits or ["(none)"]),
                  "CI on main of the target:", f"  {VERDICT_CHECK}: {state}"]
         lines.append(f"Gitleaks scan of the tag push: {'no findings' if self.scan.passed else 'did not pass'}")
@@ -892,7 +613,7 @@ class Preparation:
         return "\n".join(lines)
 
     def question(self) -> str:
-        return move_question(self.v1, self.target, self.kind, self.grouped, self.changed_digests)
+        return move_question(self.v1, self.target, self.kind, self.grouped, self.changed_digests or ())
 
     def command(self, remote: str, root: Path | None) -> str:
         old = f"--old {shlex.quote(self.v1_object)}" if self.v1_object else "--old="
@@ -956,7 +677,8 @@ def prepare(root: Path, remote: str, commit: str, surface: dict, *, ci: Callable
         refusals.append(f"the move changes the sync caller, {CALLER_PATH}, and this checkout names no management repository, whose caller would stay "
                         f"behind: name it with {MANAGEMENT_SETTING} and run prepare again.")
     digest_base, digest_head = (target, v1) if kind == ROLLBACK else (v1, target)
-    digests = moved_digests(root, digest_base, digest_head, surface["pins"]) if (not v1 or has_commit(root, v1)) else []
+    # Taking the digests runs the target's own program, so a target that is not on main takes none.
+    digests = moved_digests(root, digest_base, digest_head) if is_ancestor(root, target, main_ref) else None
     return Preparation(v1, v1_object, target, kind, surface_files, commits, verdict, scanned, refusals, surface["classes"], management, caller_changes, digests)
 
 

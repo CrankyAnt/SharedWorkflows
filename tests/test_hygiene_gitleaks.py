@@ -232,12 +232,59 @@ class CheckRunnerTests(unittest.TestCase):
         self.assertEqual(git(repo, "rev-parse", f"{base}^{{tree}}"), git(repo, "rev-parse", f"{head}^{{tree}}"),
                          "the tip tree equals base's tree while new commits carry a secret")
         lookup = self.root / "lookup.json"
-        lookup.write_text(json.dumps({"case": "identical", "head": head, "landing_base": base, "pull_request": 7}), encoding="utf-8")
+        lookup.write_text(json.dumps({"case": "identical", "head": head, "landing_base": base, "pull_request": 7,
+                                      "last_passed": {"commit": base, "run": 5200}}), encoding="utf-8")
 
         result = hygiene("gitleaks", repo, "--lookup", str(lookup))
         self.assertNotEqual(0, result.returncode, "an identical tree must still scan its new commits")
         self.assertIn(f"--log-opts={base}..{head}", result.stdout)
         self.assertNotIn("--log-opts=--all", result.stdout)
+
+    def test_without_a_last_passed_commit_a_landing_scans_the_whole_history_and_finds_a_credential_of_an_earlier_landing(self) -> None:
+        repo, landing_base = self._repo_with_history_secret("never-passed")
+        (repo / "README.md").write_text("another landing\n", encoding="utf-8")
+        git(repo, "add", "README.md")
+        git(repo, "commit", "-q", "-m", "docs: another landing")
+        head = git(repo, "rev-parse", "HEAD")
+        pins = self._write_pins(self.root / "pins.json")
+        marker, lookup, counted = self.root / "marker.json", self.root / "lookup.json", self.root / "fallbacks.json"
+        marker.write_text(json.dumps({"version": "8.30.1", "config": "", "config_sha256": None, "baseline": "", "baseline_sha256": None}), encoding="utf-8")
+        for last_passed, scanned, found in ((None, "--all", True), ({"commit": landing_base, "run": 5200}, f"{landing_base}..{head}", False)):
+            with self.subTest(last_passed=last_passed):
+                lookup.write_text(json.dumps({"case": "own", "head": head, "landing_base": landing_base, "last_passed": last_passed}), encoding="utf-8")
+                result = hygiene("gitleaks", repo, "--lookup", str(lookup), "--pins", str(pins), "--marker", str(marker))
+                self.assertIn(f"--log-opts={scanned} ", result.stdout)
+                self.assertEqual(found, result.returncode != 0, result.stdout + result.stderr)
+                changes = hygiene("changes", repo, "--lookup", str(lookup), "--fallbacks", str(counted))
+                self.assertEqual(0, changes.returncode, changes.stderr)
+                self.assertEqual({}, json.loads(counted.read_text(encoding="utf-8")), "the lookup counts its own fallbacks")
+
+    def test_a_credential_in_an_earlier_landing_keeps_the_next_landing_red_until_a_scan_of_those_commits_passes(self) -> None:
+        repo = fixture_repository(self.root / "landings", {"README.md": "clean\n"})
+        passed = git(repo, "rev-parse", "HEAD")
+
+        def land(files: dict[str, str]) -> str:
+            for name, text in files.items():
+                (repo / name).write_text(text, encoding="utf-8")
+            git(repo, "add", "-A")
+            git(repo, "commit", "-q", "-m", "feat: landing")
+            return git(repo, "rev-parse", "HEAD")
+
+        leaked = land({"secret.txt": f"token={FAKE_TOKEN}\n"})
+        after = land({"secret.txt": "removed\n"})
+        head = land({"README.md": "still clean\n"})
+        lookup = self.root / "lookup.json"
+        for case in ("identical", "behind", "own"):
+            for label, landing_base, landed, last_passed, start, found in (
+                    ("the landing after the red one", leaked, after, passed, passed, True),
+                    ("a later landing", after, head, passed, passed, True),
+                    ("after a scan of those commits passed", after, head, after, after, False)):
+                with self.subTest(case=case, lands=label):
+                    lookup.write_text(json.dumps({"case": case, "head": landed, "landing_base": landing_base, "tested_base": passed, "pull_request": 7,
+                                                  "tested_run": 4100, "last_passed": {"commit": last_passed, "run": 5200}}), encoding="utf-8")
+                    result = hygiene("gitleaks", repo, "--lookup", str(lookup))
+                    self.assertIn(f"--log-opts={start}..{landed}", result.stdout)
+                    self.assertEqual(found, result.returncode != 0, result.stdout + result.stderr)
 
 
 if __name__ == "__main__":

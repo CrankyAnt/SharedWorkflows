@@ -1,15 +1,19 @@
 version: 2
 updates:
   - package-ecosystem: github-actions
-    directory: /
+    directories:
+      - /
+      - /actions/hygiene-checks
+      - /actions/python-language-step
+      - /actions/recording
     schedule:
       interval: weekly
     cooldown:
       default-days: 7
     groups:
-      minor-and-patch:
+      per-dependency:
+        group-by: dependency-name
         patterns: ["*"]
-        update-types: [minor, patch]
   - package-ecosystem: nuget
     directories:
       - /actions/recording/etw-consumer

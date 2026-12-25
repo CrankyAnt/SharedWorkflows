@@ -13,7 +13,7 @@ on:
         required: false
         default: ''
       windows:
-        description: The output windows of select, one JSON object with the entry files of the Windows job; empty when none is selected.
+        description: The output windows of select, one JSON list with one object per Windows shard; empty or [] when nothing runs on Windows.
         type: string
         required: false
         default: ''
@@ -42,7 +42,7 @@ on:
         required: false
         default: 20
       windows-timeout-minutes:
-        description: Time limit in minutes for the Windows job.
+        description: Time limit in minutes for each Windows shard job.
         type: number
         required: false
         default: 30
@@ -52,7 +52,7 @@ permissions: {}
 jobs:
   linux:
     if: inputs.shards != '' && inputs.shards != '[]'
-    name: shard ${{ matrix.shard.shard }}
+    name: linux shard ${{ matrix.shard.shard }}
     runs-on: ${{ fromJSON(inputs.jobs).linux.runner }}
     timeout-minutes: ${{ inputs.linux-timeout-minutes }}
     permissions:
@@ -135,7 +135,7 @@ jobs:
         env:
           RECORDING: ${{ steps.recording.outputs.path }}
           FULL: ${{ inputs.full }}
-          JOB: shard-${{ matrix.shard.shard }}
+          JOB: linux-shard-${{ matrix.shard.shard }}
         run: |
           set -euo pipefail
           if [ "$FULL" = true ]; then set -- --full --job "$JOB"; else set --; fi
@@ -197,7 +197,7 @@ jobs:
         with:
           check: "true"
           suites: ${{ inputs.suites }}
-          artifact-name: ${{ inputs.full && 'full-recording' || 'recording-additions' }}-shard-${{ matrix.shard.shard }}
+          artifact-name: ${{ inputs.full && 'full-recording' || 'recording-additions' }}-linux-shard-${{ matrix.shard.shard }}
       - name: Run the Python language step outside the recording
         if: ${{ !cancelled() && !inputs.full && matrix.shard.shard == 1 && inputs.language-steps != '' && fromJSON(inputs.language-steps).python == 'run' }}
         uses: $/actions/python-language-step
@@ -222,21 +222,25 @@ jobs:
         if: ${{ !cancelled() && !inputs.full && ((github.event_name == 'pull_request' && (steps.check.outcome == 'success' || steps.keep.outcome == 'success')) || ((github.event_name == 'repository_dispatch' || (github.event_name == 'push' && github.ref_type == 'branch' && github.ref_name == github.event.repository.default_branch)) && steps.check.outcome == 'success')) }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: suite-results-shard-${{ matrix.shard.shard }}
+          name: suite-results-linux-shard-${{ matrix.shard.shard }}
           path: ${{ runner.temp }}/suite-results/passed.json
           retention-days: 1
           if-no-files-found: error
 
   windows:
-    if: inputs.windows != ''
+    if: inputs.windows != '' && inputs.windows != '[]'
+    name: windows shard ${{ matrix.shard.shard }}
     runs-on: ${{ fromJSON(inputs.jobs).windows.runner }}
     timeout-minutes: ${{ inputs.windows-timeout-minutes }}
     permissions:
       contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(inputs.windows) }}
     env:
-      WINDOWS: ${{ inputs.windows }}
+      SHARD: ${{ toJSON(matrix.shard) }}
       SUITES: ${{ inputs.suites }}
-      TOOLS: ${{ inputs.windows != '' && toJSON(fromJSON(inputs.windows).tools) || '{}' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -247,33 +251,33 @@ jobs:
         uses: $/actions/recording
         with:
           digests: ${{ inputs.shared-digests }}
-      # The tools that the job's setups name, each installed by its pinned action outside the recording.
+      # The tools that the shard's setups name, each installed by its pinned action outside the recording.
       - id: python
-        if: fromJSON(env.TOOLS).python
+        if: matrix.shard.tools.python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: ${{ fromJSON(env.TOOLS).python }}
+          python-version: ${{ matrix.shard.tools.python }}
           update-environment: false
-      - if: fromJSON(env.TOOLS).node
+      - if: matrix.shard.tools.node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: ${{ fromJSON(env.TOOLS).node }}
+          node-version: ${{ matrix.shard.tools.node }}
           package-manager-cache: false
-      - if: fromJSON(env.TOOLS).dotnet
+      - if: matrix.shard.tools.dotnet
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         env:
           DOTNET_INSTALL_DIR: ${{ runner.temp }}\tools\dotnet
         with:
-          dotnet-version: ${{ fromJSON(env.TOOLS).dotnet }}
-      # The pinned tools among the job's setups: Node.js is the tool above, at the version of the pins file; Gitleaks
+          dotnet-version: ${{ matrix.shard.tools.dotnet }}
+      # The pinned tools among the shard's setups: Node.js is the tool above, at the version of the pins file; Gitleaks
       # comes from the asset that the pins file of this revision names for the job's system, after its sha256 check.
       - id: hygiene
-        if: contains(fromJSON(env.WINDOWS).pinned, 'gitleaks')
+        if: contains(matrix.shard.pinned, 'gitleaks')
         uses: $/actions/repository-hygiene
         with:
           include-node-version: "false"
       - name: Install the pinned Gitleaks outside the recording
-        if: contains(fromJSON(env.WINDOWS).pinned, 'gitleaks')
+        if: contains(matrix.shard.pinned, 'gitleaks')
         shell: pwsh
         env:
           HYGIENE: ${{ steps.hygiene.outputs.path }}
@@ -289,15 +293,14 @@ jobs:
           PYTHONPYCACHEPREFIX: ${{ runner.temp }}\repo-pycache
         run: |
           # One option per line, for this step and for the setups under the recording.
-          $job = $env:WINDOWS | ConvertFrom-Json
-          $tools = $env:TOOLS | ConvertFrom-Json
+          $shard = $env:SHARD | ConvertFrom-Json
           $options = @()
-          foreach ($setup in @($job.setups)) { $options += @('--setup', $setup) }
+          foreach ($setup in @($shard.setups)) { $options += @('--setup', $setup) }
           if ($env:PYTHON_PATH) { $options += @('--tool', "python=$env:PYTHON_PATH") }
-          if ($tools.node) { $options += @('--tool', "node=$(Split-Path -Parent (Get-Command node).Source)") }
-          if ($tools.dotnet) { $options += @('--tool', "dotnet=$env:DOTNET_ROOT") }
+          if ($shard.tools.node) { $options += @('--tool', "node=$(Split-Path -Parent (Get-Command node).Source)") }
+          if ($shard.tools.dotnet) { $options += @('--tool', "dotnet=$env:DOTNET_ROOT") }
           # A pinned tool is a setup without a script: the entry files that state it get its directory.
-          foreach ($pinned in @($job.pinned | Where-Object { $_ })) {
+          foreach ($pinned in @($shard.pinned | Where-Object { $_ })) {
             $directory = if ($pinned -eq 'node') { Split-Path -Parent (Get-Command node).Source } else { "$env:RUNNER_TEMP\setups\$pinned" }
             $options += @('--pinned', "$pinned=$directory")
           }
@@ -310,10 +313,11 @@ jobs:
         env:
           RECORDING: ${{ steps.recording.outputs.path }}
           FULL: ${{ inputs.full }}
+          JOB: windows-shard-${{ matrix.shard.shard }}
           PYTHONPYCACHEPREFIX: ${{ runner.temp }}\repo-pycache
         run: |
           $mode = @()
-          if ($env:FULL -eq 'true') { $mode = @('--full', '--job', 'windows') }
+          if ($env:FULL -eq 'true') { $mode = @('--full', '--job', $env:JOB) }
           python "$env:RECORDING\recording.py" start @mode
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Run the setups under the recording and provide what every setup gives
@@ -325,16 +329,16 @@ jobs:
           $options = @(Get-Content -Path "$env:RUNNER_TEMP\setup-options.txt" -Encoding utf8)
           python "$env:RECORDING\recording.py" setups --suites $env:SUITES --phase recorded @options
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Run the selected Windows entry files under the recording
+      - name: Run the shard's entry files under the recording, one at a time
         shell: pwsh
         env:
           RECORDING: ${{ steps.recording.outputs.path }}
         run: |
           $env:PYTHONPYCACHEPREFIX = "$env:RUNNER_TEMP\repo-pycache"
-          $job = $env:WINDOWS | ConvertFrom-Json
+          $shard = $env:SHARD | ConvertFrom-Json
           $failed = @()
           $passed = @()
-          foreach ($item in $job.entries) {
+          foreach ($item in $shard.entries) {
             $command = @($item.command)
             $timeoutArgs = if ($item.timeout) { @('--timeout', "$($item.timeout)") } else { @() }
             Write-Output "::group::$($item.entry)"
@@ -361,7 +365,7 @@ jobs:
         with:
           check: "true"
           suites: ${{ inputs.suites }}
-          artifact-name: ${{ inputs.full && 'full-recording' || 'recording-additions' }}-windows
+          artifact-name: ${{ inputs.full && 'full-recording' || 'recording-additions' }}-windows-shard-${{ matrix.shard.shard }}
       - name: List the entry files that passed
         if: ${{ !cancelled() && !inputs.full && ((github.event_name == 'pull_request' && (steps.check.outcome == 'success' || steps.check.outputs.additions != '')) || ((github.event_name == 'repository_dispatch' || (github.event_name == 'push' && github.ref_type == 'branch' && github.ref_name == github.event.repository.default_branch)) && steps.check.outcome == 'success')) }}
         shell: pwsh
@@ -385,7 +389,7 @@ jobs:
         if: ${{ !cancelled() && !inputs.full && ((github.event_name == 'pull_request' && (steps.check.outcome == 'success' || steps.keep.outcome == 'success')) || ((github.event_name == 'repository_dispatch' || (github.event_name == 'push' && github.ref_type == 'branch' && github.ref_name == github.event.repository.default_branch)) && steps.check.outcome == 'success')) }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: suite-results-windows
+          name: suite-results-windows-shard-${{ matrix.shard.shard }}
           path: ${{ runner.temp }}/suite-results/passed.json
           retention-days: 1
           if-no-files-found: error

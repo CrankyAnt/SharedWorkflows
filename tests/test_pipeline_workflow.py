@@ -10,7 +10,7 @@ import subprocess
 import sys
 import unittest
 
-from tests.ci_policy_support import read_workflow
+from tests.ci_policy_support import HYGIENE_CHECKS, hygiene_check_steps, read_workflow
 from tests.pipeline_fixtures import CONFIGURATION, REPOSITORY_ROOT, SCHEMAS, PipelineFixture, git, plan_program, read_outputs
 from tests.workflow_commands import script_invocations
 
@@ -30,7 +30,8 @@ class PipelineInvocationTests(unittest.TestCase):
         self.invocations = script_invocations(WORKFLOW, "plan.py")
 
     def test_the_pipeline_uses_commands_and_options_that_the_plan_program_accepts(self) -> None:
-        self.assertEqual(["plan", "plan", "setting", "setting", "wait-for-code", "verdict"], [tokens[0] for tokens in self.invocations])
+        self.assertEqual(["plan", "plan", "setting", "setting", "wait-for-code", "verdict", "passed-checks", "passed-checks"],
+                         [tokens[0] for tokens in self.invocations])
         for tokens in self.invocations:
             with self.subTest(command=tokens[0]):
                 if tokens[0] == "plan":
@@ -44,7 +45,7 @@ class PipelineInvocationTests(unittest.TestCase):
                                      (options.head, options.pull_request, options.workflow_ref, options.run_id,
                                       options.github_output, options.summary))
                 else:
-                    plan_program.parser().parse_args(tokens)
+                    plan_program.parser().parse_args([{"--run-id": "12"}.get(before, token) for before, token in zip(["", *tokens], tokens)])
 
     def test_the_hygiene_job_reads_the_two_exclusions_of_repository_hygiene_from_the_checkout(self) -> None:
         settings = [plan_program.parser().parse_args(tokens) for tokens in self.invocations if tokens[0] == "setting"]
@@ -70,7 +71,7 @@ class PipelineInvocationTests(unittest.TestCase):
             self.assertIn(binding, text)
 
     def test_the_verdict_gets_the_needs_context_and_writes_its_summary(self) -> None:
-        options = plan_program.parser().parse_args(self.invocations[-1])
+        options = plan_program.parser().parse_args(next(tokens for tokens in self.invocations if tokens[0] == "verdict"))
         self.assertEqual(("x/needs.json", "x", "x"), (options.needs, options.summary, options.github_output))
 
     def test_powershell_has_one_secret_free_job_only_when_scripts_are_selected(self) -> None:
@@ -117,10 +118,10 @@ class PipelineInvocationTests(unittest.TestCase):
     def test_an_edited_pull_request_runs_only_title_and_description_checks(self) -> None:
         _, workflow = read_workflow(WORKFLOW)
         plan_steps = {step["name"]: step for step in workflow["jobs"]["plan"]["steps"] if "name" in step}
-        hygiene_steps = {step["name"]: step for step in workflow["jobs"]["repository-hygiene"]["steps"] if "name" in step}
+        hygiene_steps = {step["name"]: step for step in hygiene_check_steps() if "name" in step}
         for name in ("Record the checked-out commit and tree", "Restore the default-branch record",
                      "Decide which checks the changed files can affect", "Take the shared CI digests",
-                     "Look up the shared CI digests from the default-branch record", "Restore the passed results of the pull request",
+                     "Look up the shared CI digests of the default branch", "Restore the passed results of the pull request",
                      "Select the suites the changed files touch", "Record the tested state of the pull request",
                      "Upload the tested state of the pull request", "Check the pull request branch", "Consumer checks",
                      "Check the references to repositories of the owner",
@@ -147,7 +148,7 @@ class PlanStepRunTests(PipelineFixture):
         outputs = self.directory / "plan-output"
         outputs.unlink(missing_ok=True)
         environment = {**os.environ, "RESOURCE_PATH": str(REPOSITORY_ROOT / "actions" / "pipeline"), "BASE": base, "HEAD": head, "COMPARE": "direct",
-                       "WORKFLOW": "CI", "EVENT": event, "PULL_REQUEST": "", "RUN_ID": "7", "RUNNER_TEMP": str(self.directory),
+                       "WORKFLOW": "CI", "EVENT": event, "PULL_REQUEST": "", "RUN_ID": "7", "RUN_ATTEMPT": "1", "RUNNER_TEMP": str(self.directory),
                        "GITHUB_OUTPUT": str(outputs), "GITHUB_STEP_SUMMARY": str(self.directory / "plan-summary.md")}
         ran = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", step["run"]], cwd=self.repository, env=environment, capture_output=True, text=True)
         self.assertEqual(0, ran.returncode, ran.stdout + ran.stderr)
@@ -159,7 +160,7 @@ class PlanStepRunTests(PipelineFixture):
         later = self.commit({"docs/guide.md": "more\n"})
         dispatched = self.run_step("repository_dispatch", merged)
         self.assertTrue(dispatched["compared"])
-        self.assertEqual({"run": True, "reason": "src/a.py changed"}, {key: dispatched["parts"]["custom"][key] for key in ("run", "reason")})
+        self.assertEqual({"run": True, "reason": "`src/a.py` changed"}, {key: dispatched["parts"]["custom"][key] for key in ("run", "reason")})
         self.assertEqual(dispatched["parts"], self.run_step("push", merged, base=f"{merged}^")["parts"])
         unaffected = self.run_step("repository_dispatch", later)
         self.assertEqual((False, "no changed path matches its paths"), (unaffected["parts"]["custom"]["run"], unaffected["parts"]["custom"]["reason"]))
@@ -186,7 +187,7 @@ class ConsumerCheckInvocationTests(unittest.TestCase):
 
 class HygieneInvocationTests(PipelineFixture):
     def test_every_hygiene_step_of_the_pipeline_names_a_subcommand_and_options_the_script_accepts(self) -> None:
-        invocations = script_invocations(WORKFLOW, "hygiene.py")
+        invocations = script_invocations(WORKFLOW, "hygiene.py") + script_invocations(HYGIENE_CHECKS, "hygiene.py")
         self.assertEqual(["changes", "coverage", "links", "actionlint", "zizmor", "reuse", "gitleaks"], [tokens[0] for tokens in invocations])
         parser = hygiene.build_parser()
         for tokens in invocations:
@@ -197,7 +198,7 @@ class HygieneInvocationTests(PipelineFixture):
             for event in events:
                 with self.subTest(step=tokens[0], event=event):
                     parser.parse_args([tokens[0], *event, *[token for token in tokens[1:] if token != "$@"]])
-        install = [tokens for tokens in script_invocations(WORKFLOW, "install_tools.py") if "luau-compile" not in tokens]
+        install = script_invocations(HYGIENE_CHECKS, "install_tools.py")
         self.assertEqual(5, len(install))
         key_args = install_tools.build_parser().parse_args(install[0])
         self.assertTrue(key_args.print_cache_key)

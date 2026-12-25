@@ -12,7 +12,6 @@ import os
 import shutil
 import subprocess
 import sys
-import threading
 from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -22,6 +21,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from tests import temporary_support
 from tests.pipeline_fixtures import CONFIGURATION, PART_FOLDER, SCHEMAS, PipelineFixture, git, read_outputs
+from tests.stand_in_server import StandInServer
 
 SCRIPT = PART_FOLDER / "release.py"
 import release  # noqa: E402  (tests.pipeline_fixtures puts the part folder on the module path)
@@ -237,13 +237,11 @@ class GitHubStandIn:
             def log_message(self, *arguments) -> None:
                 pass
 
-        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.server = StandInServer(Handler)
+        self.url = self.server.url
 
     def close(self) -> None:
-        self.server.shutdown()
-        self.server.server_close()
+        self.server.close()
 
     def hold_release(self, tag: str, draft: bool = False, *, prerelease: bool = False, latest: bool = False) -> dict:
         """Let the repository hold a release of the tag: published, or a draft."""

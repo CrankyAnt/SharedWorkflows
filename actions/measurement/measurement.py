@@ -34,9 +34,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 _SCRIPT_DIR = str(Path(__file__).resolve().parent)
-if _SCRIPT_DIR not in sys.path:
-    sys.path.insert(0, _SCRIPT_DIR)
+_SUITE_SELECTION_DIR = str(Path(__file__).resolve().parent.parent / "suite-selection")
+for _folder in (_SUITE_SELECTION_DIR, _SCRIPT_DIR):
+    if _folder not in sys.path:
+        sys.path.insert(0, _folder)
 
+from avoidable_work import WorkTotals, can_be_judged, judge_work, second_runs  # noqa: E402
+from landing_lookup import RUNS_PER_PAGE, CommitVerdict, default_branch_commit, listed, newest_verdict  # noqa: E402
 from measurement_api import (  # noqa: E402
     API_TIMEOUT,
     DEFAULT_MAX_RPS,
@@ -95,6 +99,8 @@ THREE_MINUTE_SECONDS = 180.0
 THREE_MINUTE_TARGET = 0.99
 ONE_MINUTE_SECONDS = 60.0
 PLAN_ARTIFACT_NAME = "ci-plan"
+# The artifacts in which the recording step of each shard uploads the seconds of its entry files, with or without additions.
+ENTRY_TIMES_ARTIFACT_PATTERN = re.compile(r"recording-(?:additions|entry-times)-(?:linux|windows)-shard-\d+")
 INPUTS_UNKNOWN_REASON = "inputs unknown"
 TEST_PARTS = frozenset({"python-test", "dotnet-test", "node-test", "powershell-test"})
 # The part whose tests are its units: it runs for a language step alone too, so its test units decide.
@@ -103,10 +109,15 @@ VERDICT_CONCLUSIONS = frozenset({"success", "failure"})
 MANUAL_EVENTS = frozenset({"workflow_dispatch"})
 ENTRY_FILE_STEP = "Run the shard's entry files under the recording, two at a time"
 PYTHON_LANGUAGE_STEP = "Run the Python language step outside the recording"
-SHARD_JOB_PATTERN = re.compile(r"^shard (\d+)$")
+# Runs from before the promotion that numbered the shard jobs per platform named a Linux shard job ``shard <n>`` and had
+# one Windows job, ``windows``. ``FormerNamesTests`` fails when no run in the window can have these names any more.
+LINUX_SHARD_JOB_PATTERN = re.compile(r"(?:linux )?shard (\d+)")
+WINDOWS_SHARD_JOB_PATTERN = re.compile(r"windows(?: shard \d+)?")
 PR_PLAN_JOB_PATTERN = re.compile(r"plan \(PR #[0-9]+\)")
 EDIT_PLAN_JOB = "plan (edited pull request)"
 TESTED_REF_STEP = "Record the checked-out commit and tree"
+STORING_FAILURE_STEP = "Report that the passed results could not be stored"
+STORING_FAILURE_FALLBACK = "results-not-stored"
 FIXED_COST_QUANTILE = 0.95
 SUITE_SELECTION_SCRIPT = Path(__file__).resolve().parent.parent / "suite-selection" / "suite_selection.py"
 MARKER = "<!-- measurement-finding: {key} -->"
@@ -115,7 +126,7 @@ OWN_MARKER_PATTERN = re.compile(rf"^{MARKER_PATTERN.pattern}\r?$", re.MULTILINE)
 WORKFLOW_BOT = "github-actions[bot]"
 REPOSITORY_NAME = r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+"
 REPOSITORY_FINDING_PATTERN = re.compile(
-    rf"(?:no-workflow|no-verdict):({REPOSITORY_NAME})|"
+    rf"(?:no-workflow|no-verdict|red-default-branch):({REPOSITORY_NAME})|"
     rf"miss:({REPOSITORY_NAME}):(?:within-3m|no-tests-median-1m|fixed-cost|language-step)"
 )
 
@@ -132,6 +143,8 @@ __all__ = [
     "RateLimitKind",
     "RecordState",
     "SCHEMA_VERSION",
+    "STORING_FAILURE_FALLBACK",
+    "STORING_FAILURE_STEP",
     "StoreInvalidError",
     "assumed_fixed_cost_seconds",
     "language_step_allowance_seconds",
@@ -185,21 +198,24 @@ def current_thresholds() -> FixedCostThresholds:
     )
 
 
+def _created_in_time(item: dict, max_created_at: datetime.datetime) -> datetime.datetime | None:
+    """When a readable artifact was created, or None when it has expired, came after ``max_created_at`` or lacks a valid
+    id or time."""
+    created_raw = item.get("created_at")
+    if item.get("expired") or not isinstance(item.get("id"), int) or not isinstance(created_raw, str):
+        return None
+    try:
+        created_at = moment(created_raw)
+    except ValueError:
+        return None
+    return created_at if created_at <= max_created_at else None
+
+
 def _select_plan_artifact(candidates: list[dict], max_created_at: datetime.datetime) -> dict | None:
     qualified: list[tuple[datetime.datetime, dict]] = []
     for item in candidates:
-        if item.get("name") != PLAN_ARTIFACT_NAME or item.get("expired"):
-            continue
-        if not isinstance(item.get("id"), int):
-            continue
-        created_raw = item.get("created_at")
-        if not isinstance(created_raw, str) or not created_raw:
-            continue
-        try:
-            created_at = moment(created_raw)
-        except ValueError:
-            continue
-        if created_at <= max_created_at:
+        created_at = _created_in_time(item, max_created_at) if item.get("name") == PLAN_ARTIFACT_NAME else None
+        if created_at is not None:
             qualified.append((created_at, item))
     if not qualified:
         return None
@@ -295,6 +311,51 @@ def read_plan_artifact(
     return _download_plan_zip(api, repository, artifact["id"])
 
 
+def _durations(document: object) -> dict[tuple[str, str], float] | None:
+    """The seconds of each entry file in an additions document, by suite and path, or None when it is malformed."""
+    suites = document.get("suites", []) if isinstance(document, dict) else None
+    if not isinstance(suites, list):
+        return None
+    found: dict[tuple[str, str], float] = {}
+    for suite in suites:
+        seconds = suite.get("durations", {}) if isinstance(suite, dict) and isinstance(suite.get("suite"), str) else None
+        if not isinstance(seconds, dict):
+            return None
+        for entry, value in seconds.items():
+            if not isinstance(value, (int, float)) or isinstance(value, bool) or not 0 <= value <= sys.float_info.max:
+                return None
+            found[suite["suite"], entry] = float(value)
+    return found
+
+
+def read_entry_seconds(api: Api, repository: str, run_id: int, max_created_at: datetime.datetime) -> dict[tuple[str, str], float]:
+    """The recorded seconds of each entry file that passed in the first attempt of ``run_id``, by suite and path. An
+    artifact that is malformed gives no times."""
+    found: dict[tuple[str, str], float] = {}
+    for item in api.pages(f"repos/{repository}/actions/runs/{run_id}/artifacts", "artifacts", allow_missing=True) or ():
+        if not ENTRY_TIMES_ARTIFACT_PATTERN.fullmatch(str(item.get("name"))) or _created_in_time(item, max_created_at) is None:
+            continue
+        raw = api.get_bytes(f"repos/{repository}/actions/artifacts/{item['id']}/zip")
+        try:
+            document = extract_json_from_zip(raw, "additions.json", error_type=ValueError) if raw else {}
+        except ValueError:
+            continue
+        found.update(_durations(document) or {})
+    return found
+
+
+def part_job_seconds(jobs: list[dict]) -> dict[str, float]:
+    """The summed seconds of the jobs of each part. A job is named after its part, with its project in brackets when the
+    part has several."""
+    found: dict[str, float] = {}
+    for job in jobs:
+        started, completed = job.get("started_at"), job.get("completed_at")
+        if job.get("status") == "completed" and job.get("conclusion") != "skipped" and started and completed:
+            part = str(job["name"]).partition(" / ")[2].partition(" (")[0]
+            found[part] = found.get(part, 0.0) + max(0.0, (moment(completed) - moment(started)).total_seconds())
+    return found
+
+
 def plan_selects_no_tests(plan: dict) -> bool:
     """Whether ``plan`` selects no test part and no test unit. The suite selection counts by its units: a run that
     plans its job only for a language step selects no test, and one whose units are unknown counts as selecting tests."""
@@ -359,6 +420,13 @@ def _step_by_name(job: dict, name: str) -> dict | None:
         if isinstance(step, dict) and step.get("name") == name:
             return step
     return None
+
+
+def storing_fallbacks(verdict: dict) -> dict[str, int]:
+    """The fallback of a run whose verdict job reported, after its decision and so after the plan was written, that it
+    could not store the passed results."""
+    step = _step_by_name(verdict, STORING_FAILURE_STEP)
+    return {STORING_FAILURE_FALLBACK: 1} if step is not None and step.get("conclusion") == "success" else {}
 
 
 def _is_edit_plan_job(job: dict) -> bool:
@@ -429,7 +497,7 @@ def fixed_cost_of_run(
         if short == "suite-selection-results":
             results_job = job
             continue
-        match = SHARD_JOB_PATTERN.fullmatch(short)
+        match = LINUX_SHARD_JOB_PATTERN.fullmatch(short)
         if match:
             shard_jobs.append((int(match.group(1)), moment(completed_raw), job))
         else:
@@ -453,7 +521,7 @@ def fixed_cost_of_run(
             results_end = candidate
 
     for short, other_end in competing:
-        if short == "windows":
+        if WINDOWS_SHARD_JOB_PATTERN.fullmatch(short):
             if other_end > shard_end:
                 return FixedCostOutcome.NON_SHARD, None
         elif other_end > (results_end or shard_end):
@@ -628,6 +696,30 @@ def list_repository_runs(
     return True, seen_ids
 
 
+def landing_ages(runs: list[dict]) -> dict[str, tuple[int, int]]:
+    """The commits that ``runs`` on the default branch count for, lower for a newer commit. The Measurement App may not
+    read commits, so the runs give the order: a run starts with the then newest commit as its head, so a commit is as new
+    as the first run with it as head. A commit that only dispatch runs name, after a newer one landed, is just older than
+    the head of its first run."""
+    first_run: dict[str, int] = {}
+    counted = sorted(((run["id"], commit, str(run.get("head_sha"))) for run in runs if (commit := default_branch_commit(run))))
+    for run_id, _, head in counted:
+        first_run.setdefault(head, run_id)
+    ages: dict[str, tuple[int, int]] = {}
+    for _, commit, head in counted:
+        ages.setdefault(commit, (-first_run[commit], 0) if commit in first_run else (-first_run[head], 1))
+    return ages
+
+
+def read_default_branch_verdict(api: Api, repository: str, branch: str, workflow: str) -> CommitVerdict | None:
+    """The verdict on the newest default-branch commit that has one, among the newest runs. It reads the latest attempt
+    of a run and not the records, which hold the first, so a passed re-run counts."""
+    runs = listed(api.get(f"repos/{repository}/actions/workflows/{urllib.parse.quote(workflow)}/runs"
+                          f"?branch={urllib.parse.quote(branch, safe='')}&per_page={RUNS_PER_PAGE}"), "workflow_runs")
+    return newest_verdict(runs, landing_ages(runs),
+                          lambda run_id: api.pages(f"repos/{repository}/actions/runs/{run_id}/jobs", "jobs", allow_missing=True) or [])
+
+
 def _latest_job_completed_at(jobs: list[dict] | None) -> datetime.datetime | None:
     latest: datetime.datetime | None = None
     for job in jobs or ():
@@ -658,6 +750,7 @@ def _mark_non_verdict_terminal(record: dict, state: RecordState, now: datetime.d
     record["unknown_input_parts"] = []
     record["fixed_cost_outcome"] = None
     record["fixed_cost_sample"] = None
+    record["work"] = None
     record["judged_at"] = format_moment(now)
     record["judge_version"] = JUDGE_VERSION
     return record
@@ -743,9 +836,11 @@ def judge_record(
     duration = max(0.0, (completed_at - created_at).total_seconds())
     plan_found = plan is not None
     selects_no_tests = plan_selects_no_tests(plan) if plan is not None else None
-    fallbacks = plan_fallbacks(plan) if plan is not None else {}
+    fallbacks = (plan_fallbacks(plan) if plan is not None else {}) | storing_fallbacks(verdict)
     unknown_parts = sorted(plan_unknown_input_parts(plan)) if plan is not None else []
     outcome, sample = fixed_cost_of_run(created_at, verdict, jobs or [], plan)
+    entry_seconds = (read_entry_seconds(api, repository, run_id, completed_at)
+                     if plan is not None and can_be_judged(plan) and any(unit["run"] for unit in plan.get("units", {}).values()) else {})
 
     updated["state"] = RecordState.VERDICT.value
     updated["verdict_completed_at"] = str(verdict["completed_at"])
@@ -756,6 +851,7 @@ def judge_record(
     updated["unknown_input_parts"] = unknown_parts
     updated["fixed_cost_outcome"] = outcome.value
     updated["fixed_cost_sample"] = sample.to_dict() if sample is not None else None
+    updated["work"] = judge_work(plan, part_job_seconds(jobs or []), entry_seconds)
     updated["judged_at"] = format_moment(now)
     updated["judge_version"] = JUDGE_VERSION
     return updated
@@ -834,6 +930,7 @@ class RepositoryMetrics:
     fixed_cost_samples: list[FixedCostSample] = field(default_factory=list)
     non_shard_decided_runs: int = 0
     fixed_cost_unmatched_runs: int = 0
+    work: WorkTotals = field(default_factory=WorkTotals)
 
     @property
     def within_3m_share(self) -> float | None:
@@ -887,6 +984,7 @@ class RepositoryMetrics:
             },
             "fallbacks": dict(sorted(self.fallbacks.items())),
             "unknown_input_parts": sorted(self.unknown_input_parts),
+            "avoidable_work": self.work.document(),
         }
 
 
@@ -943,7 +1041,9 @@ def metrics_from_store_repo(
     judge_versions: set[int] = set()
     rejudge_cutoff = window.now - datetime.timedelta(days=CI_PLAN_RETENTION_DAYS)
 
-    for record in repo_entry.get("records", {}).values():
+    records = repo_entry.get("records", {})
+    repeated = second_runs(list(records.values()))
+    for record in records.values():
         created_at = moment(record["created_at"])
         if created_at < window.cutoff or created_at > window.now:
             continue
@@ -973,14 +1073,15 @@ def metrics_from_store_repo(
             duration = float(record["duration_seconds"])
             metrics.verdict_runs += 1
             metrics.durations.append(duration)
+            metrics.work.add(record.get("work"), second_run=record["run_id"] in repeated)
             if duration <= THREE_MINUTE_SECONDS:
                 metrics.within_3m_count += 1
             if record.get("plan_found"):
                 if record.get("selects_no_tests") is True:
                     metrics.no_tests_durations.append(duration)
-                for reason, count in (record.get("fallbacks") or {}).items():
-                    metrics.fallbacks[reason] = metrics.fallbacks.get(reason, 0) + count
                 metrics.unknown_input_parts.update(record.get("unknown_input_parts") or ())
+            for reason, count in (record.get("fallbacks") or {}).items():
+                metrics.fallbacks[reason] = metrics.fallbacks.get(reason, 0) + count
             fixed_cost_outcome_raw = record.get("fixed_cost_outcome")
             if fixed_cost_outcome_raw is not None:
                 fixed_cost_outcome = FixedCostOutcome(fixed_cost_outcome_raw)
@@ -1096,22 +1197,23 @@ def report_markdown(
         lines.append("No consumer repositories were measured.")
         return "\n".join(lines) + "\n"
     lines += [
-        f"| Repository | Coverage | Verdict runs | Within 3 min (target 99%) | No-tests median (target 1 min) | Fixed cost p95 (assumed {thresholds.assumed_fixed_cost:.0f}s) | Fallbacks by reason | Parts with unknown inputs |",
-        "| --- | --- | ---: | --- | --- | --- | --- | --- |",
+        f"| Repository | Coverage | Verdict runs | Within 3 min (target 99%) | No-tests median (target 1 min) | Fixed cost p95 (assumed {thresholds.assumed_fixed_cost:.0f}s) | Avoidable work | Fallbacks by reason | Parts with unknown inputs |",
+        "| --- | --- | ---: | --- | --- | --- | --- | --- | --- |",
     ]
     for item in results:
         if item.error is not None:
             reason = item.error.replace("\n", " ").replace("|", "/")
-            lines.append(f"| `{item.repository}` | error | n/a | could not be measured: {reason} | n/a | n/a | none | none |")
+            lines.append(f"| `{item.repository}` | error | n/a | could not be measured: {reason} | n/a | n/a | n/a | none | none |")
             continue
         if not item.has_workflow:
-            lines.append(f"| `{item.repository}` | no workflow | n/a | no `{workflow}` workflow | n/a | n/a | none | none |")
+            lines.append(f"| `{item.repository}` | no workflow | n/a | no `{workflow}` workflow | n/a | n/a | n/a | none | none |")
             continue
         lines.append(
             f"| `{item.repository}` | {item.coverage.format_cell(show_judge_versions=show_judge_versions)} | {item.verdict_runs} "
             f"| {format_share(item.within_3m_share, item.within_3m_count, item.verdict_runs)} "
             f"| {format_median(item.no_tests_median_seconds, len(item.no_tests_durations))} "
             f"| {format_fixed_cost(item, thresholds.language_step_allowance)} "
+            f"| {item.work.text} "
             f"| {format_fallbacks(item.fallbacks)} | {format_unknown_inputs(item.unknown_input_parts)} |"
         )
     return "\n".join(lines) + "\n"
@@ -1122,6 +1224,7 @@ class Finding:
     key: str
     title: str
     body: str
+    cooldown: bool = True  # whether a recently closed issue with this key keeps a new one from opening
 
 
 def misses_of(
@@ -1236,6 +1339,27 @@ def misses_of(
     return findings
 
 
+def red_default_branch_key(repository: str) -> str:
+    return f"red-default-branch:{repository}"
+
+
+def red_default_branch_finding(repository: str, found: CommitVerdict) -> Finding:
+    return Finding(
+        key=red_default_branch_key(repository),
+        title=f"Red default branch: {repository}",
+        body="\n".join([
+            f"The newest default-branch commit of `{repository}` with a finished verdict is red.",
+            "",
+            f"- Commit: {found.commit}",
+            f"- Run: {found.run_url}",
+            f"- Failed: {found.failed_text}",
+            "",
+            "The first daily measurement that finds a newer verdict green closes this issue.",
+        ]),
+        cooldown=False,
+    )
+
+
 def recovery_reasons(item: RepositoryMetrics, workflow: str, active_keys: set[str]) -> dict[str, str]:
     """Use the existing miss checks once each target has current data to compare."""
     if item.error is not None or not item.has_workflow or not item.coverage.complete:
@@ -1268,7 +1392,8 @@ def report_findings(
     if not findings and not resolutions and installation is None:
         return []
     open_issues = api.pages(f"repos/{repository}/issues?state=open") or []
-    suppressed = {key for issue in open_issues for key in MARKER_PATTERN.findall(issue.get("body") or "")}
+    opened = {key for issue in open_issues for key in MARKER_PATTERN.findall(issue.get("body") or "")}
+    cooling: set[str] = set()
     if findings and cooldown_days > 0 and now is not None:
         cooldown_cutoff = now - datetime.timedelta(days=cooldown_days)
         since = urllib.parse.quote(format_moment(cooldown_cutoff), safe="")
@@ -1280,16 +1405,16 @@ def report_findings(
                 except ValueError:
                     continue
                 if closed_at >= cooldown_cutoff:
-                    suppressed.update(MARKER_PATTERN.findall(issue.get("body") or ""))
+                    cooling.update(MARKER_PATTERN.findall(issue.get("body") or ""))
     changes: list[str] = []
     for finding in findings:
-        if finding.key in suppressed:
+        if finding.key in opened or (finding.cooldown and finding.key in cooling):
             continue
         created = api.send("POST", f"repos/{repository}/issues", {
             "title": finding.title,
             "body": f"{finding.body}\n\n{MARKER.format(key=finding.key)}\n",
         })
-        suppressed.add(finding.key)
+        opened.add(finding.key)
         changes.append(f"Opened issue #{created.get('number')}: {finding.title}")
 
     if resolutions or installation is not None:
@@ -1398,6 +1523,7 @@ class _MeasureSession:
         window: MeasurementWindow,
         workers: int,
         store_out_path: Path | None,
+        default_branches: dict[str, str],
     ) -> None:
         self.api = api
         self.budget = budget
@@ -1407,6 +1533,8 @@ class _MeasureSession:
         self.window = window
         self.workers = max(1, workers)
         self.store_out_path = store_out_path
+        self.default_branches = default_branches
+        self.default_branch_verdicts: dict[str, CommitVerdict] = {}
         self.pre_run_snapshots: dict[str, dict | None] = {
             repo: copy.deepcopy(store["repositories"].get(repo)) for repo in repositories
         }
@@ -1460,11 +1588,26 @@ class _MeasureSession:
                 f"pending={pending_left} kept={len(records)} ({elapsed:.1f}s)"
             )
 
+    def _read_default_branch(self, repo: str) -> None:
+        """Read the verdict of the default branch. A failed request leaves it unknown, so the issue about a red default
+        branch stays as it is, and keeps the listing of the repository."""
+        try:
+            verdict = read_default_branch_verdict(self.api, repo, self.default_branches[repo], self.workflow)
+        except RateLimitError:
+            raise
+        except MeasurementError as error:
+            print(f"::warning::{repo}: the verdict of the default branch could not be read: {error}", file=sys.stderr)
+            return
+        if verdict is not None:
+            self.default_branch_verdicts[repo] = verdict
+
     def _list_one(self, repo: str) -> None:
         self.progress_by_repo[repo].started_at = time.monotonic()
         try:
-            _, seen = list_repository_runs(self.api, repo, self.workflow, self.staged_repos[repo], self.window)
+            has_workflow, seen = list_repository_runs(self.api, repo, self.workflow, self.staged_repos[repo], self.window)
             self.seen_in_overlap[repo] = seen
+            if has_workflow and repo in self.default_branches:
+                self._read_default_branch(repo)
         except RateLimitError as error:
             self.budget.handle_rate_limit(error)
         except BudgetStoppedError:
@@ -1632,6 +1775,7 @@ def run_measure(options: argparse.Namespace) -> int:
         prune_store(store, now, DEFAULT_RETENTION_DAYS)
 
         installation: set[str] | None = None
+        default_branches: dict[str, str] = {}
         if options.local:
             if not options.repository:
                 raise SetupError("the local mode names its repositories with --repository")
@@ -1659,6 +1803,7 @@ def run_measure(options: argparse.Namespace) -> int:
                 for item in found
                 if not item.get("archived") and str(item["full_name"]) != options.own_repository
             ]
+            default_branches = {str(item["full_name"]): str(item["default_branch"]) for item in found}
 
         session = _MeasureSession(
             api=api,
@@ -1669,6 +1814,7 @@ def run_measure(options: argparse.Namespace) -> int:
             window=window,
             workers=int(options.workers),
             store_out_path=store_out_path,
+            default_branches=default_branches,
         )
         session.list_all()
         session.fetch_details()
@@ -1686,6 +1832,7 @@ def run_measure(options: argparse.Namespace) -> int:
             for item in results
             for finding in misses_of(item, window.window_days, thresholds, workflow=options.workflow)
         ]
+        findings += [red_default_branch_finding(repo, found) for repo, found in sorted(session.default_branch_verdicts.items()) if not found.passed]
         changes: list[str] = []
         if own_api is not None:
             active_keys = {finding.key for finding in findings}
@@ -1693,6 +1840,10 @@ def run_measure(options: argparse.Namespace) -> int:
             for item in results:
                 if item.repository in session.seen_in_overlap and session.progress_by_repo[item.repository].remaining == 0:
                     resolutions.update(recovery_reasons(item, options.workflow, active_keys))
+            resolutions.update({
+                red_default_branch_key(repo): f"The default branch of `{repo}` is green again at {branch_verdict.commit}, in {branch_verdict.run_url}."
+                for repo, branch_verdict in session.default_branch_verdicts.items() if branch_verdict.passed
+            })
             changes = report_findings(
                 own_api, options.own_repository, findings, now=now, cooldown_days=FINDING_COOLDOWN_DAYS,
                 resolutions=resolutions, installation=installation,

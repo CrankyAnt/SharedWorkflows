@@ -54,15 +54,15 @@ _Avoid_: Adoption check, migration check
 A consumer's project or script that an existing shared part runs to compensate for a setting it lacks. Its registration names the open request and the setting it waits for.
 
 **Validation caller**:
-The caller of a consumer that has not adopted the pipeline: it runs the suite selection, calls the consumer's validation workflow with its shards and its Windows entry files, and gives the verdict. In the pipeline, the part `suite-selection` and the suite jobs take its place.
+The caller of a consumer that has not adopted the pipeline: it runs the suite selection, calls the consumer's validation workflow with its shards, and gives the verdict. In the pipeline, the part `suite-selection` and the suite jobs take its place.
 _Avoid_: Validate caller, validation.yml
 
 **Validation workflow**:
-A consumer's own workflow, of a consumer that has not adopted the pipeline, that runs its selected entry files, started only by the validation caller: the Linux entry files in shard jobs on one runner label, and the Windows entry files in one Windows job.
+A consumer's own workflow, of a consumer that has not adopted the pipeline, that runs its selected entry files, started only by the validation caller: in shard jobs, those of each platform on one runner label.
 _Avoid_: Test workflow, called workflow
 
 **Suite jobs**:
-The shared workflow that runs a repository's selected entry files, in shard jobs on Linux and one job on Windows, with the runner labels and setups that its suite list gives, for the suite selection in the pipeline and for the full recording.
+The shared workflow that runs a repository's selected entry files, in shard jobs on Linux and Windows, with the runner labels and setups that its suite list gives, for the suite selection in the pipeline and for the full recording.
 _Avoid_: Validation workflow, test jobs
 
 **Repository workflow**:
@@ -112,7 +112,7 @@ The shared workflow that the writing fixed caller calls: it runs the shared part
 _Avoid_: Write pipeline, bot workflow
 
 **Plan**:
-The first job of the pipeline, which checks out the repository once to validate the configuration file against its schema, runs the push lookup, the shared lookup, hygiene change detection, suite selection and the light hygiene checks, and decides per shared part and per selected unit whether it runs and why, turning off every tree-based shared part whose digests equal those the pull request was tested under on a push whose tree already passed on its pull request.
+The first job of the pipeline. It validates the configuration file, runs the **push lookup**, the shared lookup, hygiene change detection, suite selection and the light hygiene checks, runs the other hygiene checks too when no other job starts, and decides per pipeline part and per unit whether it runs and why: a check runs when a change or a moved digest since the commit that the run compares with can affect it and no passed result with the same inputs stands for it.
 _Avoid_: Planner, setup job
 
 **Schema fragment**:
@@ -158,12 +158,16 @@ The GitHub App whose installation token the workflows that propose or push chang
 _Avoid_: Bot account, publication-checks App
 
 **Platform digest**:
-The SHA-256 (`platform:linux` or `platform:windows`) over the files of the recording step for one operating system (leaving the Windows-only ETW consumer files out of `platform:linux`), the modules the recording step loads without the selection code, and `.github/workflows/suite-jobs.yml`. A change to a platform digest reruns only the units of that operating system and changes only their reuse keys.
+The SHA-256 (`platform:linux` or `platform:windows`) over what runs or checks every entry file on one operating system: the files of the recording step and the modules it loads there, of the ETW consumer only the committed build, and that system's job in `.github/workflows/suite-jobs.yml` without the steps that belong to one tool or language step. A change to a platform digest reruns only the units of that operating system and changes only their reuse keys.
 _Avoid_: Shared digest, recording hash
 
 **Tool digest**:
-The SHA-256 (`tool:<name>`) over one pinned tool's entry in the pins file and, for tools installed by `install_tools.py`, the installer scripts. A change to a tool digest reruns only the units that state that tool and changes only their reuse keys.
+The SHA-256 (`tool:<name>`) over one tool that a suite job installs: its install steps in the suite jobs and, for a pinned tool with a verified download, the version and the SHA-256 sums of what is installed, never the installer's code. A change to a tool digest reruns only the units with a setup that names that tool and changes only their reuse keys.
 _Avoid_: Shared digest, pin hash
+
+**Pin digest**:
+The SHA-256 (`pin:node`) over the version of the pinned Node.js in the pins file, which has no verified download. A change to it reruns only the units that state that **pinned tool**, not those whose setup installs a Node.js version of its own.
+_Avoid_: Tool digest, version hash
 
 **Language-step digest**:
 The SHA-256 (`language:<name>`) over what one shared language step runs: its folder without the consumer kit, the installer scripts it imports, and its pinned tool entries in the pins file (such as `ruff` and `mypy` for `language:python`). A change to a language-step digest reruns that language step and the pipeline parts that run it, and changes no test unit's digest.
@@ -174,7 +178,7 @@ The SHA-256 (`part:<name>`) over what one pipeline part's job runs: its shared f
 _Avoid_: Shared digest, pipeline hash
 
 **Hygiene-check digest**:
-The SHA-256 (`hygiene:<name>`) over what one hygiene check of the pipeline runs: its scripts, the pin entries of its tools in the pins file (ShellCheck included for actionlint), and its job or light-check step in the pipeline workflow with the workflow's lines before its jobs, plus `hygiene:zizmor-policy` over the shared zizmor policy for a consumer without its own zizmor configuration. A change to a hygiene-check digest reruns only that hygiene check.
+The SHA-256 (`hygiene:<name>`) over what one hygiene check of the pipeline runs: its scripts, the pin entries of its tools in the pins file (ShellCheck included for actionlint), the shared steps of the checks that install a tool, and the job or step that runs it in the pipeline workflow with the workflow's lines before its jobs, plus `hygiene:zizmor-policy` over the shared zizmor policy for a consumer without its own zizmor configuration. A change to a hygiene-check digest reruns only that hygiene check.
 _Avoid_: Shared digest, hygiene hash
 
 ### Sync
@@ -202,7 +206,7 @@ _Avoid_: Admin repository, control repository, sync repository
 ### Measurement
 
 **Measurement**:
-The scheduled run in the management repository that incrementally records every consumer's runs, reports per repository how far CI meets the goal, and opens deduplicated issues for missed targets.
+The scheduled run in the management repository that incrementally records every consumer's runs, reports per repository how far CI meets the goal, and opens one issue at a time for each missed target, missing workflow and red default branch.
 _Avoid_: Metrics run, CI statistics
 
 **Measurement App**:
@@ -258,8 +262,12 @@ A run on the default branch that a `repository_dispatch` event starts and that s
 _Avoid_: Repository dispatch, triggered run
 
 **Push lookup**:
-The step of a push run or a dispatch run that reads the structured tested-state record of the pull-request run that tested the commit it runs on (without reading job logs or walking a fixed commit limit), finds the **last passed commit**, counts any fallback by reason, and names its case, `identical`, `behind`, `pull-request` or `own`, from which the suite selection and the pipeline plan select.
+The step of a push run or a dispatch run that reads the structured tested-state record of the pull-request run that tested the commit it runs on, finds the **last passed commit**, counts any fallback by reason, and names its case, `identical`, `behind`, `pull-request` or `own`. No case alone makes a run skip a check.
 _Avoid_: PR lookup, merge lookup
+
+**Landing**:
+A change that reaches the default branch, by a push or by a merge that a **dispatch run** checks, together with the run that checks it there.
+_Avoid_: Default-branch push, merge run
 
 **Landing base**:
 The commit that a push lands on: the push's previous head, or the commit's first parent when the push has no previous head or the run is a dispatch run.
@@ -280,6 +288,14 @@ _Avoid_: Job, test case
 **Reuse**:
 Taking the passed result of a unit or a pipeline part instead of running it again, when everything that result depends on equals the run that passed.
 _Avoid_: Cache hit, skip
+
+**Declared input**:
+A file on which the result of a pipeline part depends and that the part's configuration names, by a pattern or through the project, folder, script or dependency file it states.
+_Avoid_: Explicit input, stated input
+
+**Implied input**:
+A configuration file on which the result of a pipeline part depends because its tools look for that name by themselves, in a project's folder or a parent of it, without the configuration naming it. It counts whether or not the file exists, since adding it changes the result.
+_Avoid_: Automatic input, default input
 
 **Fallback**:
 Selecting more than a change needs because selection lacks what it needs to decide, such as running a check with unknown inputs on every change; each fallback is counted by its reason.

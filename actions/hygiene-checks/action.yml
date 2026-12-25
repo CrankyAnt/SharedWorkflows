@@ -1,0 +1,233 @@
+name: Shared hygiene checks
+description: Run the hygiene checks that install a tool, from the running workflow revision, on the repository that the job checked out with its whole history.
+inputs:
+  check-conventions:
+    description: Check the commits, the title and, after an edit, the references of the pull request when "true".
+    required: true
+  actionlint:
+    description: Run actionlint when "true".
+    required: true
+  zizmor:
+    description: Run zizmor when "true".
+    required: true
+  reuse:
+    description: Run the REUSE check when "true".
+    required: true
+  push-lookup:
+    description: The push lookup of the run as JSON, empty on an event without one.
+    required: true
+outputs:
+  steps:
+    description: The steps context as JSON, which holds the outcome of every step below by its id.
+    value: ${{ toJSON(steps) }}
+runs:
+  using: composite
+  steps:
+    - name: Find the shared resources beside this action
+      id: resources
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        LOOKUP: ${{ inputs.push-lookup }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        actions="$(dirname "$ACTION_PATH")"
+        node_version="$(jq --raw-output '.node.version' "$actions/repository-hygiene/pins.json")"
+        {
+          printf 'path=%s\n' "$actions/repository-hygiene"
+          printf 'conventions-path=%s\n' "$actions/publication-checks"
+          printf 'node-version=%s\n' "$node_version"
+        } >> "$GITHUB_OUTPUT"
+        if [ -n "$LOOKUP" ]; then printf '%s\n' "$LOOKUP" > "$RUNNER_TEMP/hygiene-push-lookup.json"; fi
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      id: node
+      if: ${{ !cancelled() && inputs.check-conventions == 'true' }}
+      with:
+        node-version: ${{ steps.resources.outputs.node-version }}
+        package-manager-cache: false
+    - name: Compute the commitlint cache key
+      id: commitlint-key
+      if: ${{ !cancelled() && inputs.check-conventions == 'true' }}
+      env:
+        CONVENTIONS_PATH: ${{ steps.resources.outputs.conventions-path }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        hash="$(sha256sum "$CONVENTIONS_PATH/package-lock.json" "$CONVENTIONS_PATH/commitlint.config.cjs" | sha256sum | cut -c1-16)"
+        printf 'hash=%s\n' "$hash" >> "$GITHUB_OUTPUT"
+    - name: Restore the cached commitlint toolchain
+      id: commitlint-cache
+      if: ${{ !cancelled() && inputs.check-conventions == 'true' }}
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/publication-checks-tools
+        key: commitlint-${{ runner.os }}-node-${{ steps.resources.outputs.node-version }}-${{ steps.commitlint-key.outputs.hash }}
+    - name: Install the locked commitlint toolchain
+      id: commitlint
+      if: ${{ !cancelled() && inputs.check-conventions == 'true' }}
+      working-directory: ${{ runner.temp }}
+      env:
+        CONVENTIONS_PATH: ${{ steps.resources.outputs.conventions-path }}
+        CACHE_HIT: ${{ steps.commitlint-cache.outputs.cache-hit }}
+        npm_config_update_notifier: "false"
+      shell: bash
+      run: |
+        tool_directory="$RUNNER_TEMP/publication-checks-tools"
+        if [ "$CACHE_HIT" = "true" ] && [ -f "$tool_directory/node_modules/@commitlint/cli/lib/cli.js" ]; then
+          echo "Using cached commitlint toolchain in $tool_directory."
+          exit 0
+        fi
+        mkdir -p "$tool_directory"
+        cp "$CONVENTIONS_PATH/package.json" "$CONVENTIONS_PATH/package-lock.json" "$CONVENTIONS_PATH/commitlint.config.cjs" "$tool_directory/"
+        npm ci --ignore-scripts --no-audit --no-fund --userconfig /dev/null --prefix "$tool_directory"
+    - name: Check every pull request commit
+      id: commits
+      if: ${{ !cancelled() && steps.commitlint.outcome == 'success' && github.event.action != 'edited' }}
+      env:
+        CONVENTIONS_PATH: ${{ steps.resources.outputs.conventions-path }}
+        BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        COMMITLINT_CLI: ${{ runner.temp }}/publication-checks-tools/node_modules/@commitlint/cli/lib/cli.js
+        COMMITLINT_CONFIG: ${{ runner.temp }}/publication-checks-tools/commitlint.config.cjs
+      shell: bash
+      run: node "$CONVENTIONS_PATH/check-commits.cjs" "$BASE_SHA" "$HEAD_SHA"
+    - name: Check the pull request title
+      id: title
+      if: ${{ !cancelled() && steps.commitlint.outcome == 'success' }}
+      env:
+        GITHUB_TOKEN: ${{ github.token }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+        COMMITLINT_CONTEXT: pull-request-title
+        COMMITLINT_CLI: ${{ runner.temp }}/publication-checks-tools/node_modules/@commitlint/cli/lib/cli.js
+        COMMITLINT_CONFIG: ${{ runner.temp }}/publication-checks-tools/commitlint.config.cjs
+      shell: bash
+      run: |
+        set -euo pipefail
+        # The title as it is now, not as the event recorded it: a re-run after a corrected title checks the new one.
+        title="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq .title)"
+        printf '%s\n' "$title" |
+          node "$COMMITLINT_CLI" --config "$COMMITLINT_CONFIG" --cwd "$GITHUB_WORKSPACE" --verbose
+    - name: Check the references in the pull request title and description
+      id: pr-references
+      if: ${{ !cancelled() && github.event_name == 'pull_request' && github.event.action == 'edited' && inputs.check-conventions == 'true' }}
+      env:
+        CONVENTIONS_PATH: ${{ steps.resources.outputs.conventions-path }}
+        GITHUB_TOKEN: ${{ github.token }}
+      shell: bash
+      run: node "$CONVENTIONS_PATH/check-references.cjs" --pull-request-text
+    - name: Compute the hygiene tools cache key
+      id: tools-key
+      if: ${{ !cancelled() && !(github.event_name == 'pull_request' && github.event.action == 'edited') }}
+      env:
+        RESOURCE_PATH: ${{ steps.resources.outputs.path }}
+        ACTIONLINT: ${{ inputs.actionlint }}
+        ZIZMOR: ${{ inputs.zizmor }}
+        REUSE: ${{ inputs.reuse }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        tools="--tool gitleaks"
+        if [ "$ACTIONLINT" = "true" ]; then tools="$tools --tool actionlint --tool shellcheck"; fi
+        if [ "$ZIZMOR" = "true" ]; then tools="$tools --tool zizmor"; fi
+        if [ "$REUSE" = "true" ]; then tools="$tools --tool reuse"; fi
+        # shellcheck disable=SC2086 # $tools holds separate --tool options
+        PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" python3 "$RESOURCE_PATH/install_tools.py" --pins "$RESOURCE_PATH/pins.json" --platform linux-x64 --print-cache-key --github-output "$GITHUB_OUTPUT" $tools
+    - name: Restore the cached hygiene tools
+      id: tools-cache
+      if: ${{ !cancelled() && !(github.event_name == 'pull_request' && github.event.action == 'edited') }}
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/hygiene-tools
+        key: hygiene-${{ runner.os }}-${{ steps.tools-key.outputs.key }}
+    - name: Install actionlint and ShellCheck
+      id: install-actionlint
+      if: ${{ !cancelled() && !(github.event_name == 'pull_request' && github.event.action == 'edited') && inputs.actionlint == 'true' }}
+      env:
+        RESOURCE_PATH: ${{ steps.resources.outputs.path }}
+      shell: bash
+      run: PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" python3 "$RESOURCE_PATH/install_tools.py" --pins "$RESOURCE_PATH/pins.json" --platform linux-x64 --destination "$RUNNER_TEMP/hygiene-tools" --tool actionlint --tool shellcheck
+    - name: actionlint with the pinned ShellCheck
+      id: actionlint
+      if: ${{ !cancelled() && steps.install-actionlint.outcome == 'success' && inputs.actionlint == 'true' }}
+      env:
+        RESOURCE_PATH: ${{ steps.resources.outputs.path }}
+        HYGIENE_TOOLS: ${{ runner.temp }}/hygiene-tools
+      shell: bash
+      run: PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" python3 "$RESOURCE_PATH/hygiene.py" actionlint --tools "$HYGIENE_TOOLS"
+    - name: Install zizmor
+      id: install-zizmor
+      if: ${{ !cancelled() && !(github.event_name == 'pull_request' && github.event.action == 'edited') && inputs.zizmor == 'true' }}
+      env:
+        RESOURCE_PATH: ${{ steps.resources.outputs.path }}
+      shell: bash
+      run: PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" python3 "$RESOURCE_PATH/install_tools.py" --pins "$RESOURCE_PATH/pins.json" --platform linux-x64 --destination "$RUNNER_TEMP/hygiene-tools" --tool zizmor
+    - name: zizmor over workflows and action definitions
+      id: zizmor
+      if: ${{ !cancelled() && steps.install-zizmor.outcome == 'success' && inputs.zizmor == 'true' }}
+      env:
+        RESOURCE_PATH: ${{ steps.resources.outputs.path }}
+        HYGIENE_TOOLS: ${{ runner.temp }}/hygiene-tools
+      shell: bash
+      run: PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" python3 "$RESOURCE_PATH/hygiene.py" zizmor --tools "$HYGIENE_TOOLS" --persona ""
+    - name: Install REUSE
+      id: install-reuse
+      if: ${{ !cancelled() && !(github.event_name == 'pull_request' && github.event.action == 'edited') && inputs.reuse == 'true' }}
+      env:
+        RESOURCE_PATH: ${{ steps.resources.outputs.path }}
+      shell: bash
+      run: PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" python3 "$RESOURCE_PATH/install_tools.py" --pins "$RESOURCE_PATH/pins.json" --platform linux-x64 --destination "$RUNNER_TEMP/hygiene-tools" --tool reuse
+    - name: REUSE licence assignments
+      id: reuse
+      if: ${{ !cancelled() && steps.install-reuse.outcome == 'success' && inputs.reuse == 'true' }}
+      env:
+        RESOURCE_PATH: ${{ steps.resources.outputs.path }}
+        HYGIENE_TOOLS: ${{ runner.temp }}/hygiene-tools
+      shell: bash
+      run: PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" python3 "$RESOURCE_PATH/hygiene.py" reuse --tools "$HYGIENE_TOOLS"
+    - name: Install Gitleaks
+      id: install-gitleaks
+      if: ${{ !cancelled() && !(github.event_name == 'pull_request' && github.event.action == 'edited') }}
+      env:
+        RESOURCE_PATH: ${{ steps.resources.outputs.path }}
+      shell: bash
+      run: PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" python3 "$RESOURCE_PATH/install_tools.py" --pins "$RESOURCE_PATH/pins.json" --platform linux-x64 --destination "$RUNNER_TEMP/hygiene-tools" --tool gitleaks
+    - name: Restore the default-branch Gitleaks scan marker
+      id: marker
+      if: ${{ !cancelled() && steps.install-gitleaks.outcome == 'success' && !(github.event_name == 'pull_request' && github.event.action == 'edited') }}
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/gitleaks-marker/marker.json
+        key: gitleaks-marker-lookup-${{ github.run_id }}
+        restore-keys: gitleaks-marker-
+    - name: Gitleaks over added commits
+      id: gitleaks
+      if: ${{ !cancelled() && steps.install-gitleaks.outcome == 'success' && !(github.event_name == 'pull_request' && github.event.action == 'edited') }}
+      env:
+        RESOURCE_PATH: ${{ steps.resources.outputs.path }}
+        HYGIENE_TOOLS: ${{ runner.temp }}/hygiene-tools
+        EVENT: ${{ github.event_name }}
+        BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+        HEAD: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+        COMPARE: ${{ github.event_name == 'pull_request' && 'merge-base' || 'direct' }}
+        RECORD_MARKER: ${{ github.event_name == 'repository_dispatch' || (github.event_name == 'push' && github.ref_type == 'branch' && github.ref_name == github.event.repository.default_branch) }}
+      shell: bash
+      run: |
+        config=""
+        baseline=""
+        if [ -f .gitleaks.toml ]; then config=".gitleaks.toml"; fi
+        if [ -f .gitleaks-baseline.json ]; then baseline=".gitleaks-baseline.json"; fi
+        case "$EVENT" in
+          push|repository_dispatch) set -- --lookup "$RUNNER_TEMP/hygiene-push-lookup.json" ;;
+          *) set -- --base "$BASE" --head "$HEAD" --compare "$COMPARE" ;;
+        esac
+        if [ "$RECORD_MARKER" = "true" ]; then
+          set -- "$@" --record-marker "$RUNNER_TEMP/gitleaks-marker/marker.json" --github-output "$GITHUB_OUTPUT"
+        fi
+        PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" python3 "$RESOURCE_PATH/hygiene.py" gitleaks "$@" --tools "$HYGIENE_TOOLS" --config "$config" --baseline "$baseline" --pins "$RESOURCE_PATH/pins.json" --marker "$RUNNER_TEMP/gitleaks-marker/marker.json"
+    - name: Store the default-branch Gitleaks scan marker
+      id: store-marker
+      if: ${{ !cancelled() && steps.install-gitleaks.outcome == 'success' && steps.gitleaks.outputs.recorded-marker == 'true' && (github.event_name == 'repository_dispatch' || (github.event_name == 'push' && github.ref_type == 'branch' && github.ref_name == github.event.repository.default_branch)) }}
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/gitleaks-marker/marker.json
+        key: gitleaks-marker-${{ github.run_id }}-${{ github.run_attempt }}

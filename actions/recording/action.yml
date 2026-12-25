@@ -1,5 +1,5 @@
 name: Shared recording step
-description: Expose the recording command, fail the job when its digest differs from the one select took, write the job's environment before its setups, and run its check, uploading additions, entry times or full-recording results as an artifact.
+description: Expose the recording command, fail the job when its digests differ from the ones select took, write the job's environment before its setups, and run its check, uploading additions, entry times or full-recording results as an artifact.
 inputs:
   check:
     description: Run `check` against the suite list, upload its additions, entry times or full-recording result, and fail on read additions.
@@ -19,7 +19,7 @@ inputs:
     default: ""
 outputs:
   path:
-    description: Absolute path to the recording step; run `python3 <path>/recording.py start|exec|check|keep|apply|digest`, on Windows `python`.
+    description: Absolute path to the recording step; run `python3 <path>/recording.py start|exec|check|keep|apply` or `python3 <path>/digests.py`, on Windows `python`.
     value: ${{ steps.resources.outputs.path }}
   status:
     description: The exit status of `check`, empty when it did not run; `1` with a non-empty `additions` reports additions, any other non-zero status a recording error.
@@ -44,7 +44,7 @@ runs:
         RESOURCE_PATH: ${{ github.action_path }}
         DIGESTS: ${{ inputs.digests }}
         PYTHON: ${{ runner.os == 'Windows' && 'python' || 'python3' }}
-      run: PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" "$PYTHON" "$RESOURCE_PATH/recording.py" digest --expect "$DIGESTS"
+      run: PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" "$PYTHON" "$RESOURCE_PATH/digests.py" --expect "$DIGESTS"
     - id: check
       if: inputs.check == 'true'
       shell: bash

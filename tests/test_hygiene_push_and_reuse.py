@@ -11,6 +11,14 @@ from tests.hygiene_fixtures import fixture_repository, git
 from tests.hygiene_process import hygiene
 
 CHECKS = ("actionlint", "zizmor", "packages", "markdown", "reuse")
+DIGESTS = {
+    "hygiene:actionlint": "a" * 64,
+    "hygiene:zizmor": "b" * 64,
+    "hygiene:zizmor-policy": "c" * 64,
+    "hygiene:packages": "d" * 64,
+    "hygiene:markdown": "e" * 64,
+    "hygiene:reuse": "f" * 64,
+}
 
 
 class HygieneFixture(unittest.TestCase):
@@ -46,49 +54,84 @@ class HygieneFixture(unittest.TestCase):
 
 
 class PushLookupTests(HygieneFixture):
-    def test_a_push_whose_tree_equals_the_passed_tested_tree_runs_no_check_but_gitleaks(self) -> None:
-        head = self.commit({".github/workflows/ci.yml": "x: 1\n", "docs/notes.md": "n\n", "web/package.json": "{}\n"})
-        decisions, _, summary = self.decide("--lookup", self.lookup(case="identical", head=head, landing_base=self.base, pull_request=7))
-        self.assertEqual({name: "false" for name in CHECKS}, {name: decisions[name] for name in CHECKS})
-        self.assertEqual("false", decisions["workflows"])
-        self.assertIn("the tree equals the tested tree that passed on pull request #7", summary)
-        self.assertIn("| Gitleaks | yes | every event |", summary)
+    # A change of the workflows, of the Markdown files and of the package files, and the checks that each selects.
+    WORKFLOW, MARKDOWN, PACKAGE = {".github/workflows/ci.yml": "x: 1\n"}, {"docs/notes.md": "n\n"}, {"web/package.json": "{}\n"}
 
-    def test_a_push_whose_pull_request_was_behind_runs_only_the_checks_both_sides_select_when_landing_base_passed(self) -> None:
-        tested_base = self.base
-        landing = self.commit({".github/workflows/ci.yml": "x: 1\n", "web/package.json": "{}\n"})
-        head = self.commit({".github/workflows/other.yml": "y: 1\n", "docs/notes.md": "n\n"})
-        decisions, stdout, _ = self.decide("--lookup", self.lookup(case="behind", head=head, landing_base=landing, tested_base=tested_base,
-                                                                   pull_request=7, landing_base_passed=True))
-        self.assertEqual({"actionlint": "true", "zizmor": "true", "packages": "false", "markdown": "false", "reuse": "false"},
-                         {name: decisions[name] for name in CHECKS})
-        self.assertEqual("true", decisions["workflows"])
-        self.assertIn("markdown=false: only the pull request's side selects it", stdout)
-        self.assertIn("packages=false: only main's side selects it", stdout)
+    def landing(self, case: str, head: str, landing_base: str, last_passed: str | None, tested_base: str | None = None,
+                passed: tuple[str, ...] = (), record_fallback: str | None = None) -> tuple[set[str], dict[str, int], dict[str, int]]:
+        """The checks that a landing runs, those it takes over and its fallbacks. ``passed`` are the checks that the
+        record of its pull request, whose run 4100 tested it, holds for the landed tree and digests."""
+        shared, fallbacks = self.root / "shared-lookup.json", self.root / "fallbacks.json"
+        shared.write_text(json.dumps({"digests": DIGESTS, "previous": DIGESTS, "passed_on_tree": {f"hygiene:{name}": 4100 for name in passed},
+                                      "record_fallback": record_fallback}), encoding="utf-8")
+        lookup = self.lookup(case=case, head=head, landing_base=landing_base, tested_base=tested_base or landing_base, pull_request=7,
+                             tested_run=4100, tested_digests=DIGESTS, last_passed=last_passed and {"commit": last_passed, "run": 5200})
+        decisions, _, _ = self.decide("--lookup", lookup, "--shared-lookup", str(shared), "--fallbacks", str(fallbacks))
+        self.assertEqual("true" if {"true"} & {decisions["actionlint"], decisions["zizmor"]} else "false", decisions["workflows"])
+        return ({name for name in CHECKS if decisions[name] == "true"}, json.loads(decisions["taken-over"]),
+                json.loads(fallbacks.read_text(encoding="utf-8")))
 
-    def test_a_push_whose_pull_request_was_behind_an_unpassed_landing_base_runs_every_check_the_newer_base_selects(self) -> None:
-        tested_base = self.base
-        landing = self.commit({".github/workflows/ci.yml": "x: 1\n", "web/package.json": "{}\n"})
-        head = self.commit({".github/workflows/other.yml": "y: 1\n", "docs/notes.md": "n\n"})
-        for extra in ({"landing_base_passed": False}, {}):
-            with self.subTest(extra=extra):
-                decisions, stdout, _ = self.decide("--lookup", self.lookup(case="behind", head=head, landing_base=landing, tested_base=tested_base,
-                                                                           pull_request=7, **extra))
-                self.assertEqual({"actionlint": "true", "zizmor": "true", "packages": "true", "markdown": "false", "reuse": "false"},
-                                 {name: decisions[name] for name in CHECKS})
-                self.assertEqual("true", decisions["workflows"])
-                self.assertIn("markdown=false: only the pull request's side selects it", stdout)
-                self.assertIn("packages=true: the newer base has not passed", stdout)
+    def test_a_landing_on_a_passed_base_with_the_tested_tree_takes_over_every_check_that_its_change_selects(self) -> None:
+        head = self.commit(self.WORKFLOW | self.MARKDOWN | self.PACKAGE)
+        selected = ("actionlint", "markdown", "packages", "zizmor")
+        self.assertEqual((set(), dict.fromkeys(selected, 4100), {}), self.landing("identical", head, self.base, self.base, passed=selected))
+        self.assertEqual(({"markdown"}, dict.fromkeys(("actionlint", "packages", "zizmor"), 4100), {}),
+                         self.landing("identical", head, self.base, self.base, passed=("actionlint", "packages", "zizmor")),
+                         "the record names no pass of the link check, so the equal tree alone does not spare it")
 
-    def test_a_push_without_a_passed_tested_tree_decides_over_its_landing_base_and_without_one_runs_every_check(self) -> None:
-        head = self.commit({"docs/notes.md": "n\n"})
-        for case in ("own", "pull-request"):
+    def test_after_a_red_run_a_landing_runs_the_check_that_failed_unless_its_pull_request_passed_it_on_the_landed_tree(self) -> None:
+        broken = self.commit(self.MARKDOWN)
+        between = self.commit({"src/app.py": "print(2)\n"})
+        for label, landing_base in (("the landing after the red one", broken), ("a later landing", between)):
+            git(self.repo, "checkout", "-q", "--detach", landing_base)
+            head = self.commit({"web/package.json": "{}\n"})
+            for passed, runs in ((("packages",), {"markdown"}), (("markdown", "packages"), set())):
+                with self.subTest(lands=label, passed=passed):
+                    self.assertEqual((runs, dict.fromkeys(passed, 4100), {}), self.landing("identical", head, landing_base, self.base, passed=passed))
+
+    def test_a_check_that_an_unpassed_newer_base_can_affect_takes_over_no_pass_of_the_pull_request(self) -> None:
+        newer = self.commit(self.MARKDOWN)
+        head = self.commit(self.PACKAGE)
+        both = ("markdown", "packages")
+        self.assertEqual(({"markdown"}, {"packages": 4100}, {}), self.landing("identical", head, newer, self.base, self.base, both))
+        self.assertEqual((set(), {"packages": 4100}, {}), self.landing("identical", head, newer, newer, self.base, both),
+                         "the newer base passed the link check, and the landing changes nothing that it reads")
+
+    def test_a_landing_without_a_last_passed_commit_runs_every_check_and_takes_over_nothing(self) -> None:
+        head = self.commit(self.MARKDOWN)
+        for case in ("identical", "own"):
             with self.subTest(case=case):
-                decisions, _, _ = self.decide("--lookup", self.lookup(case=case, head=head, landing_base=self.base))
-                self.assertEqual({"actionlint": "false", "zizmor": "false", "packages": "false", "markdown": "true", "reuse": "false"},
-                                 {name: decisions[name] for name in CHECKS})
-        decisions, _, _ = self.decide("--lookup", self.lookup(case="own", head=head, landing_base=None))
-        self.assertEqual({"true"}, {decisions[name] for name in CHECKS if name != "reuse"}, "without a landing base every check runs")
+                self.assertEqual(({"actionlint", "zizmor", "packages", "markdown"}, {}, {}),
+                                 self.landing(case, head, self.base, None, passed=("markdown", "packages")))
+
+    def test_a_landing_whose_pull_request_was_tested_on_an_older_base_runs_what_that_change_and_the_newer_base_can_each_affect(self) -> None:
+        older = self.commit(self.PACKAGE)
+        newer = self.commit(self.WORKFLOW)
+        head = self.commit({".github/workflows/other.yml": "y: 1\n"} | self.MARKDOWN)
+        linters = {"actionlint", "zizmor"}
+        for label, tested_base, last_passed, runs in (
+                ("the newer base passed", older, newer, linters),
+                ("the newer base has not passed", older, older, linters),
+                ("neither did the tested base, whose own change can affect the package check", older, self.base, linters | {"packages"})):
+            with self.subTest(label):
+                self.assertEqual((runs, {}, {}), self.landing("behind", head, newer, last_passed, tested_base))
+        passed, broken, newer = head, self.commit({"docs/more.md": "m\n"}), self.commit({"src/app.py": "print(2)\n"})
+        head = self.commit({"docs/notes.md": "changed\n"})
+        self.assertEqual(({"markdown"}, {}, {}), self.landing("behind", head, newer, passed, broken),
+                         "a check that failed before the tested base runs, because the tree is not the one that the pull request passed")
+
+    def test_a_landing_without_a_tested_run_decides_over_every_change_since_the_last_passed_commit(self) -> None:
+        broken = self.commit(self.MARKDOWN)
+        head = self.commit(self.PACKAGE)
+        path = self.lookup(case="own", head=head, landing_base=broken, last_passed={"commit": self.base, "run": 5200})
+        decisions, _, _ = self.decide("--lookup", path)
+        self.assertEqual({"markdown", "packages"}, {name for name in CHECKS if decisions[name] == "true"})
+
+    def test_a_record_that_cannot_be_read_counts_only_when_a_check_runs_for_it(self) -> None:
+        for files, runs, fallbacks in ((self.MARKDOWN, {"markdown"}, {"hygiene-missing-pr-results": 1}), ({"src/app.py": "print(2)\n"}, set(), {})):
+            with self.subTest(runs=runs):
+                git(self.repo, "checkout", "-q", "--detach", self.base)
+                self.assertEqual((runs, {}, fallbacks), self.landing("identical", self.commit(files), self.base, self.base, record_fallback="missing-pr-results"))
 
     def test_a_lookup_together_with_a_base_is_refused(self) -> None:
         head = self.commit({"docs/notes.md": "n\n"})
@@ -137,7 +180,8 @@ class HygieneFallbackTests(HygieneFixture):
 
     def test_a_readable_range_counts_no_fallback(self) -> None:
         head = self.commit({"docs/notes.md": "n\n"})
-        for arguments in (("--base", self.base, "--head", head), ("--lookup", self.lookup(case="own", head=head, landing_base=self.base))):
+        for arguments in (("--base", self.base, "--head", head), ("--lookup", self.lookup(case="own", head=head, landing_base=self.base,
+                                                                                                          last_passed={"commit": self.base, "run": 5200}))):
             with self.subTest(arguments=arguments[0]):
                 counts, stdout = self.fallbacks(*arguments)
                 self.assertEqual({}, counts)
@@ -146,18 +190,11 @@ class HygieneFallbackTests(HygieneFixture):
 
 class HygieneSharedDigestTests(HygieneFixture):
     """Hygiene check selection through shared CI digests: compared with the previous default-branch record on pull
-    requests, with the tested digests on identical and behind pushes (plus the previous default-branch record on behind
-    for checks that the newer base selects), zizmor-policy only without a consumer zizmor config, missing-on-either-side
+    requests and landings, and with the tested digests for a check that only a pull request tested on an older base can
+    affect, zizmor-policy only without a consumer zizmor config, missing-on-either-side
     counts as moved, and unreadable digests fail closed with counted fallbacks."""
 
-    DIGESTS = {
-        "hygiene:actionlint": "a" * 64,
-        "hygiene:zizmor": "b" * 64,
-        "hygiene:zizmor-policy": "c" * 64,
-        "hygiene:packages": "d" * 64,
-        "hygiene:markdown": "e" * 64,
-        "hygiene:reuse": "f" * 64,
-    }
+    DIGESTS = DIGESTS
 
     def write_shared(self, digests: dict[str, str] | None, previous: dict[str, str] | None) -> str:
         path = self.root / "shared-lookup.json"
@@ -204,109 +241,26 @@ class HygieneSharedDigestTests(HygieneFixture):
         self.assertEqual("false", decisions["zizmor"], stdout)
         self.assertEqual("false", decisions["workflows"])
 
-    def test_identical_and_behind_pushes_compare_hygiene_digests_with_tested_digests(self) -> None:
-        moved_actionlint = {**self.DIGESTS, "hygiene:actionlint": "1" * 64}
-        head = self.commit({".github/workflows/ci.yml": "x: 1\n", "docs/notes.md": "n\n"})
-
-        # identical: current digests equal tested digests and differ from the previous default-branch record -> runs no check.
-        decisions, _, _ = self.decide(
-            "--lookup", self.lookup(case="identical", head=head, landing_base=self.base, pull_request=7, tested_digests=moved_actionlint),
-            "--shared-lookup", self.write_shared(moved_actionlint, self.DIGESTS),
-        )
-        self.assertEqual({name: "false" for name in CHECKS}, {name: decisions[name] for name in CHECKS})
-        self.assertEqual("false", decisions["workflows"])
-
-        # identical: current digests differ from tested digests (e.g. a v1 rollback back to the previous default-branch
-        # record) -> runs only the moved check (actionlint and workflows).
-        decisions, stdout, _ = self.decide(
-            "--lookup", self.lookup(case="identical", head=head, landing_base=self.base, pull_request=7, tested_digests=moved_actionlint),
-            "--shared-lookup", self.write_shared(self.DIGESTS, self.DIGESTS),
-        )
-        self.assertEqual({"actionlint": "true", "zizmor": "false", "packages": "false", "markdown": "false", "reuse": "false"},
-                         {name: decisions[name] for name in CHECKS}, stdout)
-        self.assertEqual("true", decisions["workflows"])
-
-        # identical: unreadable tested_digests -> runs every applicable check and counts hygiene-unreadable-tested-digests.
-        fallbacks_file = self.root / "hygiene-fallbacks.json"
-        decisions, stdout, _ = self.decide(
-            "--lookup", self.lookup(case="identical", head=head, landing_base=self.base, pull_request=7, tested_digests=None),
-            "--shared-lookup", self.write_shared(self.DIGESTS, self.DIGESTS),
-            "--fallbacks", str(fallbacks_file),
-        )
-        self.assertEqual({"true"}, {decisions[name] for name in CHECKS if name != "reuse"})
-        self.assertEqual("true", decisions["workflows"])
-        self.assertEqual({"hygiene-unreadable-tested-digests": 1}, json.loads(fallbacks_file.read_text(encoding="utf-8")))
-        self.assertIn("::notice title=ci-fallback::hygiene-unreadable-tested-digests:", stdout)
-
-        # behind: when neither side touches a check, current digests equal to tested digests skip it even if the
-        # previous default-branch record differs, while current digests differing from tested digests run the moved check.
-        tested_base = head
-        landing = self.commit({"src/a.py": "1\n"})
-        merged = self.commit({"src/b.py": "2\n"})
-        decisions, _, _ = self.decide(
-            "--lookup", self.lookup(case="behind", head=merged, landing_base=landing, tested_base=tested_base,
-                                    pull_request=7, landing_base_passed=True, tested_digests=moved_actionlint),
-            "--shared-lookup", self.write_shared(moved_actionlint, self.DIGESTS),
-        )
-        self.assertEqual({name: "false" for name in CHECKS}, {name: decisions[name] for name in CHECKS})
-        decisions, _, _ = self.decide(
-            "--lookup", self.lookup(case="behind", head=merged, landing_base=landing, tested_base=tested_base,
-                                    pull_request=7, landing_base_passed=True, tested_digests=moved_actionlint),
-            "--shared-lookup", self.write_shared(self.DIGESTS, self.DIGESTS),
-        )
-        self.assertEqual({"actionlint": "true", "zizmor": "false", "packages": "false", "markdown": "false", "reuse": "false"},
-                         {name: decisions[name] for name in CHECKS})
-
-    def test_behind_push_compares_newer_base_selected_hygiene_checks_with_previous_default_branch_digests(self) -> None:
-        # Landing base passed under older digests (previous default-branch record); v1 moved before the PR ran, so the
-        # merge lands behind with current digests equal to tested digests but differing from the previous record.
+    def test_a_landing_runs_a_check_whose_digest_moved_unless_the_older_tested_run_passed_it_under_that_digest(self) -> None:
         tested_base = self.commit({"REUSE.toml": "version = 1\n", "docs/guide.md": "v1\n", "pyproject.toml": "[project]\nname = 'app'\n"})
-        # Default branch's side adds a file (selects reuse) and edits Markdown (selects markdown).
-        landing = self.commit({"src/from_main.py": "1\n", "docs/guide.md": "v2\n"})
-        # Pull request's side edits an existing package manifest (selects only packages, not reuse or markdown).
-        merged = self.commit({"pyproject.toml": "[project]\nname = 'app'\nversion = '1.0'\n"})
-
-        moved_reuse_and_packages = {**self.DIGESTS, "hygiene:reuse": "1" * 64, "hygiene:packages": "2" * 64}
-        decisions, stdout, _ = self.decide(
-            "--lookup", self.lookup(case="behind", head=merged, landing_base=landing, tested_base=tested_base,
-                                    pull_request=9, landing_base_passed=True, tested_digests=moved_reuse_and_packages),
-            "--shared-lookup", self.write_shared(moved_reuse_and_packages, self.DIGESTS),
-        )
-        # reuse: selected by main's side and its digest differs from the previous default-branch record -> must run.
-        # markdown: selected by main's side, but its digest equals both tested and previous -> stays skipped.
-        # packages: selected only by the PR's side and its digest equals tested -> stays skipped even though previous differs.
-        self.assertEqual({"actionlint": "false", "zizmor": "false", "packages": "false", "markdown": "false", "reuse": "true"},
-                         {name: decisions[name] for name in CHECKS}, stdout)
-        self.assertEqual("false", decisions["workflows"])
-        self.assertIn("`hygiene:reuse` digest moved", stdout)
-
-        # Unreadable previous default-branch digests on behind: only checks selected by the newer base fail closed and
-        # count hygiene-unreadable-shared-digests; checks selected only by the PR or neither side stay skipped.
-        fallbacks_file = self.root / "behind-fallbacks.json"
-        decisions, stdout, _ = self.decide(
-            "--lookup", self.lookup(case="behind", head=merged, landing_base=landing, tested_base=tested_base,
-                                    pull_request=9, landing_base_passed=True, tested_digests=moved_reuse_and_packages),
-            "--shared-lookup", self.write_shared(moved_reuse_and_packages, None),
-            "--fallbacks", str(fallbacks_file),
-        )
-        self.assertEqual({"actionlint": "false", "zizmor": "false", "packages": "false", "markdown": "true", "reuse": "true"},
-                         {name: decisions[name] for name in CHECKS}, stdout)
-        self.assertEqual({"hygiene-unreadable-shared-digests": 1}, json.loads(fallbacks_file.read_text(encoding="utf-8")))
-        self.assertIn("::notice title=ci-fallback::hygiene-unreadable-shared-digests:", stdout)
-
-        # Unreadable previous digests when the newer base selects no hygiene check: nothing runs and no fallback counts.
-        clean_base = self.commit({"src/keep.py": "1\n"})
-        clean_landing = self.commit({"src/keep.py": "2\n"})
-        clean_merged = self.commit({"pyproject.toml": "[project]\nname = 'app2'\n"})
-        no_fb_file = self.root / "behind-no-fallbacks.json"
-        decisions, stdout, _ = self.decide(
-            "--lookup", self.lookup(case="behind", head=clean_merged, landing_base=clean_landing, tested_base=clean_base,
-                                    pull_request=10, landing_base_passed=True, tested_digests=moved_reuse_and_packages),
-            "--shared-lookup", self.write_shared(moved_reuse_and_packages, None),
-            "--fallbacks", str(no_fb_file),
-        )
-        self.assertEqual({name: "false" for name in CHECKS}, {name: decisions[name] for name in CHECKS}, stdout)
-        self.assertEqual({}, json.loads(no_fb_file.read_text(encoding="utf-8")))
+        # The newer base adds a file and edits Markdown; the pull request edits a package file.
+        newer = self.commit({"src/from_main.py": "1\n", "docs/guide.md": "v2\n"})
+        head = self.commit({"pyproject.toml": "[project]\nname = 'app'\nversion = '1.0'\n"})
+        moved = self.DIGESTS | {"hygiene:reuse": "1" * 64, "hygiene:packages": "2" * 64}
+        fallbacks = self.root / "fallbacks.json"
+        for label, current, tested, previous, last_passed, runs, counted in (
+                ("moved before the pull request ran", moved, moved, self.DIGESTS, newer, {"reuse"}, {}),
+                ("moved after the pull request ran", moved, self.DIGESTS, self.DIGESTS, newer, {"reuse", "packages"}, {}),
+                ("moved back since the pull request ran", self.DIGESTS, moved, self.DIGESTS, newer, {"packages"}, {}),
+                ("moved, and the newer base has not passed", moved, moved, self.DIGESTS, tested_base, {"reuse", "packages", "markdown"}, {}),
+                ("unknown digests of the default branch", moved, moved, None, newer, {"reuse", "markdown"}, {"hygiene-unreadable-shared-digests": 1}),
+                ("unknown tested digests", self.DIGESTS, None, self.DIGESTS, newer, {"packages"}, {"hygiene-unreadable-tested-digests": 1})):
+            with self.subTest(label):
+                lookup = self.lookup(case="behind", head=head, landing_base=newer, tested_base=tested_base, pull_request=9, tested_run=4100,
+                                     tested_digests=tested, last_passed={"commit": last_passed, "run": 5200})
+                decisions, stdout, _ = self.decide("--lookup", lookup, "--shared-lookup", self.write_shared(current, previous), "--fallbacks", str(fallbacks))
+                self.assertEqual(runs, {name for name in CHECKS if decisions[name] == "true"}, stdout)
+                self.assertEqual(counted, json.loads(fallbacks.read_text(encoding="utf-8")))
 
     def test_missing_digest_on_either_side_and_unreadable_shared_lookup_fail_closed(self) -> None:
         head = self.commit({"src/app.py": "print(2)\n"})

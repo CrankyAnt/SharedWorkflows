@@ -15,7 +15,8 @@ from unittest.mock import Mock, patch
 from zipfile import ZipFile
 
 from tests import temporary_support
-from tests.pipeline_fixtures import PART_FOLDER  # noqa: F401 (adds the part folder to the module path)
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "actions" / "pipeline"))
 
 
 def listing(*versions: str) -> str:

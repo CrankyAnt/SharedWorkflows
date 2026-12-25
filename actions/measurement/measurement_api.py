@@ -7,12 +7,14 @@ import enum
 import http.client
 import io
 import json
+import lzma
 import os
 import ssl
 import threading
 import time
 import urllib.parse
 import zipfile
+import zlib
 from collections.abc import Iterator
 
 API_TIMEOUT = 30
@@ -82,7 +84,7 @@ def extract_json_from_zip(raw: bytes, preferred_name: str, *, error_type: type[E
             return json.loads(archive.read(chosen).decode("utf-8"))
     except error_type:
         raise
-    except (zipfile.BadZipFile, OSError, UnicodeDecodeError, ValueError) as error:
+    except (RuntimeError, ValueError, OSError, EOFError, zipfile.BadZipFile, zlib.error, lzma.LZMAError) as error:
         raise error_type(str(error)) from error
 
 

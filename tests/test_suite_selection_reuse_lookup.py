@@ -2,92 +2,21 @@
 
 from __future__ import annotations
 
-import http.server
 import io
 import json
-import os
-import re
-import threading
 import unittest
-import zipfile
 from contextlib import redirect_stdout
 from pathlib import Path
 from unittest import mock
 
 from tests.suite_selection_fixtures import git
+from tests.suite_selection_lookup_support import CUT_OFF, LookupFixture
 from tests.suite_selection_reuse_support import (
     FixtureRepository,
-    reuse,
+    landing_lookup,
+    record_document,
     suite_selection,
 )
-
-FULL_ID = re.compile(r"[0-9a-f]{40}")
-NOT_FOUND = (404, b'{"message": "Not Found"}', {})
-
-
-class RecordedApi:
-    """A local HTTP server that answers the recorded responses by path and records every request. Like GitHub, it
-    answers the Git database read of a commit only for a full commit id."""
-
-    def __init__(self) -> None:
-        self.responses: dict[str, tuple[int, bytes, dict[str, str]]] = {}
-        self.requests: list[tuple[str, str | None]] = []
-        api = self
-
-        class Handler(http.server.BaseHTTPRequestHandler):
-            def do_GET(self) -> None:
-                api.requests.append((self.path, self.headers.get("Authorization")))
-                status, body, headers = api.responses.get(self.path, NOT_FOUND)
-                commit = self.path.removeprefix("/repos/owner/repository/git/commits/")
-                if commit != self.path and not FULL_ID.fullmatch(commit):
-                    status, body, headers = NOT_FOUND
-                self.send_response(status)
-                for name, value in headers.items():
-                    self.send_header(name, value.replace("{url}", api.url))
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
-
-            def log_message(self, *arguments) -> None:
-                pass
-
-        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
-
-    def close(self) -> None:
-        self.server.shutdown()
-        self.server.server_close()
-
-    def json(self, path: str, document, request_id: str = "") -> None:
-        headers = {"Content-Type": "application/json"}
-        if request_id:
-            headers["X-GitHub-Request-Id"] = request_id
-        self.responses["/repos/owner/repository/" + path] = (200, json.dumps(document).encode(), headers)
-
-    def log(self, job: int, text: str) -> None:
-        # The job-log endpoint redirects to a storage URL, which must be read without the token.
-        self.responses[f"/repos/owner/repository/actions/jobs/{job}/logs"] = (302, b"", {"Location": "{url}/storage/" + str(job)})
-        self.responses[f"/storage/{job}"] = (200, text.encode(), {"Content-Type": "text/plain"})
-
-    def artifact(self, run: int, artifact_id: int, name: str, files: dict[str, bytes] | bytes, *, expired: bool = False) -> None:
-        """Serve a workflow run artifact list and redirected zip archive (read without token)."""
-        self.json(f"actions/runs/{run}/artifacts?name={name}", {
-            "total_count": 1,
-            "artifacts": [{"id": artifact_id, "name": name, "expired": expired}],
-        })
-        if isinstance(files, bytes):
-            archive = files
-        else:
-            buffer = io.BytesIO()
-            with zipfile.ZipFile(buffer, "w") as zf:
-                for member, content in files.items():
-                    zf.writestr(member, content)
-            archive = buffer.getvalue()
-        self.responses[f"/repos/owner/repository/actions/artifacts/{artifact_id}/zip"] = (
-            302, b"", {"Location": "{url}/artifact-storage/" + str(artifact_id)}
-        )
-        self.responses[f"/artifact-storage/{artifact_id}"] = (200, archive, {"Content-Type": "application/zip"})
 
 
 class SharedLookupFixture(FixtureRepository):
@@ -110,9 +39,12 @@ class SharedLookupFixture(FixtureRepository):
             return self.default_record
         tip = commit or self.base
         tree = git(self.root, "rev-parse", f"{tip}^{{tree}}")
-        document = {"version": 1, "run_id": run_id, "commit": tip, "tree": tree, "digests": digests, "passed": passed or {}}
-        self.default_record.write_text(json.dumps(document, sort_keys=True), encoding="utf-8")
+        self.default_record.write_text(json.dumps(record_document(run_id, tip, tree, digests, passed)), encoding="utf-8")
         return self.default_record
+
+    def write_pull_request_record(self, units: dict) -> None:
+        """A pull request's record in which every unit passed in run 9101."""
+        self.record.write_text(json.dumps(record_document(9101, self.base, self.base, passed={key: 9101 for key in units})), encoding="utf-8")
 
     def shared_lookup(self, digests: dict[str, str] | None = None, default_record: Path | None = None) -> Path:
         self.printed = io.StringIO()
@@ -139,8 +71,8 @@ class SharedLookupFixture(FixtureRepository):
         return printed
 
 
-class PushLookupTests(FixtureRepository):
-    """The push lookup with structured PR tested-state artifacts and default-branch records, without log scraping."""
+class PushLookupTests(LookupFixture):
+    """The push lookup with structured PR tested-state artifacts, without log scraping."""
 
     NUMBER = 7
     RUN = 4100
@@ -149,8 +81,6 @@ class PushLookupTests(FixtureRepository):
 
     def setUp(self) -> None:
         super().setUp()
-        self.api = RecordedApi()
-        self.addCleanup(self.api.close)
         # The pull request branches from the base and changes src/feature.py; GitHub tests its merge into the base.
         git(self.root, "checkout", "-q", "-b", "topic")
         self.pr_head = self.commit("feature", {"src/feature.py": "feature v2\n"})
@@ -158,20 +88,6 @@ class PushLookupTests(FixtureRepository):
         git(self.root, "merge", "-q", "--no-ff", "-m", f"Merge {self.pr_head} into {self.base}", "topic")
         self.merge = git(self.root, "rev-parse", "HEAD")
         git(self.root, "reset", "-q", "--hard", self.base)
-
-    def write_default_record(self, commit: str, *, run_id: int = 5100, digests: dict[str, str] | None = None, passed: dict[str, int] | None = None) -> Path:
-        path = self.root.parent / "default-record.json"
-        tree = git(self.root, "rev-parse", f"{commit}^{{tree}}")
-        payload = {
-            "version": 1,
-            "run_id": run_id,
-            "commit": commit,
-            "tree": tree,
-            "digests": self.DIGESTS if digests is None else digests,
-            "passed": passed or {},
-        }
-        path.write_text(json.dumps(payload), encoding="utf-8")
-        return path
 
     def record(self, *, artifact: bool = True, expired: bool = False, state_override: dict | None = None,
                raw_zip: bytes | None = None, parents: list[str] | None = None, pulls: list | None = None,
@@ -204,18 +120,11 @@ class PushLookupTests(FixtureRepository):
             self.api.json(f"actions/runs/{self.RUN}/artifacts?name=tested-state", {"total_count": 0, "artifacts": []})
         self.api.json(f"git/commits/{self.merge}", {"sha": self.merge, "tree": {"sha": tree},
                                                     "parents": [{"sha": sha} for sha in (parents or [self.base, self.pr_head])]})
+        self.branch_runs(self.own_run(), self.branch_run(5100, self.base))
 
-    def lookup(self, sha: str, before: str, attempt: int = 1, default_record: Path | None = None) -> tuple[dict, str]:
-        output = self.root.parent / "lookup.json"
-        printed = io.StringIO()
-        environment = {"GITHUB_API_URL": self.api.url, "GITHUB_REPOSITORY": "owner/repository", "GITHUB_TOKEN": "token-for-the-test"}
-        extra = ["--default-record", str(default_record)] if default_record is not None else []
-        with mock.patch.dict(os.environ, environment), redirect_stdout(printed):
-            code = suite_selection.main(["lookup", "--root", str(self.root), "--sha", sha, "--before", before,
-                                         "--workflow", "owner/repository/.github/workflows/validate.yml@refs/heads/main",
-                                         "--run-attempt", str(attempt), *extra, "--output", str(output)])
-        self.assertEqual(code, 0)
-        return json.loads(output.read_text(encoding="utf-8")), printed.getvalue()
+    def own_run(self) -> dict:
+        return {"id": self.OWN_RUN, "event": "push", "head_sha": self.pushed, "status": "in_progress", "conclusion": None,
+                "display_title": "the landing"}
 
     def squash_onto(self, base: str) -> str:
         git(self.root, "reset", "-q", "--hard", base)
@@ -251,7 +160,7 @@ class PushLookupTests(FixtureRepository):
         self.assertEqual(found["case"], "identical", found)
         self.assertEqual((found["pull_request"], found["tested_merge"], found["tested_base"], found["tested_run"], found["tested_digests"]),
                          (self.NUMBER, self.merge, self.base, self.RUN, self.DIGESTS))
-        self.assertIsNone(found["fallback"])
+        self.assertEqual({}, found["fallbacks"])
         paths = [path for path, _ in self.api.requests]
         self.assertEqual(paths, [
             f"/repos/owner/repository/commits/{self.pushed}/pulls",
@@ -260,8 +169,10 @@ class PushLookupTests(FixtureRepository):
             f"/repos/owner/repository/actions/artifacts/{self.ARTIFACT}/zip",
             f"/artifact-storage/{self.ARTIFACT}",
             f"/repos/owner/repository/git/commits/{self.merge}",
+            "/repos/owner/repository/actions/workflows/validate.yml/runs?branch=main&per_page=30&page=1",
+            "/repos/owner/repository/actions/runs/5100/jobs?per_page=100&page=1",
         ])
-        self.assertFalse(any("/logs" in path or "/jobs" in path for path in paths), "push lookup reads no job logs")
+        self.assertFalse(any("/logs" in path for path in paths), "push lookup reads no job logs")
         tokens = dict(self.api.requests)
         self.assertEqual(tokens[f"/repos/owner/repository/commits/{self.pushed}/pulls"], "Bearer token-for-the-test")
         self.assertIsNone(tokens[f"/artifact-storage/{self.ARTIFACT}"], "the redirected artifact archive is read without the token")
@@ -276,12 +187,23 @@ class PushLookupTests(FixtureRepository):
         found, _ = self.lookup(self.pushed, self.base)
         self.assertEqual((found["case"], found["tested_run"]), ("identical", self.RUN))
 
+    def test_the_newest_artifact_of_a_run_counts_when_an_earlier_attempt_left_one_that_is_listed_first(self) -> None:
+        self.pushed = self.squash_onto(self.base)
+        newest = {**self.DIGESTS, "platform:linux": "f" * 64}
+        self.record()
+        self.ARTIFACT += 1
+        self.record(digests=newest)
+        self.api.json(f"actions/runs/{self.RUN}/artifacts?name=tested-state", {"total_count": 2, "artifacts": [
+            {"id": artifact, "name": "tested-state", "expired": False} for artifact in (self.ARTIFACT - 1, self.ARTIFACT)]})
+        found, _ = self.lookup(self.pushed, self.base)
+        self.assertEqual(newest, found["tested_digests"])
+
     def test_the_recorded_git_database_answers_only_a_full_commit_id(self) -> None:
         self.api.json(f"git/commits/{self.merge[:7]}", {"sha": self.merge})
         self.api.json(f"git/commits/{self.merge}", {"sha": self.merge})
-        api = reuse.Api(self.api.url, "owner/repository", None)
+        api = landing_lookup.Api(self.api.url, "owner/repository", None)
         self.assertEqual(api.json(f"git/commits/{self.merge}"), {"sha": self.merge})
-        with self.assertRaisesRegex(reuse.ApiError, "answered 404"):
+        with self.assertRaisesRegex(landing_lookup.ApiError, "answered 404"):
             api.json(f"git/commits/{self.merge[:7]}")
 
     def test_a_missing_expired_or_unreadable_pr_record_falls_back_with_a_counted_notice(self) -> None:
@@ -298,90 +220,30 @@ class PushLookupTests(FixtureRepository):
                 self.record(**kwargs)
                 found, printed = self.lookup(self.pushed, self.base)
                 self.assertEqual("pull-request", found["case"], found)
-                self.assertEqual(expected_fallback, found["fallback"], found)
+                self.assertEqual([expected_fallback], list(found["fallbacks"]), found)
                 self.assertIn(f"::notice title=ci-fallback::{expected_fallback}:", printed)
                 lookup = self.root.parent / "lookup.json"
                 lookup.write_text(json.dumps(found), encoding="utf-8")
                 unit_decisions = self.root.parent / "unit-decisions.json"
-                _, _, summary = self.select("--lookup", str(lookup), "--unit-decisions", str(unit_decisions))
+                self.select("--lookup", str(lookup), "--unit-decisions", str(unit_decisions))
                 decisions_doc = json.loads(unit_decisions.read_text(encoding="utf-8"))
                 self.assertEqual({expected_fallback: 1}, decisions_doc["fallbacks"])
                 self.assertTrue(decisions_doc["shards"])
-                self.assertTrue(all(set(item) == {"shard", "estimate"} for item in decisions_doc["shards"]))
-                self.assertIn(f"The selection runs over the pull request's files: {found['reason']}.", summary)
+                self.assertTrue(all(set(item) == {"shard", "estimate", "entries"} for item in decisions_doc["shards"]))
 
-    def test_a_push_whose_tree_equals_the_passed_tested_tree_runs_no_suite(self) -> None:
+    def test_an_artifact_that_is_cut_off_after_its_redirect_counts_as_a_failed_lookup(self) -> None:
         self.pushed = self.squash_onto(self.base)
         self.record()
-        lookup = self.root.parent / "lookup.json"
+        self.api.responses[f"/artifact-storage/{self.ARTIFACT}"] = CUT_OFF
         found, _ = self.lookup(self.pushed, self.base)
-        lookup.write_text(json.dumps(found), encoding="utf-8")
-        outputs, printed, summary = self.select("--lookup", str(lookup), "--language-step", "python")
-        self.assertEqual(json.loads(outputs["suites"]), {name: "skip" for name in ("pr-only", "both", "main-only", "per-entry", "windows")})
-        self.assertEqual((outputs["shards"], outputs["windows"], outputs["language-steps"]), ("[]", "", '{"python":"skip"}'))
-        self.assertIn(f"the tree equals the tested tree that passed on pull request #{self.NUMBER}", printed)
-        self.assertIn("## Push lookup\n\nNo suite runs: ", summary)
+        self.assertEqual(("pull-request", ["push-lookup-api-error"]), (found["case"], list(found["fallbacks"])), found)
 
-    def test_a_behind_merge_onto_a_passed_newer_base_runs_only_what_both_sides_affect_and_uses_pr_digests(self) -> None:
-        moved = self.commit("main moves", {"src/moved.py": "moved v2\n"})
-        self.pushed = self.squash_onto(moved)
-        pr_digests = dict(self.DIGESTS, **{"platform:linux": "9" * 64})
-        # Main passed under old DIGESTS, while the PR was tested under pr_digests (e.g. a PR changing the recorder).
-        default_rec = self.write_default_record(moved, run_id=5200, digests=self.DIGESTS)
-        self.record(digests=pr_digests)
-        found, printed = self.lookup(self.pushed, moved, default_record=default_rec)
-        self.assertEqual(("behind", self.base, moved, True, self.RUN, pr_digests, None),
-                         (found["case"], found["tested_base"], found["landing_base"], found["landing_base_passed"],
-                          found["tested_run"], found["tested_digests"], found["fallback"]), found)
-        self.assertNotIn("::notice title=ci-fallback::", printed)
-        lookup = self.root.parent / "lookup.json"
-        lookup.write_text(json.dumps(found), encoding="utf-8")
-        shared = self.root.parent / "shared.json"
-        with redirect_stdout(io.StringIO()):
-            code = suite_selection.main(["shared-lookup", "--root", str(self.root),
-                                         "--digests", json.dumps(pr_digests, sort_keys=True, separators=(",", ":")),
-                                         "--default-record", str(default_rec), "--output", str(shared)])
-        self.assertEqual(0, code)
-        outputs, printed, _ = self.select("--lookup", str(lookup), "--shared-lookup", str(shared))
-        self.assertEqual(json.loads(outputs["suites"]), {"pr-only": "skip", "both": "run", "main-only": "skip", "per-entry": "skip", "windows": "skip"},
-                         "only what both the change and the passed newer base affect runs; PR tested digests decide instead of old main digests")
-        self.assertIn("both: run (both sides: `src/feature.py` matches `src/feature.py`; `src/moved.py` matches `src/moved.py`)", printed)
-        self.assertEqual([entry["entry"] for shard in json.loads(outputs["shards"]) for entry in shard["entries"]], ["tests/test_both.py"])
-
-    def test_a_behind_merge_onto_an_unpassed_newer_base_takes_over_nothing_the_newer_base_can_affect(self) -> None:
-        moved = self.commit("main moves", {"src/moved.py": "moved v2\n"})
-        self.pushed = self.squash_onto(moved)
-        self.record(digests=self.DIGESTS)
-        # Default-branch record is still at self.base (moved has NOT passed yet!), or missing/evicted.
-        for label, default_rec, expected_fb in (
-                ("stale default record", self.write_default_record(self.base, run_id=5100), "unpassed-landing-base"),
-                ("missing default record", self.root.parent / "absent-default.json", "missing-default-branch-record")):
-            with self.subTest(case=label):
-                found, lookup_printed = self.lookup(self.pushed, moved, default_record=default_rec)
-                self.assertEqual(("behind", False, expected_fb),
-                                 (found["case"], found["landing_base_passed"], found["fallback"]), found)
-                self.assertIn(f"::notice title=ci-fallback::{expected_fb}:", lookup_printed)
-                lookup = self.root.parent / "lookup.json"
-                lookup.write_text(json.dumps(found), encoding="utf-8")
-                shared = self.root.parent / "shared.json"
-                with redirect_stdout(io.StringIO()):
-                    suite_selection.main(["shared-lookup", "--root", str(self.root),
-                                          "--digests", json.dumps(self.DIGESTS, sort_keys=True, separators=(",", ":")),
-                                          "--default-record", str(default_rec), "--output", str(shared)])
-                unit_decisions = self.root.parent / "unit-decisions.json"
-                outputs, _, _ = self.select("--lookup", str(lookup), "--shared-lookup", str(shared),
-                                            "--unit-decisions", str(unit_decisions))
-                self.assertEqual({"pr-only": "skip", "both": "run", "main-only": "run", "per-entry": "skip", "windows": "skip"},
-                                 json.loads(outputs["suites"]),
-                                 "nothing the unpassed newer base can affect (both, main-only) is taken over")
-                self.assertEqual({expected_fb: 1}, json.loads(unit_decisions.read_text(encoding="utf-8"))["fallbacks"])
-
-    def test_a_push_without_a_pull_request_selects_over_its_own_changed_files(self) -> None:
+    def test_a_push_without_a_pull_request_selects_over_every_change_since_the_last_passed_commit(self) -> None:
         self.pushed = self.commit("direct push", {"src/moved.py": "moved v3\n"})
         self.record(pulls=[])
         found, _ = self.lookup(self.pushed, self.base)
-        self.assertEqual((found["case"], found["pull_request"], found["fallback"]), ("own", None, None), found)
-        self.assertEqual(len(self.api.requests), 1)
+        self.assertEqual((found["case"], found["pull_request"], list(found["fallbacks"]), found["last_passed"]),
+                         ("own", None, ["no-pull-request"], {"commit": self.base, "run": 5100}), found)
         lookup = self.root.parent / "lookup.json"
         lookup.write_text(json.dumps(found), encoding="utf-8")
         outputs, _, _ = self.select("--lookup", str(lookup))
@@ -396,12 +258,13 @@ class PushLookupTests(FixtureRepository):
         self.assertEqual(self.api.requests[0][0], f"/repos/owner/repository/commits/{self.pushed}/pulls")
         self.assertNotIn(later, " ".join(path for path, _ in self.api.requests))
 
-    def test_a_re_run_of_a_push_makes_no_lookup_and_selects_over_its_own_changed_files(self) -> None:
+    def test_a_re_run_of_a_push_reads_no_pull_request_and_selects_over_every_change_since_the_last_passed_commit(self) -> None:
         self.pushed = self.squash_onto(self.base)
         self.record()
         found, _ = self.lookup(self.pushed, self.base, attempt=2)
-        self.assertEqual((found["case"], found["landing_base"]), ("own", self.base), found)
-        self.assertEqual(self.api.requests, [])
+        self.assertEqual((found["case"], found["landing_base"], found["last_passed"], found["fallbacks"]),
+                         ("own", self.base, {"commit": self.base, "run": 5100}, {}), found)
+        self.assertFalse(any("/pulls" in path for path, _ in self.api.requests))
         lookup = self.root.parent / "lookup.json"
         lookup.write_text(json.dumps(found), encoding="utf-8")
         outputs, _, _ = self.select("--lookup", str(lookup))
@@ -411,14 +274,115 @@ class PushLookupTests(FixtureRepository):
         self.pushed = self.squash_onto(self.base)
         self.api.close()
         found, printed = self.lookup(self.pushed, self.base)
-        self.assertEqual(("own", "push-lookup-api-error"), (found["case"], found["fallback"]))
+        self.assertEqual(("own", None, ["push-lookup-api-error", "unreadable-default-branch-runs"]),
+                         (found["case"], found["last_passed"], list(found["fallbacks"])))
         self.assertIn("could not be looked up", found["reason"])
         self.assertIn("::notice title=ci-fallback::push-lookup-api-error:", printed)
+        self.assertIn("::notice title=ci-fallback::unreadable-default-branch-runs:", printed)
+
+    PULLS = "commits/{pushed}/pulls"
+    BRANCH_RUNS = "actions/workflows/validate.yml/runs?branch=main&per_page=30&page=1"
+
+    def landings(self) -> tuple[str, str, str]:
+        """Three commits on main after the base, and a direct push on top of them."""
+        first, second, third = (self.commit(name, {"src/moved.py": name + "\n"}) for name in ("first", "second", "third"))
+        self.pushed = self.commit("direct push", {"README.md": "pushed\n"})
+        self.record(pulls=[])
+        return first, second, third
+
+    def last_passed(self, landing: str) -> tuple[str | None, list[str]]:
+        found, _ = self.lookup(self.pushed, landing)
+        return (found["last_passed"] or {}).get("commit"), [reason for reason in found["fallbacks"] if reason != "no-pull-request"]
+
+    def test_the_last_passed_commit_is_the_newest_one_whose_own_run_gave_a_green_verdict(self) -> None:
+        first, second, third = self.landings()
+        dispatched = {"event": "repository_dispatch", "head_sha": self.pushed}
+        green = self.branch_run
+        base = green(5001, self.base)
+        for label, runs, expected in (
+                ("the landing base passed", [green(5030, third), green(5020, second)], third),
+                ("a red landing base", [self.branch_run(5030, third, "failure"), green(5020, second)], second),
+                ("two landings after a red one", [self.branch_run(5030, third, "failure"), self.branch_run(5020, second, "failure"),
+                                                  green(5010, first)], first),
+                ("a landing base without a run", [green(5020, second)], second),
+                ("an unfinished landing base", [green(5030, third, status="in_progress", conclusion=None), green(5020, second)], second),
+                ("a cancelled run", [green(5030, third, conclusion="cancelled"), green(5020, second)], second),
+                ("a red run whose verdict was green", [green(5030, third, conclusion="failure")], third),
+                ("a green run without a verdict", [self.branch_run(5030, third, None, conclusion="success"), green(5020, second)], second),
+                ("a skipped verdict", [self.branch_run(5030, third, "skipped", conclusion="success"), green(5020, second)], second),
+                ("a dispatch run for the commit in its title", [green(5030, third, **dispatched, display_title=f"dependabot-merged {second}")], second),
+                ("a dispatch run whose title names no commit",
+                 [green(5030, third, **dispatched | {"head_sha": third}, display_title="dependabot-merged")], self.base),
+                ("a full recording", [green(5030, third, event="workflow_dispatch"), green(5029, third, event="schedule")], self.base),
+                ("a pull request from a branch of the same name", [green(5030, third, event="pull_request")], self.base),
+                ("a run listed after that of an older commit", [green(5040, first), green(5030, third)], third),
+                ("a second run that turned red", [self.branch_run(5031, third, "failure"), green(5030, third), green(5020, second)], second),
+                ("a commit after the landing base", [green(5050, self.pushed), green(5020, second)], second)):
+            with self.subTest(case=label):
+                self.branch_runs(self.own_run(), *runs, base)
+                self.assertEqual((expected, []), self.last_passed(third))
+
+    def test_no_green_run_names_no_last_passed_commit(self) -> None:
+        _, _, third = self.landings()
+        self.branch_runs(self.own_run(), self.branch_run(5030, third, "failure"), self.branch_run(5001, self.base, "failure"))
+        self.assertEqual((None, []), self.last_passed(third))
+
+    def test_the_search_for_the_last_passed_commit_continues_on_the_next_page_and_ends_at_its_request_limit(self) -> None:
+        _, second, third = self.landings()
+        red = [self.branch_run(5100 - number, third, "failure", conclusion="cancelled") for number in range(29)]
+        self.branch_runs(self.own_run(), *red, total=31)
+        self.branch_runs(self.branch_run(5001, second), page=2, total=31)
+        self.assertEqual((second, []), self.last_passed(third))
+        with mock.patch.object(landing_lookup, "LAST_PASSED_REQUESTS", 2):
+            self.assertEqual((None, ["last-passed-commit-limit"]), self.last_passed(third))
+
+    def test_an_empty_or_incomplete_answer_is_asked_again(self) -> None:
+        self.pushed = self.squash_onto(self.base)
+        head_runs = f"actions/workflows/validate.yml/runs?head_sha={self.pr_head}&event=pull_request&status=success&per_page=20"
+        nothing = {"total_count": 0, "workflow_runs": []}
+        green = self.branch_run(5100, self.base)
+        for label, path, answer in (
+                ("no pull request", self.PULLS.format(pushed=self.pushed), []),
+                ("a failed pull request lookup", self.PULLS.format(pushed=self.pushed), None),
+                ("a pull request lookup cut off inside its body", self.PULLS.format(pushed=self.pushed), CUT_OFF),
+                ("no run of the pull request", head_runs, nothing),
+                ("no run on the default branch", self.BRANCH_RUNS, nothing),
+                ("fewer runs than counted", self.BRANCH_RUNS, {"total_count": 2, "workflow_runs": [self.own_run()]}),
+                ("a list without the run that asks", self.BRANCH_RUNS,
+                 {"total_count": 1, "workflow_runs": [green | {"status": "in_progress", "conclusion": None}]}),
+                ("a failed list", self.BRANCH_RUNS, None),
+                ("a list cut off inside its body", self.BRANCH_RUNS, CUT_OFF),
+                ("no job", "actions/runs/5100/jobs?per_page=100&page=1", {"total_count": 0, "jobs": []})):
+            with self.subTest(case=label):
+                self.record()
+                self.api.first_answer(path, answer)
+                found, printed = self.lookup(self.pushed, self.base)
+                self.assertEqual(("identical", {"commit": self.base, "run": 5100}, {}),
+                                 (found["case"], found["last_passed"], found["fallbacks"]), found)
+                self.assertNotIn("ci-fallback", printed)
+
+    def test_an_answer_that_stays_empty_or_incomplete_counts_its_own_fallback(self) -> None:
+        self.pushed = self.squash_onto(self.base)
+        green = self.branch_run(5100, self.base)
+        jobs = "actions/runs/5100/jobs?per_page=100&page=1"
+        passed = {"commit": self.base, "run": 5100}
+        for label, path, answer, last_passed, fallback in (
+                ("no run", self.BRANCH_RUNS, {"total_count": 0, "workflow_runs": []}, None, "incomplete-default-branch-runs"),
+                ("fewer runs than counted", self.BRANCH_RUNS, {"total_count": 3, "workflow_runs": [self.own_run(), green]}, passed,
+                 "incomplete-default-branch-runs"),
+                ("no job", jobs, {"total_count": 0, "jobs": []}, None, "unreadable-default-branch-runs"),
+                ("no JSON object", self.BRANCH_RUNS, "", None, "incomplete-default-branch-runs")):
+            with self.subTest(case=label):
+                self.record()
+                self.api.json(path, answer)
+                found, printed = self.lookup(self.pushed, self.base)
+                self.assertEqual(("identical", last_passed, [fallback]),
+                                 (found["case"], found["last_passed"], list(found["fallbacks"])), found)
+                self.assertIn(f"::notice title=ci-fallback::{fallback}:", printed)
 
 
 class SharedLookupTests(SharedLookupFixture):
-    """In a consumer, shared CI digests come from the default-branch record with no log scraping and no commit-walk
-    bound. Missing, evicted or unreadable records or digests fail closed and emit counted fallback notices."""
+    """In a consumer, shared CI digests come from the default-branch record. Missing, evicted or unreadable records or digests fail closed and emit counted fallback notices."""
 
     def test_the_digest_of_the_default_branch_record_decides_whether_every_suite_runs(self) -> None:
         self.write_default_record()
@@ -432,7 +396,7 @@ class SharedLookupTests(SharedLookupFixture):
         self.assertEqual(self.runs(outputs), self.ALL)
         self.assertEqual(sorted(entry["entry"] for shard in json.loads(outputs["shards"]) for entry in shard["entries"]),
                          ["tests/test_both.py", "tests/test_main.py", "tests/test_one.py", "tests/test_pr.py", "tests/test_two.py"])
-        self.assertIn("pr-only: run (`platform:linux` digest moved:", printed)
+        self.assertIn("pr-only: run (`platform:linux` digest moved", printed)
         self.assertIn("## Shared CI digests\n\nMoved digests (`platform:linux`, `platform:windows`): ", summary)
 
     def test_a_windows_only_digest_move_runs_only_windows_suites_and_reuses_linux_units(self) -> None:
@@ -442,14 +406,14 @@ class SharedLookupTests(SharedLookupFixture):
         outputs, printed, _ = self.select("--base", self.base, "--head", head, "--compare", "merge-base",
                                           "--shared-lookup", str(self.shared_lookup(windows_moved)))
         self.assertEqual(self.runs(outputs), ["windows"], "only Windows suites run when only platform:windows moves")
-        self.assertIn("windows: run (`platform:windows` digest moved:", printed)
+        self.assertIn("windows: run (`platform:windows` digest moved", printed)
 
         # Reuse keys: Linux units keep their keys when only platform:windows moves; Windows units get new keys.
         first = self.commit("first", {"src/feature.py": "feature v2\n"})
         arguments = ("--base", self.base, "--compare", "merge-base", "--results", str(self.record), "--runner-label", "linux=ubuntu-26.04")
         outputs, _, _ = self.select("--head", first, *arguments, "--shared-lookup", str(self.shared_lookup(self.DIGESTS)))
         units = json.loads(outputs["units"])
-        self.record.write_text(json.dumps({"passed": {key: 9101 for key in units}}), encoding="utf-8")
+        self.write_pull_request_record(units)
         self.write_default_record(digests=windows_moved)
         outputs, _, _ = self.select("--head", first, *arguments, "--shared-lookup", str(self.shared_lookup(windows_moved)))
         self.assertEqual(self.runs(outputs), ["windows"], "Linux units are reused when only platform:windows changes")
@@ -468,17 +432,50 @@ class SharedLookupTests(SharedLookupFixture):
         outputs, printed, _ = self.select("--base", tip, "--head", head, "--compare", "merge-base",
                                           "--shared-lookup", str(self.shared_lookup(gitleaks_moved)))
         self.assertEqual(self.runs(outputs), ["pr-only"], "only the suite using gitleaks runs")
-        self.assertIn("pr-only: run (`tool:gitleaks` digest moved:", printed)
+        self.assertIn("pr-only: run (`tool:gitleaks` digest moved", printed)
 
         # Reuse keys: only the unit using gitleaks loses its cached pass when tool:gitleaks changes.
         first = self.commit("first", {"src/feature.py": "feature v2\n"})
         arguments = ("--base", tip, "--compare", "merge-base", "--results", str(self.record), "--runner-label", "linux=ubuntu-26.04")
         outputs, _, _ = self.select("--head", first, *arguments, "--shared-lookup", str(self.shared_lookup(self.DIGESTS)))
         units = json.loads(outputs["units"])
-        self.record.write_text(json.dumps({"passed": {key: 9101 for key in units}}), encoding="utf-8")
+        self.write_pull_request_record(units)
         self.write_default_record(commit=tip, digests=gitleaks_moved)
         outputs, _, _ = self.select("--head", first, *arguments, "--shared-lookup", str(self.shared_lookup(gitleaks_moved)))
         self.assertEqual(self.runs(outputs), ["pr-only"], "units not using gitleaks are reused")
+
+    def test_a_moved_digest_of_node_js_runs_and_rekeys_only_the_units_that_use_what_it_covers(self) -> None:
+        own = {"commit-rules": {"script": "ci/setup.sh", "tool": "node", "version": "24.0.0"}, "node": {"script": "ci/setup.sh"}}
+        pins = self.root.parent / "pins.json"
+        pins.write_text(json.dumps({"node": {"version": "24.1.0"}}), encoding="utf-8")
+        pinned = ("--pinned-tool", "node", "--pins", str(pins))
+        before = self.DIGESTS | {"tool:node": "7" * 64, "pin:node": "6" * 64}
+        base = json.loads((self.root / "suites.json").read_text(encoding="utf-8"))
+        for label, setups, stated, extra, moved, expected in (
+                ("the install steps, a setup of its own version", own, "commit-rules", (), "tool:node", ["pr-only"]),
+                ("the pin, a setup of its own version", own, "commit-rules", (), "pin:node", []),
+                ("the install steps, a setup of the tool's name that installs it itself", own, "node", (), "tool:node", []),
+                ("the install steps, the pinned tool", {}, "node", pinned, "tool:node", ["pr-only"]),
+                ("the pin, the pinned tool", {}, "node", pinned, "pin:node", ["pr-only"])):
+            with self.subTest(moved=label):
+                suites = [{key: value for key, value in item.items() if key not in ("setups", "entry_setups")} for item in base["suites"]]
+                next(item for item in suites if item["name"] == "pr-only")["setups"] = [stated]
+                document = base | {"suites": suites, "setups": setups | {"python": {"script": "ci/setup.sh"}}}
+                tip = self.commit(label, {"suites.json": json.dumps(document, indent=2) + "\n", "ci/setup.sh": "exit 0\n"})
+                self.write_default_record(commit=tip, digests=before)
+                after = before | {moved: "8" * 64}
+
+                def selected(head: str, digests: dict[str, str]) -> tuple[dict[str, str], str]:
+                    outputs, printed, _ = self.select("--base", tip, "--head", head, "--compare", "merge-base", *extra, "--results", str(self.record),
+                                                      "--shared-lookup", str(self.shared_lookup(digests)))
+                    return outputs, printed
+
+                outputs, printed = selected(self.commit("head", {"README.md": label + "\n"}), after)
+                self.assertEqual(expected, self.runs(outputs))
+                self.assertEqual(bool(expected), f"pr-only: run (`{moved}` digest moved" in printed)
+                read = self.commit("a change that pr-only reads", {"src/feature.py": label + "\n"})
+                keys, moved_keys = (set(json.loads(selected(read, digests)[0]["units"])) for digests in (before, after))
+                self.assertEqual(len(expected), len(keys - moved_keys), "the key changes for the units that the move selects, and for no other")
 
     def test_a_language_step_digest_move_runs_only_that_language_step_and_not_suites(self) -> None:
         self.write_default_record()
@@ -490,18 +487,29 @@ class SharedLookupTests(SharedLookupFixture):
         self.assertEqual(json.loads(outputs["language-steps"]), {"python": "run"})
         self.assertEqual(len(json.loads(outputs["shards"])), 1, "shard 1 runs to execute the language step")
 
-        # On an identical push whose PR ran under the old digests, a moved language step still runs and clears identical.
-        lookup = self.root.parent / "lookup.json"
-        lookup.write_text(json.dumps({"case": "identical", "head": self.base, "landing_base": self.base, "reason": "tested",
-                                      "pull_request": 7, "tested_run": 4100, "tested_digests": self.DIGESTS}), encoding="utf-8")
-        outputs, _, _ = self.select("--lookup", str(lookup), "--language-step", "python", "--shared-lookup", str(self.shared_lookup(lang_moved)))
-        self.assertEqual(self.runs(outputs), [])
-        self.assertEqual(json.loads(outputs["language-steps"]), {"python": "run"})
-        self.assertNotIn("identical", outputs)
+    def test_a_language_step_of_a_landing_on_a_newer_base_compares_its_digest_with_the_tested_one(self) -> None:
+        self.write_default_record()
+        moved = self.DIGESTS | {"language:python": "e" * 64}
+        lookup, decisions = self.root.parent / "lookup.json", self.root.parent / "decisions.json"
+        newer = self.commit("the newer base", {"README.md": "read by no language step\n"})
+        head = self.commit("the landing", {"src/feature.py": "feature v2\n"})
+        other = self.commit("a landing that no language step reads", {"README.md": "read by no language step either\n"})
+        for label, landed, tested, expected, fallbacks in (
+                ("the same digest", head, self.DIGESTS, "skip", {}), ("a moved digest", head, moved, "run", {}),
+                ("unknown digests", head, None, "run", {"unreadable-tested-digests": 1}),
+                ("unknown digests of a landing that selects no language step", other, None, "skip", {})):
+            with self.subTest(label):
+                lookup.write_text(json.dumps({
+                    "case": "behind", "head": landed, "landing_base": newer if landed == head else head, "tested_base": self.base,
+                    "reason": "tested", "pull_request": 7, "tested_run": 4100, "tested_digests": tested,
+                    "last_passed": {"commit": newer if landed == head else head, "run": 5100}}), encoding="utf-8")
+                outputs, _, _ = self.select("--lookup", str(lookup), "--language-step", "python", "--unit-decisions", str(decisions),
+                                            "--shared-lookup", str(self.shared_lookup(self.DIGESTS)))
+                self.assertEqual({"python": expected}, json.loads(outputs["language-steps"]))
+                self.assertEqual(fallbacks, json.loads(decisions.read_text(encoding="utf-8"))["fallbacks"])
 
-    def test_the_shared_lookup_has_no_commit_walk_limit_and_makes_no_api_calls(self) -> None:
+    def test_the_default_branch_record_gives_the_digests_without_an_api_call_however_old_its_commit_is(self) -> None:
         self.write_default_record(commit=self.base, digests=self.DIGESTS)
-        # 25 commits later (more than the old 20-commit walk limit), the default-branch record still resolves directly.
         for index in range(25):
             self.commit(f"commit {index}")
         tip = git(self.root, "rev-parse", "HEAD")
@@ -540,64 +548,6 @@ class SharedLookupTests(SharedLookupFixture):
                 self.assertEqual(json.loads(decisions.read_text(encoding="utf-8"))["fallbacks"], {expected_fallback: 1})
                 self.assertIn(f"Fallbacks: `{expected_fallback}` (1).", summary)
 
-    def test_a_push_whose_tree_passed_under_the_same_digest_runs_no_suite_after_a_move(self) -> None:
-        self.write_default_record(digests=self.DIGESTS)
-        lookup = self.root.parent / "lookup.json"
-        tested = {"case": "identical", "head": self.base, "landing_base": self.base, "reason": "tested", "pull_request": 7, "tested_run": 4100}
-        lookup.write_text(json.dumps({**tested, "tested_digests": self.MOVED}), encoding="utf-8")
-        outputs, printed, summary = self.select("--lookup", str(lookup), "--shared-lookup", str(self.shared_lookup(self.MOVED)))
-        self.assertEqual(self.runs(outputs), [], printed)
-        self.assertEqual("true", outputs["identical"], "the verdict skips a push that runs nothing but select and hygiene")
-        self.assertIn("the tested tree took the same shared CI digests in run 4100 of pull request #7", summary)
-
-        lookup.write_text(json.dumps({**tested, "tested_digests": self.DIGESTS}), encoding="utf-8")
-        for digests in (self.MOVED, self.DIGESTS):
-            with self.subTest(digests=digests):
-                self.write_default_record(digests=digests)
-                outputs, printed, _ = self.select("--lookup", str(lookup), "--shared-lookup", str(self.shared_lookup(self.MOVED)))
-                self.assertEqual(self.runs(outputs), self.ALL, "a tree that passed under other platform digests runs every suite")
-                self.assertNotIn("identical", outputs)
-                self.assertIn("pr-only: run (`platform:linux` digest moved:", printed)
-
-    def test_a_push_with_unreadable_tested_digests_runs_every_suite_instead_of_falling_back_to_base_digests(self) -> None:
-        # Even when the default-branch record has matching digests, missing tested_digests on an identical or behind
-        # push must fail closed (never silently fall back to base-branch digests).
-        self.write_default_record(digests=self.DIGESTS)
-        shared_path = self.shared_lookup(self.DIGESTS)
-        for case, extra in (("identical", {}),
-                            ("behind", {"tested_base": self.base, "landing_base_passed": True})):
-            with self.subTest(case=case):
-                lookup = self.root.parent / "lookup.json"
-                lookup.write_text(json.dumps({"case": case, "head": self.base, "landing_base": self.base,
-                                              "reason": "tested", "pull_request": 7, "tested_run": 4100,
-                                              "tested_digests": None, **extra}), encoding="utf-8")
-                decisions = self.root.parent / "decisions.json"
-                outputs, printed, _ = self.select("--lookup", str(lookup), "--shared-lookup", str(shared_path),
-                                                  "--unit-decisions", str(decisions))
-                self.assertEqual(self.runs(outputs), self.ALL)
-                self.assertNotIn("identical", outputs)
-                self.assertIn("::notice title=ci-fallback::unreadable-tested-digests:", printed)
-                self.assertEqual(json.loads(decisions.read_text(encoding="utf-8"))["fallbacks"], {"unreadable-tested-digests": 1})
-
-    def test_a_behind_push_compares_against_its_tested_digests_not_only_the_default_branch_record(self) -> None:
-        # PR was tested under DIGESTS; v1 moved to MOVED before merge; default branch already has a passed record under MOVED.
-        # The behind push must still run every suite because its own PR tested_digests are DIGESTS.
-        on_main = self.commit("main moves on", {"src/other.py": "other v2\n"})
-        self.write_default_record(commit=on_main, digests=self.MOVED)
-        shared_path = self.shared_lookup(self.MOVED)
-        git(self.root, "checkout", "-q", "-b", "topic", self.base)
-        self.commit("pr changes feature", {"src/feature.py": "feature v2\n"})
-        git(self.root, "checkout", "-q", "main")
-        git(self.root, "merge", "-q", "--no-ff", "-m", "merge", "topic")
-        landed = git(self.root, "rev-parse", "HEAD")
-        lookup = self.root.parent / "lookup.json"
-        lookup.write_text(json.dumps({"case": "behind", "head": landed, "landing_base": on_main, "tested_base": self.base,
-                                      "reason": "behind", "pull_request": 7, "tested_run": 4100,
-                                      "tested_digests": self.DIGESTS, "landing_base_passed": True}), encoding="utf-8")
-        outputs, printed, _ = self.select("--lookup", str(lookup), "--shared-lookup", str(shared_path))
-        self.assertEqual(self.runs(outputs), self.ALL)
-        self.assertIn("`platform:linux` digest moved:", printed)
-
     def test_a_digest_present_on_either_side_and_missing_on_the_other_counts_as_moved(self) -> None:
         # Missing from current digests (present in previous) counts as moved and reports "differ from".
         self.write_default_record(digests=self.DIGESTS)
@@ -609,22 +559,12 @@ class SharedLookupTests(SharedLookupFixture):
                                                 "--shared-lookup", str(self.root.parent / "shared.json"))
         self.assertEqual(self.runs(outputs), ["both", "main-only", "per-entry", "pr-only"])
         self.assertIn("`platform:linux`", summary)
-        self.assertIn("`platform:linux` digest moved:", printed)
+        self.assertIn("`platform:linux` digest moved", printed)
 
-        # Same for identical push against tested_digests: present in T, missing in D.
-        lookup = self.root.parent / "lookup.json"
-        lookup.write_text(json.dumps({"case": "identical", "head": self.base, "landing_base": self.base, "reason": "tested",
-                                      "pull_request": 7, "tested_run": 4100, "tested_digests": self.DIGESTS}), encoding="utf-8")
-        outputs, printed, summary = self.select("--lookup", str(lookup), "--shared-lookup", str(self.shared_lookup(without_linux)))
-        self.assertEqual(self.runs(outputs), ["both", "main-only", "per-entry", "pr-only"])
-        self.assertNotIn("identical", outputs)
-        self.assertIn("differ from", summary)
-        self.assertIn("`platform:linux`", summary)
-
-        # Present in D, missing in T also counts as moved.
-        lookup.write_text(json.dumps({"case": "identical", "head": self.base, "landing_base": self.base, "reason": "tested",
-                                      "pull_request": 7, "tested_run": 4100, "tested_digests": without_linux}), encoding="utf-8")
-        outputs, printed, summary = self.select("--lookup", str(lookup), "--shared-lookup", str(self.shared_lookup(self.DIGESTS)))
+        # Present in the current digests and missing from the previous ones counts as moved too.
+        self.write_default_record(digests=without_linux)
+        outputs, _, summary = self.select("--base", self.base, "--head", head, "--compare", "merge-base",
+                                          "--shared-lookup", str(self.shared_lookup(self.DIGESTS)))
         self.assertEqual(self.runs(outputs), ["both", "main-only", "per-entry", "pr-only"])
         self.assertIn("differ from", summary)
 
@@ -634,7 +574,7 @@ class SharedLookupTests(SharedLookupFixture):
         arguments = ("--base", self.base, "--compare", "merge-base", "--results", str(self.record), "--runner-label", "linux=ubuntu-26.04")
         outputs, _, _ = self.select("--head", first, *arguments, "--shared-lookup", str(self.shared_lookup(self.DIGESTS)))
         units = json.loads(outputs["units"])
-        self.record.write_text(json.dumps({"passed": {key: 9101 for key in units}}), encoding="utf-8")
+        self.write_pull_request_record(units)
         outputs, _, _ = self.select("--head", first, *arguments, "--shared-lookup", str(self.shared_lookup(self.DIGESTS)))
         self.assertEqual((self.runs(outputs), sorted(set(json.loads(outputs["reused"]).values()))), ([], [9101]))
         self.write_default_record(digests=self.MOVED)
@@ -668,12 +608,6 @@ class OffDefaultBaseLookupTests(SharedLookupFixture):
         outputs, _, _ = self.select("--base", tip, "--head", head, "--compare", "merge-base",
                                     "--shared-lookup", str(self.root.parent / "shared.json"))
         self.assertEqual(self.runs(outputs), self.ALL)
-
-    def test_both_sides_preserves_undetermined_when_either_side_is_undetermined(self) -> None:
-        a = suite_selection.Selection((), (), undetermined="files could not be listed")
-        b = suite_selection.Selection((), (), undetermined=None)
-        self.assertEqual(suite_selection.both_sides(a, b).undetermined, "files could not be listed")
-        self.assertEqual(suite_selection.both_sides(b, a).undetermined, "files could not be listed")
 
 
 if __name__ == "__main__":

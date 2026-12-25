@@ -5,29 +5,34 @@ A repository states its suites in a suite list: one entry per suite with its nam
 duration estimate per entry file, and its stored path list; plus the always-run patterns. The selection compares the
 changed files of a pull request or a push with the stored lists alone and answers ``run`` or ``skip`` per suite, each
 with its reason; a suite without a stored path list runs on every change. It assigns
-the selected Linux entry files to as few shards as keep each shard's estimated time on two workers under the bound,
-lists the selected Windows entry files, and writes GitHub step outputs and Markdown for the job summary. With the calling
-workflow named, files read only by gated steps run those suites. ``docs/maintaining.md`` documents
+the selected entry files of each platform to as few shards as keep each shard's estimated time under that platform's
+bound, on two workers on Linux and one on Windows, and writes GitHub step outputs and Markdown for the job summary. With
+the calling workflow named, files read only by gated steps run those suites. ``docs/maintaining.md`` documents
 the file format, the rules and the commands.
 
     python suite_selection.py select --root <repository> --suites <suite list> --base <sha> --head <sha> \\
         --compare merge-base --workflow "$GITHUB_WORKFLOW_REF" --language-step python --json-output "$GITHUB_OUTPUT" \\
         --summary "$GITHUB_STEP_SUMMARY"
     python suite_selection.py select --root <repository> --suites <suite list> --changed-file <path>
-    python suite_selection.py lookup --root <repository> --sha <commit> --before <commit> --workflow "$GITHUB_WORKFLOW_REF" --output <file>
-    python suite_selection.py shared-lookup --root <repository> --digest <digest> --branch <base branch> \\
-        [--default-branch <default branch>] [--pushed <commit>] --workflow "$GITHUB_WORKFLOW_REF" --output <file>
+    python suite_selection.py lookup --root <repository> --sha <commit> --before <commit> --workflow "$GITHUB_WORKFLOW_REF" \\
+        --branch <default branch> --run-id <id> --output <file> [--pull-request-record <record file>]
+    python suite_selection.py shared-lookup --root <repository> --digests <digests JSON> --default-record <record file> \\
+        [--lookup <file from lookup>] --output <file>
     python suite_selection.py store --needs <needs context as JSON> [--selection-job <job>] --passed <directory> --run-id <id> \\
-        --output <record file>
+        --commit <commit> --tree <tree> [--digests <digests JSON>] [--default-branch] --output <record file>
+    python suite_selection.py store-recording --root <recorded tree> --suites <suite list> --digests <digests JSON> \\
+        --recording <directory> --run-id <id> --record <default-branch record>
     python suite_selection.py check-dispatch --root <repository> --sha <client_payload.sha> --branch <default branch>
 
-``lookup``, ``shared-lookup``, ``store`` and the reuse of passed results live in ``reuse.py``.
+``lookup``, ``tested-state`` and ``shared-lookup`` live in ``landing_lookup.py``, ``store``, ``store-recording`` and the reuse of
+passed results in ``reuse.py``.
 """
 
 from __future__ import annotations
 
 import argparse
 import contextlib
+import functools
 import json
 import math
 import os
@@ -36,14 +41,28 @@ import subprocess
 import sys
 import tempfile
 import dataclasses
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import ci_definition  # noqa: E402
+from causes import (  # noqa: E402
+    CHANGED_FILE,
+    CHANGED_FILES_UNKNOWN,
+    DIGESTS_UNKNOWN,
+    FULL_RECORDING,
+    MOVED_DIGEST,
+    NO_LAST_PASSED_COMMIT,
+    UNKNOWN_INPUTS,
+    UNREADABLE_WORKFLOW,
+    Cause,
+    causes_text,
+    documents,
+    merged,
+)
 from revisions import ALL_ZERO, commit_id, git  # noqa: E402
 from suite_list import (  # noqa: E402, F401
     ENTRY_DURATIONS_VERSION,
@@ -64,7 +83,6 @@ from suite_list import (  # noqa: E402, F401
     VERSION_FILE,
     ExistenceRead,
     IgnorePattern,
-    IgnoreRules,
     PinnedTool,
     Setup,
     Suite,
@@ -77,7 +95,6 @@ from suite_list import (  # noqa: E402, F401
     glob_entries,
     ignore_patterns,
     ignore_regex,
-    ignore_rules,
     is_ignore_file,
     load_suite_list,
     matches,
@@ -94,26 +111,40 @@ from suite_list import (  # noqa: E402, F401
 )
 
 if TYPE_CHECKING:
-    from unrecorded import Cause, EntryFile, Parts
+    from landing_lookup import Lookup, SharedLookup
+    from reuse import Record, ReusedPasses
+    from unrecorded import EntryFile, Parts
 
 SELECTION_JOB = "select"
 GOAL_SECONDS = 180.0
-FIXED_COST_SECONDS = 90.0
+FIXED_COST_SECONDS = 90.0  # assumed time of a run outside the entry-file step of its last Linux shard
+WINDOWS_FIXED_COST_SECONDS = 100.0  # the same for its last Windows shard
 LANGUAGE_STEP_ALLOWANCE_SECONDS = 15.0  # reserved in shard 1 when a language step runs after the entry-file step
-SHARD_BOUND = GOAL_SECONDS - FIXED_COST_SECONDS  # seconds of estimated entry-file step time per Linux shard on its workers
-FULL_SHARD_BOUND = 300.0  # seconds of estimated entry-file step time per Linux shard of the full recording
+FULL_SHARD_BOUND = 300.0  # seconds of estimated entry-file step time per shard of the full recording, on either platform
 ENTRY_TIMEOUT_FLOOR = 180  # minimum per-entry timeout in seconds for normal runs
 FULL_ENTRY_TIMEOUT_FLOOR = 300  # minimum per-entry timeout in seconds for full recordings
 ENTRY_TIMEOUT_MULTIPLIER = 3
 ASSUMED_ESTIMATE_SECONDS = ENTRY_TIMEOUT_FLOOR / ENTRY_TIMEOUT_MULTIPLIER  # packing weight for unmeasured entries on normal runs
 FULL_ASSUMED_ESTIMATE_SECONDS = FULL_ENTRY_TIMEOUT_FLOOR / ENTRY_TIMEOUT_MULTIPLIER  # packing weight for unmeasured entries on full runs
-MAX_LINUX_SHARDS = 20  # hard cap on Linux shards, within GitHub's 256-job matrix limit and at the lowest concurrent-job limit of a GitHub personal plan
-FULL_REASON = "the full recording runs every entry file"
-SHARD_WORKERS = 2
+MAX_SHARDS = 20  # hard cap on the shards of one platform, within GitHub's 256-job matrix limit and at the lowest concurrent-job limit of a GitHub personal plan
 LANGUAGE_STEPS = {
     "python": ("**/*.py", "**/*.pyi", "**/pyproject.toml", "**/setup.cfg", "**/ruff.toml", "**/.ruff.toml", "**/mypy.ini", "**/.mypy.ini"),
 }
 RECORDING_SCRIPT = Path(__file__).resolve().parent.parent / "recording" / "recording.py"  # its apply keys a run under its additions
+
+
+class ShardSize(NamedTuple):
+    """How many entry files a shard of a platform runs at a time, and the seconds of estimated entry-file step time it holds."""
+
+    workers: int
+    bound: float
+
+
+SHARD_SIZES = {
+    "linux": ShardSize(2, GOAL_SECONDS - FIXED_COST_SECONDS),
+    "windows": ShardSize(1, GOAL_SECONDS - WINDOWS_FIXED_COST_SECONDS),
+}
+Units = list[tuple[Suite, str, float | None]]  # entry files with their suite and their duration estimate, if measured
 
 
 class VerdictError(Exception):
@@ -122,11 +153,10 @@ class VerdictError(Exception):
 
 @dataclass(frozen=True)
 class Basis:
-    """What a suite is selected on at select time: its path list, or the reason it runs on every change."""
+    """What a suite is selected on at select time: its path list, or None when it has none and runs on every change."""
 
     suite: Suite
     patterns: tuple[str, ...] | None  # the stored path list with the extra paths, or None
-    reason: str | None  # why the suite runs on every change, or None
     entry_patterns: tuple[tuple[str, tuple[str, ...]], ...] = ()  # the patterns per entry file of a suite selected per entry
     directory_memberships: tuple[str, ...] = ()
     entry_memberships: tuple[tuple[str, tuple[str, ...]], ...] = ()
@@ -139,15 +169,39 @@ class Basis:
 @dataclass(frozen=True)
 class Decision:
     suite: str
-    run: bool
-    reason: str
-    entries: tuple[str, ...] = ()  # the entry files that run: all of them, or, for a suite selected per entry, the selected ones
+    causes: dict[str, tuple[Cause, ...]] = field(default_factory=dict)  # why each selected entry file runs, in the suite's order
     per_entry: bool = False  # the decision selected the entries one by one on their own path lists
     definition_reads: tuple[str, ...] = ()  # files of the CI definition that the selection counts as read by the suite
+    taken_over: dict[str, int] = field(default_factory=dict)  # the selected entry files that do not run, with the run whose pass each takes over
+
+    @property
+    def entries(self) -> tuple[str, ...]:
+        """The entry files that run."""
+        return tuple(entry for entry in self.causes if entry not in self.taken_over)
+
+    @property
+    def run(self) -> bool:
+        return bool(self.entries)
 
     @property
     def result(self) -> str:
         return "run" if self.run else "skip"
+
+    @property
+    def reason(self) -> str:
+        """The decision in one line, for the summaries: the first cause of its first running entry file."""
+        if not self.causes:
+            return "no changed file matches the path list of any of its entry files" if self.per_entry else "no changed file matches its path list"
+        parts = []
+        if self.run:
+            causes = [self.causes[entry] for entry in self.entries]
+            parts.append((f"`{self.entries[0]}`: " if self.per_entry else "") + (causes_text(causes[0]) if causes[0] else "selected"))
+            if len(causes) > 1 and self.per_entry:
+                parts[0] += f", and {len(causes) - 1} more entry file{'' if len(causes) == 2 else 's'}"
+        if self.taken_over:
+            runs = ", ".join(str(run) for run in sorted(set(self.taken_over.values())))
+            parts.append(f"takes over the passes of {len(self.taken_over)} entry file{'' if len(self.taken_over) == 1 else 's'} from run {runs}")
+        return "; ".join(parts)
 
     @property
     def modules(self) -> tuple[str, ...]:
@@ -160,7 +214,7 @@ class Selection:
     decisions: tuple[Decision, ...]
     unread: tuple[str, ...]  # changed files that no suite reads
     undetermined: str | None  # why the changed files could not be determined, or None
-    started: tuple[str, ...] = ()  # the language steps that a changed step naming them starts
+    started: dict[str, tuple[Cause, ...]] = field(default_factory=dict)  # the language steps that something else than a file of theirs starts
 
 
 # --- the suite list ----------------------------------------------------------------------------------------
@@ -296,18 +350,18 @@ def workflow_path(value: str) -> str:
 # --- the selection --------------------------------------------------------------------------------------------
 
 
-NO_PATH_LIST_REASON = "runs on every change: no stored path list"
+NO_PATH_LIST = Cause(UNKNOWN_INPUTS, why="no stored path list")
 
 
 def bases(suite_list: SuiteList) -> tuple[Basis, ...]:
-    """The basis of every suite: its stored list, or the reason it runs on every change."""
+    """The basis of every suite: its stored list, or none."""
     result = []
     for suite in suite_list.suites:
         if suite.paths is not None:
             def patterns(entry: str | None, suite: Suite = suite) -> tuple[str, ...]:
                 return _with_extra(suite.patterns_of(entry), suite_list.setup_files(suite, entry))
 
-            result.append(Basis(suite, patterns(None), None, entry_patterns=suite.per_entry(patterns),
+            result.append(Basis(suite, patterns(None), entry_patterns=suite.per_entry(patterns),
                                 directory_memberships=suite.memberships_of(None),
                                 entry_memberships=suite.per_entry(suite.memberships_of),
                                 existence_reads=suite.existence_reads_of(None),
@@ -315,19 +369,21 @@ def bases(suite_list: SuiteList) -> tuple[Basis, ...]:
                                 lookup_directories=suite.lookup_directories_of(None),
                                 entry_lookup_directories=suite.per_entry(suite.lookup_directories_of)))
         else:
-            result.append(Basis(suite, None, NO_PATH_LIST_REASON))
+            result.append(Basis(suite, None))
     return tuple(result)
 
 
-def every_suite(suite_list: SuiteList, reason: str, undetermined: str | None = None) -> Selection:
-    """The selection in which every suite runs for one reason."""
-    return Selection(tuple(Decision(suite.name, True, reason, suite.entries) for suite in suite_list.suites), (), undetermined)
+def every_suite(suite_list: SuiteList, *causes: Cause, undetermined: str | None = None, selected: Selection | None = None) -> Selection:
+    """The selection in which every suite runs for the same causes, followed by those that each entry file has in ``selected``."""
+    own = {decision.suite: decision.causes for decision in selected.decisions} if selected is not None else {}
+    return Selection(tuple(Decision(suite.name, {entry: merged(causes, own.get(suite.name, {}).get(entry, ())) for entry in suite.entries})
+                           for suite in suite_list.suites), (), undetermined)
 
 
-def membership_change(root: Path | None, previous_root: Path | None, membership: str, changed: list[str], *,
-                      previous_tracked: frozenset[str] | None = None,
-                      current_tracked: frozenset[str] | None = None) -> str | None:
-    """A changed filename that alters a directory listing or glob result, without treating contents as names."""
+def membership_changes(root: Path | None, previous_root: Path | None, membership: str, changed: list[str], *,
+                       previous_tracked: frozenset[str] | None = None,
+                       current_tracked: frozenset[str] | None = None) -> list[str]:
+    """The changed filenames that alter a directory listing or glob result, without treating contents as names."""
     prefix = "" if membership in ("", ".") else membership.strip("/") + "/"
     tracked = current_tracked
     if tracked is None:
@@ -340,51 +396,45 @@ def membership_change(root: Path | None, previous_root: Path | None, membership:
 
         if previous_tracked is not None:
             different = names(previous_tracked) ^ names(tracked)
-            return next((file for file in changed if any(file == name or file.startswith(name + "/")
-                                                        for name in different)), None)
-        if root is not None:
+        elif root is not None:
             # Both sides are file sets, so that a pattern matches the same names as between two trees: the tracked files
             # before the change, and after it the tracked files that still exist with the changed files that do.
             current = frozenset(path for path in tracked if (root / path).is_file()) | {file for file in changed if (root / file).is_file()}
             previous = (frozenset(path.relative_to(previous_root).as_posix() for path in previous_root.rglob("*") if path.is_file())
                         if previous_root is not None else tracked)
             different = names(previous) ^ names(current)
-            return next((file for file in changed if any(file == name or file.startswith(name + "/")
-                                                        for name in different)), None)
-        return None
-    for file in changed:
-        if not file.startswith(prefix):
-            continue
-        child = file[len(prefix):].split("/", 1)[0]
-        if not child:
-            continue
-        child_path = prefix + child
-        current = root / membership / child if root is not None else None
-        previous = previous_root / membership / child if previous_root is not None else None
+        else:
+            return []
+        return [file for file in changed if any(file[:index] in different for index, char in enumerate(file + "/") if char == "/")]
+
+    @functools.cache
+    def altered(child: str) -> bool:
+        """Whether the change adds or removes the name ``child`` in the directory."""
+        def among(files: frozenset[str]) -> bool:
+            return any(path == prefix + child or path.startswith(prefix + child + "/") for path in files)
+
         if previous_tracked is not None:
-            before = any(path == child_path or path.startswith(child_path + "/") for path in previous_tracked)
-            after = any(path == child_path or path.startswith(child_path + "/") for path in tracked)
-            if before != after:
-                return file
-        elif previous is not None and current is not None:
-            if current.exists() != previous.exists():
-                return file
-        elif current is not None:
-            known = any(path == child_path or path.startswith(child_path + "/") for path in tracked)
-            if not known or (not current.exists() and known):
-                return file
-    return None
+            return among(previous_tracked) != among(tracked)
+        if root is None:
+            return False
+        exists = (root / membership / child).exists()
+        if previous_root is not None:
+            return exists != (previous_root / membership / child).exists()
+        return not exists or not among(tracked)
+
+    children = {file: file[len(prefix):].split("/", 1)[0] for file in changed if file.startswith(prefix)}
+    return [file for file, child in children.items() if child and altered(child)]
 
 
-def existence_change(root: Path | None, previous_root: Path | None, read: ExistenceRead, changed: list[str], *,
-                     system: str, previous_tracked: frozenset[str] | None = None,
-                     current_tracked: frozenset[str] | None = None) -> str | None:
-    """A changed path that changes an exists/is_file/is_dir predicate, using tree names or the filesystem; ``system`` is
-    the operating system of the suite that stores the read."""
+def existence_changes(root: Path | None, previous_root: Path | None, read: ExistenceRead, changed: list[str], *,
+                      system: str, previous_tracked: frozenset[str] | None = None,
+                      current_tracked: frozenset[str] | None = None) -> list[str]:
+    """The changed paths that change an exists/is_file/is_dir predicate, using tree names or the filesystem; ``system``
+    is the operating system of the suite that stores the read."""
     path = read.path_on(system)
     candidates = [file for file in changed if file == path or file.startswith(path + "/") or path.startswith(file + "/")]
     if not candidates:
-        return None
+        return []
 
     def in_tree(files: frozenset[str]) -> bool:
         file = path in files
@@ -402,8 +452,8 @@ def existence_change(root: Path | None, previous_root: Path | None, read: Existe
         before = on_disk(previous_root) if previous_root is not None else in_tree(tracked)
         after = on_disk(root)
     else:
-        return None
-    return candidates[0] if before != after else None
+        return []
+    return candidates if before != after else []
 
 
 def added_files(root: Path | None, previous_root: Path | None, changed: list[str], previous_tracked: frozenset[str] | None,
@@ -417,12 +467,13 @@ def added_files(root: Path | None, previous_root: Path | None, changed: list[str
     return list(changed)
 
 
-def lookup_change(directory: str, names: frozenset[str], added: list[str], existed: Callable[[str], bool]) -> tuple[str, str] | None:
-    """An added file that adds a file or directory in ``directory`` whose module name is one of ``names``, with that
+def lookup_changes(directory: str, names: frozenset[str], added: list[str], existed: Callable[[str], bool]) -> list[tuple[str, str]]:
+    """The added files that add a file or directory in ``directory`` whose module name is one of ``names``, each with that
     name: a file's name up to its first dot, or a new directory's name. A file added in a directory that existed
     before counts only as its ``__init__`` file, which makes the directory a package. ``existed`` tells whether a path
     was a directory before the change."""
     prefix = "" if directory in ("", ".") else directory.strip("/") + "/"
+    found = []
     for file in added:
         if not file.startswith(prefix):
             continue
@@ -434,31 +485,34 @@ def lookup_change(directory: str, names: frozenset[str], added: list[str], exist
         else:
             name = parts[0]
         if name in names:
-            return file, name
-    return None
+            found.append((file, name))
+    return found
 
 
-def ignore_change(changed: list[str], ignore: IgnoreRules | None, previous_tracked: frozenset[str] | None,
-                  current_tracked: frozenset[str] | None) -> str | None:
-    """Why the change runs every unit through the ignore rules: it changes a tracked ``.gitignore`` file, or it adds a
-    path that the ignore rules of its head commit match. Without the tracked paths before the change, every changed
-    path that is tracked counts as added."""
-    rules = next((file for file in changed if is_ignore_file(file)), None)
-    if rules is not None:
-        return f"the tracked ignore file `{rules}` changed"
-    if ignore is None or current_tracked is None:
-        return None
-    added = next((file for file in changed if file in current_tracked and (previous_tracked is None or file not in previous_tracked)
-                  and ignore.ignored(file)), None)
-    return None if added is None else f"the added `{added}` is matched by the ignore rules of the head commit"
+def ignore_causes_of(root: Path, changed: list[str], previous: str | None, head: str | None, previous_tracked: frozenset[str] | None,
+                     current_tracked: frozenset[str]) -> list[Cause]:
+    """Every reason why the change runs every unit through the ignore rules (``ignore_change.affecting_changes``). For a
+    list of changed files, whose state before the change is unknown, every changed ignore file does, and every changed path
+    that is tracked counts as added."""
+    from ignore_change import FORCED, affecting_changes, ignore_state
+
+    rules = [file for file in changed if is_ignore_file(file)]
+    added = {file for file in changed if file in current_tracked} - (previous_tracked or frozenset())
+    if previous is None or previous_tracked is None:
+        forced = added & set(ignore_state(root, "HEAD", current_tracked).matched) if added else set()
+        return [*(Cause(CHANGED_FILE, file, "is a tracked ignore file") for file in rules), *(Cause(CHANGED_FILE, file, FORCED) for file in sorted(forced))]
+    if not rules and not added:
+        return []
+    return list(affecting_changes(ignore_state(root, previous, previous_tracked), ignore_state(root, head or "HEAD", current_tracked),
+                                  previous_tracked | current_tracked, added))
 
 
 def select(suite_list: SuiteList, changed: list[str] | None, undetermined: str | None = None, *,
            root: Path | None = None, definition: list[ci_definition.Item] | None = None,
            previous_root: Path | None = None, workflow_steps: tuple[str, ci_definition.Gate | set[str]] | None = None,
            previous_tracked: frozenset[str] | None = None, current_tracked: frozenset[str] | None = None,
-           ignore: IgnoreRules | None = None, unrecorded_causes: dict[EntryFile, Cause] | None = None,
-           started: frozenset[str] = frozenset()) -> Selection:
+           ignore_causes: Sequence[Cause] = (), unrecorded_causes: dict[EntryFile, list[Cause]] | None = None,
+           started: dict[str, list[Cause]] | None = None) -> Selection:
     """One decision per suite, in suite-file order, and the changed files that no suite reads.
 
     ``definition`` is the CI definition of the calling workflow, when the caller names one; ``previous_root``
@@ -468,24 +522,20 @@ def select(suite_list: SuiteList, changed: list[str] | None, undetermined: str |
     and the suites that read its contents. Ungated control steps do not attribute inputs to product suites.
     ``previous_tracked`` and ``current_tracked`` compare directory membership between Git trees without
     reading historical file contents. Manual changes use the index and current filesystem instead.
-    ``ignore`` holds the ignore rules of the head commit. ``unrecorded_causes`` names the entry files whose unrecorded
-    inputs the change alters (``unrecorded.py``), each with its cause; ``started`` the language steps a changed step
-    starts. A suite without a stored path list runs on every change.
+    ``ignore_causes`` tell why the ignore rules run every unit (``ignore_causes_of``). ``unrecorded_causes`` names the
+    entry files whose unrecorded inputs the change alters (``unrecorded.py``), each with its causes; ``started`` the
+    language steps a changed step starts, with theirs. A suite without a stored path list runs on every change. Each
+    selected entry file names every changed file that selects it.
     """
     if changed is None:
-        return every_suite(suite_list, f"the changed files could not be determined: {undetermined}", undetermined or "unknown")
+        return every_suite(suite_list, Cause(CHANGED_FILES_UNKNOWN, why=undetermined or "unknown"), undetermined=undetermined or "unknown")
     attributed = workflow_steps if workflow_steps is not None and workflow_steps[0] in changed else None
     _, gated = ci_definition.definition_matches(definition or [], [file for file in changed if attributed is None or file != attributed[0]])
+    by_name = {suite.name: suite for suite in suite_list.suites}
     for gate_suite, matched in gated.items():
-        if gate_suite not in {suite.name for suite in suite_list.suites}:
+        if gate_suite not in by_name:
             file, item = matched[0]
             raise SuiteListError(f"`{file}` belongs to the CI definition ({item.role}) and a step is gated on `{gate_suite}`, which the suite list lacks")
-    always = first_match(suite_list.always, changed)
-    if always is not None:
-        return every_suite(suite_list, f"every suite runs: `{always[0]}` matches the always-run pattern `{always[1]}`")
-    ignore_reason = ignore_change(changed, ignore, previous_tracked, current_tracked)
-    if ignore_reason is not None:
-        return every_suite(suite_list, f"every suite runs: {ignore_reason}")
     resolved = bases(suite_list)
     memberships = {membership for basis in resolved for membership in basis.directory_memberships}
     memberships.update(membership for basis in resolved for _, values in basis.entry_memberships for membership in values)
@@ -496,15 +546,11 @@ def select(suite_list: SuiteList, changed: list[str] | None, undetermined: str |
     looked_in.update(directory for basis in resolved for _, values in basis.entry_lookup_directories for directory in values)
     if (memberships or existence or looked_in) and current_tracked is None and root is not None:
         current_tracked = frozenset(tracked_files(root))
-    membership_changes = {membership: membership_change(root, previous_root, membership, changed,
-                          previous_tracked=previous_tracked, current_tracked=current_tracked) for membership in memberships}
-    existence_changes = {(read, system): existence_change(root, previous_root, read, changed, system=system,
-                         previous_tracked=previous_tracked, current_tracked=current_tracked) for read, system in existence}
+    by_membership = {membership: membership_changes(root, previous_root, membership, changed, previous_tracked=previous_tracked,
+                                                    current_tracked=current_tracked) for membership in memberships}
+    by_existence = {(read, system): existence_changes(root, previous_root, read, changed, system=system, previous_tracked=previous_tracked,
+                                                      current_tracked=current_tracked) for read, system in existence}
     added = added_files(root, previous_root, changed, previous_tracked, current_tracked) if looked_in else []
-
-    def existence_file(basis: Basis, read: ExistenceRead) -> str | None:
-        """The changed file that changes an existence read of the basis's suite, or None."""
-        return existence_changes[read, basis.suite.os]
 
     def existed(path: str) -> bool:
         if previous_tracked is not None:
@@ -514,84 +560,55 @@ def select(suite_list: SuiteList, changed: list[str] | None, undetermined: str |
         return any(file.startswith(path + "/") for file in current_tracked or () if file not in added)
 
     standard = standard_library_names() if looked_in else frozenset()
-    lookup_cache: dict[tuple[str, frozenset[str]], tuple[str, str] | None] = {}
 
-    def lookup_hit(suite: Suite, entry: str | None, directory: str) -> tuple[str, str] | None:
-        names = standard | frozenset(suite_list.unit_lookups_in(suite, entry, directory))
-        key = (directory, names)
-        if key not in lookup_cache:
-            lookup_cache[key] = lookup_change(directory, names, added, existed)
-        return lookup_cache[key]
+    @functools.cache
+    def lookup_hits(directory: str, names: frozenset[str]) -> list[tuple[str, str]]:
+        return lookup_changes(directory, names, added, existed)
 
-    def lookup_match(suite: Suite, entry: str | None, directories: tuple[str, ...]) -> tuple[str, str] | None:
-        """The added file that a module lookup of one of ``directories`` matches, with the lookup's description."""
-        for directory in directories:
-            found = lookup_hit(suite, entry, directory)
-            if found is not None:
-                return found[0], f"module lookup `{found[1]}` in `{directory}`"
-        return None
+    @functools.cache
+    def matching(pattern: str) -> tuple[str, ...]:
+        return tuple(file for file in changed if matches(pattern, file))
+
+    def pattern_causes(patterns: tuple[str, ...], text: str) -> list[Cause]:
+        """One cause per changed file that a pattern matches, in file order, each with its first pattern."""
+        first: dict[str, str] = {}
+        for pattern in patterns:
+            for file in matching(pattern):
+                first.setdefault(file, pattern)
+        return [Cause(CHANGED_FILE, file, f"matches {text}`{first[file]}`") for file in changed if file in first] if first else []
+
+    def read_causes(suite: Suite, entry: str | None, patterns: tuple[str, ...], directories: tuple[str, ...], reads: tuple[ExistenceRead, ...],
+                    lookups: tuple[str, ...]) -> tuple[Cause, ...]:
+        """The changed files that alter a stored read of a unit."""
+        found = pattern_causes(patterns, "")
+        found += [Cause(CHANGED_FILE, file, f"matches the directory membership `{membership}`") for membership in directories
+                  for file in by_membership[membership]]
+        found += [Cause(CHANGED_FILE, file, f"matches the {read.kind} existence `{read.path}`") for read in reads
+                  for file in by_existence[read, suite.os]]
+        found += [Cause(CHANGED_FILE, file, f"matches the module lookup `{name}` in `{directory}`") for directory in lookups
+                  for file, name in lookup_hits(directory, standard | frozenset(suite_list.unit_lookups_in(suite, entry, directory)))]
+        return merged(found)
+
     decisions: list[Decision] = []
-    read: set[str] = set()
     for basis in resolved:
-        if basis.patterns is not None:
-            read.update(file for file in changed if any(matches(pattern, file) for pattern in basis.patterns))
-            read.update(file for membership in basis.directory_memberships
-                        if (file := membership_changes[membership]) is not None)
-            read.update(file for dependency in basis.existence_reads
-                        if (file := existence_file(basis, dependency)) is not None)
-            read.update(found[0] for directory in basis.lookup_directories
-                        if (found := lookup_hit(basis.suite, None, directory)) is not None)
-        if basis.reason is not None:
-            decisions.append(Decision(basis.suite.name, True, basis.reason, basis.suite.entries))
+        suite = basis.suite
+        if basis.patterns is None:
+            decisions.append(Decision(suite.name, dict.fromkeys(suite.entries, (NO_PATH_LIST,))))
         elif basis.entry_patterns:
-            # A suite selected per entry file: each entry runs when a changed file matches its own patterns.
-            selected = []
-            reasons = []
-            for entry, patterns in basis.entry_patterns:
-                if basis.suite.lacks_list(entry):
-                    selected.append(entry)
-                    reasons.append(f"`{entry}` {NO_PATH_LIST_REASON}")
-                    continue
-                match = first_match(patterns, changed)
-                if match is None:
-                    membership = next((value for value in dict(basis.entry_memberships).get(entry, ())
-                                       if membership_changes[value] is not None), None)
-                    if membership is not None:
-                        match = (membership_changes[membership] or membership,
-                                 f"directory membership `{membership}`")
-                if match is None:
-                    dependency = next((value for value in dict(basis.entry_existence_reads).get(entry, ())
-                                       if existence_file(basis, value) is not None), None)
-                    if dependency is not None:
-                        match = (existence_file(basis, dependency), f"{dependency.kind} existence `{dependency.path}`")
-                if match is None:
-                    match = lookup_match(basis.suite, entry, dict(basis.entry_lookup_directories).get(entry, ()))
-                if match is not None:
-                    read.add(match[0])
-                    selected.append(entry)
-                    reasons.append(f"`{match[0]}` matches `{match[1]}` of `{entry}`")
-            if selected:
-                decisions.append(Decision(basis.suite.name, True, reasons[0] + (f" and {len(selected) - 1} more" if len(selected) > 1 else ""), tuple(selected), per_entry=True))
-            else:
-                decisions.append(Decision(basis.suite.name, False, "no changed file matches the path list of any of its entry files", per_entry=True))
+            # A suite selected per entry file: each entry runs when a changed file alters one of its own reads.
+            reads_of = [dict(values) for values in (basis.entry_memberships, basis.entry_existence_reads, basis.entry_lookup_directories)]
+            causes = {entry: (NO_PATH_LIST,) if suite.lacks_list(entry) else read_causes(suite, entry, patterns, *(values.get(entry, ()) for values in reads_of))
+                      for entry, patterns in basis.entry_patterns}
+            decisions.append(Decision(suite.name, {entry: found for entry, found in causes.items() if found}, per_entry=True))
         else:
-            match = first_match(basis.patterns or (), changed)
-            if match is None:
-                member = next(((membership, file) for membership in basis.directory_memberships
-                               if (file := membership_changes[membership]) is not None), None)
-                if member is not None:
-                    match = (member[1], f"directory membership `{member[0]}`")
-            if match is None:
-                dependency = next((value for value in basis.existence_reads if existence_file(basis, value) is not None), None)
-                if dependency is not None:
-                    match = (existence_file(basis, dependency), f"{dependency.kind} existence `{dependency.path}`")
-            if match is None:
-                match = lookup_match(basis.suite, None, basis.lookup_directories)
-            if match is None:
-                decisions.append(Decision(basis.suite.name, False, "no changed file matches its path list"))
-            else:
-                decisions.append(Decision(basis.suite.name, True, f"`{match[0]}` matches `{match[1]}`", basis.suite.entries))
-    by_name = {suite.name: suite for suite in suite_list.suites}
+            found = read_causes(suite, None, basis.patterns, basis.directory_memberships, basis.existence_reads, basis.lookup_directories)
+            decisions.append(Decision(suite.name, dict.fromkeys(suite.entries, found) if found else {}))
+    read = {cause.subject for decision in decisions for found in decision.causes.values() for cause in found if cause.kind == CHANGED_FILE}
+    for basis in resolved:
+        # What a whole suite reads counts as read, also where no entry file of it holds that read by itself.
+        if basis.entry_patterns:
+            read.update(cause.subject for cause in read_causes(basis.suite, None, basis.patterns or (), basis.directory_memberships,
+                                                               basis.existence_reads, basis.lookup_directories))
     if attributed is not None:
         # The calling workflow changed inside the steps of these suites alone: they run, and the workflow counts as read.
         workflow, affected = attributed
@@ -599,48 +616,42 @@ def select(suite_list: SuiteList, changed: list[str] | None, undetermined: str |
             affected = ci_definition.Gate(frozenset(affected))
         read.add(workflow)
         for index, decision in enumerate(decisions):
-            if decision.suite not in affected.suites:
-                continue
-            decision = decisions[index] = dataclasses.replace(decision, definition_reads=(workflow,))
-            suite = by_name[decision.suite]
-            restricted = dict(affected.entries).get(decision.suite)
-            entries = (tuple(entry for entry in suite.entries if entry in set(decision.entries) | restricted)
-                       if restricted is not None and suite.entry_selection else suite.entries)
-            if not decision.run or set(entries) - set(decision.entries):
-                decisions[index] = Decision(decision.suite, True, f"its step in `{workflow}` changed", entries,
-                                             per_entry=suite.entry_selection and restricted is not None, definition_reads=(workflow,))
+            if decision.suite in affected.suites:
+                decisions[index] = with_cause(dataclasses.replace(decision, definition_reads=(workflow,)), by_name[decision.suite],
+                                              Cause(CHANGED_FILE, workflow, "changed in a step of this suite"), dict(affected.entries).get(decision.suite))
     for index, decision in enumerate(decisions):
         # A file that only steps gated on this suite name: the suite runs with every entry file, as its step does.
         for file, item in gated.get(decision.suite, ()):
             read.add(file)
             if file not in decision.definition_reads:
-                decision = decisions[index] = dataclasses.replace(decision, definition_reads=decision.definition_reads + (file,))
-            restricted = item.entries_for(decision.suite)
-            entries = (tuple(entry for entry in by_name[decision.suite].entries if entry in set(decision.entries) | set(restricted))
-                       if restricted is not None else by_name[decision.suite].entries)
-            if not decision.run or set(entries) - set(decision.entries):
-                decisions[index] = Decision(decision.suite, True, f"`{file}` belongs to the CI definition ({item.role}) and only steps gated on this suite name it", entries,
-                                             per_entry=by_name[decision.suite].entry_selection and restricted is not None,
-                                             definition_reads=decision.definition_reads)
-                decision = decisions[index]
+                decision = dataclasses.replace(decision, definition_reads=decision.definition_reads + (file,))
+            decision = decisions[index] = with_cause(
+                decision, by_name[decision.suite], Cause(CHANGED_FILE, file, f"belongs to the CI definition ({item.role}) and only steps gated on this suite name it"),
+                item.entries_for(decision.suite))
     if unrecorded_causes:
         from unrecorded import EntryFile
-    for index, decision in enumerate(decisions if unrecorded_causes else ()):
-        # A change to an input that no recording sees runs the units it shapes.
-        suite = by_name[decision.suite]
-        caused = [(entry, unrecorded_causes[EntryFile(suite.name, entry)]) for entry in suite.entries
-                  if EntryFile(suite.name, entry) in unrecorded_causes]
-        if not caused:
-            continue
-        read.update(cause.file for _, cause in caused)
-        named = {entry for entry, _ in caused}
-        entries = tuple(entry for entry in suite.entries if entry in set(decision.entries) | named) if suite.entry_selection else suite.entries
-        if not decision.run or set(entries) - set(decision.entries):
-            reason = caused[0][1].reason + (f" and {len(caused) - 1} more" if suite.entry_selection and len(caused) > 1 else "")
-            decisions[index] = Decision(decision.suite, True, reason if not decision.run else f"{decision.reason}; {reason}", entries,
-                                         per_entry=suite.entry_selection, definition_reads=decision.definition_reads)
+
+        for index, decision in enumerate(decisions):
+            # A change to an input that no recording sees runs the units it shapes.
+            suite = by_name[decision.suite]
+            for entry in suite.entries:
+                for cause in unrecorded_causes.get(EntryFile(suite.name, entry), ()):
+                    read.add(cause.subject)
+                    decision = decisions[index] = with_cause(decision, suite, cause, frozenset({entry}))
     unread = tuple(file for file in changed if file not in read)
-    return Selection(tuple(decisions), unread, None, tuple(sorted(started)))
+    selection = Selection(tuple(decisions), unread, None, dict(sorted((started or {}).items())))
+    forced = pattern_causes(suite_list.always, "the always-run pattern ")
+    return every_suite(suite_list, *forced, *ignore_causes, selected=selection) if forced or ignore_causes else selection
+
+
+def with_cause(decision: Decision, suite: Suite, cause: Cause, entries: frozenset[str] | None = None) -> Decision:
+    """``decision`` with a cause for ``entries``, or for every entry file without them. A suite selected as a whole runs
+    with every entry file, whichever the cause is about."""
+    concerned = entries if entries is not None and suite.entry_selection else frozenset(suite.entries)
+    causes = {entry: merged(decision.causes.get(entry, ()), (cause,) if entry in concerned else ())
+              for entry in suite.entries if entry in decision.causes or entry in concerned}
+    per_entry = suite.entry_selection and entries is not None if causes.keys() != decision.causes.keys() else decision.per_entry
+    return dataclasses.replace(decision, causes=causes, per_entry=per_entry)
 
 
 def github_outputs(selection: Selection, suite_list: SuiteList | None = None) -> str:
@@ -667,18 +678,25 @@ def entries_json(selection: Selection, suite_list: SuiteList) -> str:
     return json.dumps({decision.suite: list(decision.entries) for decision in selection.decisions if decision.suite in per_entry}, separators=(",", ":"))
 
 
+def language_step_causes(name: str, selection: Selection, changed: list[str] | None) -> tuple[Cause, ...]:
+    """Why a language step runs, on the step's own patterns; empty when it does not."""
+    if selection.undetermined is not None or changed is None:
+        return merged([Cause(CHANGED_FILES_UNKNOWN, why=selection.undetermined or "")], selection.started.get(name, ()))
+    matched = [Cause(CHANGED_FILE, file, f"matches `{match[1]}`") for file in changed if (match := first_match(LANGUAGE_STEPS[name], [file])) is not None]
+    return merged(selection.started.get(name, ()), matched)
+
+
 def language_steps(names: list[str], selection: Selection, changed: list[str] | None) -> dict[str, str]:
-    """``run`` or ``skip`` for each language step the caller calls, on the step's own patterns."""
-    return {name: "run" if selection.undetermined is not None or changed is None or name in selection.started
-            or first_match(LANGUAGE_STEPS[name], changed) else "skip" for name in names}
+    """``run`` or ``skip`` for each language step the caller calls."""
+    return {name: "run" if language_step_causes(name, selection, changed) else "skip" for name in names}
 
 
-def two_worker_time(estimates: list[float]) -> float:
-    """The estimated time of a shard that runs its entry files on two workers, each next file on the worker free first."""
-    workers = [0.0] * SHARD_WORKERS
+def shard_time(estimates: list[float], workers: int) -> float:
+    """The estimated time of a shard that runs its entry files on ``workers`` workers, each next file on the worker free first."""
+    loads = [0.0] * workers
     for estimate in sorted(estimates, reverse=True):
-        workers[workers.index(min(workers))] += estimate
-    return max(workers)
+        loads[loads.index(min(loads))] += estimate
+    return max(loads)
 
 
 def entry_timeout(estimate: float | None, full: bool = False) -> int:
@@ -691,30 +709,28 @@ def _packing_weight(unit: tuple[Suite, str, float | None], assumed: float) -> fl
     return unit[2] if unit[2] is not None else assumed
 
 
-def assign_shards(units: list[tuple[Suite, str, float | None]], bound: float = SHARD_BOUND, *,
-                  assumed: float = ASSUMED_ESTIMATE_SECONDS, language_allowance: float = 0.0,
-                  max_shards: int = MAX_LINUX_SHARDS) -> list[list[tuple[Suite, str, float | None]]]:
-    """As few shards (up to ``max_shards``) as keep each shard's two-worker time within ``bound``, filled longest first
-    by estimate (unmeasured entry files pack with ``assumed`` while keeping ``None`` in the unit). A single entry file
-    over ``bound`` stays allowed. When ``language_allowance`` is positive, the least-loaded measured shard becomes
-    shard 1 (falling back to the least-loaded shard only when no shard has a measured entry) and its two-worker time
-    plus ``language_allowance`` fits within ``bound`` wherever splitting can reduce it. Beyond ``max_shards``, remaining
+def assign_shards(units: Units, size: ShardSize, *, assumed: float = ASSUMED_ESTIMATE_SECONDS,
+                  language_allowance: float = 0.0) -> list[Units]:
+    """As few shards (up to ``MAX_SHARDS``) as keep each shard's time on its workers within the bound of ``size``, filled
+    longest first by estimate (unmeasured entry files pack with ``assumed`` while keeping ``None`` in the unit). A single
+    entry file over the bound stays allowed. When ``language_allowance`` is positive, the least-loaded measured shard
+    becomes shard 1 (falling back to the least-loaded shard only when no shard has a measured entry) and its time plus
+    ``language_allowance`` fits within the bound wherever splitting can reduce it. Beyond ``MAX_SHARDS``, remaining
     entry files spread across the existing shards."""
     if not units:
         return []
     ordered = sorted(units, key=lambda unit: (-_packing_weight(unit, assumed), unit[2] is None))
     measured_units = [unit for unit in ordered if unit[2] is not None]
     min_shard_1_weight = _packing_weight(measured_units[-1] if measured_units else ordered[-1], assumed)
-    limit = min(len(ordered), max(1, max_shards))
-    shards: list[list[tuple[Suite, str, float | None]]] = []
-    for count in range(1, limit + 1):
+    shards: list[Units] = []
+    for count in range(1, min(len(ordered), MAX_SHARDS) + 1):
         shards = [[] for _ in range(count)]
         loads = [0.0] * count
         for unit in ordered:
             target = loads.index(min(loads))
             shards[target].append(unit)
             loads[target] += _packing_weight(unit, assumed)
-        times = [two_worker_time([_packing_weight(item, assumed) for item in shard]) for shard in shards]
+        times = [shard_time([_packing_weight(item, assumed) for item in shard], size.workers) for shard in shards]
         if language_allowance > 0:
             measured_indices = [index for index, shard in enumerate(shards) if any(item[2] is not None for item in shard)]
             candidates = measured_indices if measured_indices else range(count)
@@ -722,9 +738,9 @@ def assign_shards(units: list[tuple[Suite, str, float | None]], bound: float = S
             if lightest != 0:
                 shards = [shards[lightest], *shards[:lightest], *shards[lightest + 1:]]
                 times = [times[lightest], *times[:lightest], *times[lightest + 1:]]
-        shard_1_limit = max(bound - language_allowance, min_shard_1_weight) if language_allowance > 0 else bound
+        shard_1_limit = max(size.bound - language_allowance, min_shard_1_weight) if language_allowance > 0 else size.bound
         fits = all(
-            len(shard) == 1 or (time <= bound and (index > 0 or time <= shard_1_limit))
+            len(shard) == 1 or (time <= size.bound and (index > 0 or time <= shard_1_limit))
             for index, (shard, time) in enumerate(zip(shards, times))
         )
         if fits:
@@ -732,69 +748,63 @@ def assign_shards(units: list[tuple[Suite, str, float | None]], bound: float = S
     return shards
 
 
-def shard_departures(shards: list[list[tuple[Suite, str, float | None]]], bound: float, *,
-                     assumed: float = ASSUMED_ESTIMATE_SECONDS, language_allowance: float = 0.0) -> list[tuple[int, str]]:
-    """One ``(shard number, detail)`` pair for every planned Linux shard whose two-worker packing time (plus
-    language-step allowance on shard 1) exceeds ``bound``."""
-    departures: list[tuple[int, str]] = []
-    for index, shard in enumerate(shards):
-        time = two_worker_time([_packing_weight(item, assumed) for item in shard])
-        allowance = language_allowance if index == 0 else 0.0
-        effective = time + allowance
-        if effective > bound:
-            if allowance > 0:
-                departures.append((index + 1, f"exceeds the {bound:g} s bound ({time:.1f} s + {allowance:g} s language step = {effective:.1f} s)"))
-            else:
-                departures.append((index + 1, f"exceeds the {bound:g} s bound ({time:.1f} s)"))
+def shard_departures(system: str, shards: list[Units], size: ShardSize, *, assumed: float = ASSUMED_ESTIMATE_SECONDS,
+                     language_allowance: float = 0.0) -> list[tuple[str, str]]:
+    """One ``(shard job, detail)`` pair for every planned shard whose packing time (plus language-step allowance on
+    shard 1) exceeds the bound of ``size``."""
+    departures: list[tuple[str, str]] = []
+    for number, shard in enumerate(shards, start=1):
+        time = shard_time([_packing_weight(item, assumed) for item in shard], size.workers)
+        allowance = language_allowance if number == 1 else 0.0
+        if time + allowance > size.bound:
+            step = f" + {allowance:g} s language step = {time + allowance:.1f} s" if allowance > 0 else ""
+            departures.append((f"{system} shard {number}", f"exceeds the {size.bound:g} s bound ({time:.1f} s{step})"))
     return departures
 
 
-def report_shard_departures(departures: list[tuple[int, str]]) -> None:
+def report_shard_departures(departures: list[tuple[str, str]]) -> None:
     """Print each shard-bound departure and emit a warning annotation on a runner."""
-    for number, detail in departures:
-        message = f"Departure: shard {number} {detail}"
+    for name, detail in departures:
+        message = f"Departure: {name} {detail}"
         print(message)
         if os.environ.get("GITHUB_ACTIONS") == "true":
             escaped = message.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
             print(f"::warning::{escaped}", flush=True)
 
 
-def shard_departures_summary(departures: list[tuple[int, str]]) -> str:
+def shard_departures_summary(departures: list[tuple[str, str]]) -> str:
     if not departures:
         return ""
     lines = ["", "### Departures", "", "| Shard | Over-bound departure |", "| --- | --- |"]
-    lines += [f"| `shard {number}` | {detail} |" for number, detail in departures]
+    lines += [f"| `{name}` | {detail} |" for name, detail in departures]
     return "\n".join(lines) + "\n"
 
 
-def shard_document(units: list[tuple[Suite, str, float | None]], estimate: float, suite_list: SuiteList | None = None,
-                   tools: dict[str, str] | None = None, *, full: bool = False) -> dict:
-    """The estimate, the setups and the entry files with their suite's command and time limit of one job; for a suite
-    list that states its setups as data, also the tools that the job's setups name, each with its version from
-    ``tools``; and the pinned tools among the job's setups, when it has any."""
+def shard_document(number: int, units: Units, workers: int, suite_list: SuiteList, tools: dict[str, str], *, full: bool = False) -> dict:
+    """The number, the estimate over the measured entry files, the setups and the entry files with their suite's command
+    and time limit of one job; for a suite list that states its setups as data, also the tools that the job's setups
+    name, each with its version from ``tools``; and the pinned tools among the job's setups, when it has any."""
     setups: list[str] = []
     for suite, entry, _ in units:
         setups += [setup for setup in suite.setups_of(entry) if setup not in setups]
     named: dict = {}
-    pinned = [tool.name for tool in suite_list.pinned if tool.name in setups] if suite_list is not None else []
-    if suite_list is not None and (suite_list.setups is not None or pinned):
-        # The tool that the job's action installs for a setup: the one its definition names, or the pinned tool itself.
-        defined = {name: setup.tool for name, setup in suite_list.setups_by_name.items()}
-        stated = [name if name in pinned else defined.get(name) for name in setups]
-        named = {"tools": {tool: (tools or {})[tool] for tool in dict.fromkeys(stated) if tool in TOOLS}}
+    pinned = [tool.name for tool in suite_list.pinned if tool.name in setups]
+    if suite_list.setups is not None or pinned:
+        named = {"tools": {tool: tools[tool] for tool in suite_list.tools_of(setups) if tool in tools}}
     if pinned:
         named["pinned"] = pinned
-    return {"estimate": estimate, "setups": setups, **named,
+    estimate = shard_time([duration for _, _, duration in units if duration is not None], workers)
+    return {"shard": number, "estimate": estimate, "setups": setups, **named,
             "entries": [{"suite": suite.name, "entry": entry, "command": list(suite.command) if suite.command is not None else None,
                          "timeout": entry_timeout(duration, full)}
                         for suite, entry, duration in units]}
 
 
-def selected_units(selection: Selection, suite_list: SuiteList, operating_system: str) -> list[tuple[Suite, str, float | None]]:
+def selected_units(selection: Selection, suite_list: SuiteList, operating_system: str) -> Units:
     """The selected entry files of one operating system with their duration estimates, or None when an entry file has no
     stored estimate yet."""
     by_name = {suite.name: suite for suite in suite_list.suites}
-    units: list[tuple[Suite, str, float | None]] = []
+    units: Units = []
     for decision in selection.decisions:
         suite = by_name[decision.suite]
         if decision.run and suite.os == operating_system:
@@ -804,168 +814,105 @@ def selected_units(selection: Selection, suite_list: SuiteList, operating_system
     return units
 
 
-def plan_linux_shards(selection: Selection, suite_list: SuiteList, steps: dict[str, str],
-                      full: bool = False) -> tuple[list[list[tuple[Suite, str, float | None]]], list[tuple[int, str]]]:
-    """The planned Linux shards and any shard-bound departures for ``selection``."""
-    bound = FULL_SHARD_BOUND if full else SHARD_BOUND
+class PlannedShards(NamedTuple):
+    """The shard objects of each platform, the matrix of its jobs, and the shards over their bound."""
+
+    documents: dict[str, list[dict]]
+    departures: list[tuple[str, str]]
+
+
+def plan_shards(selection: Selection, suite_list: SuiteList, steps: dict[str, str], tools: dict[str, str], full: bool = False) -> PlannedShards:
+    """The shards of ``selection`` on every platform. Linux shard 1 runs the language steps, so Linux gets one shard
+    without entry files when only a language step runs. The full recording runs no language step."""
     assumed = FULL_ASSUMED_ESTIMATE_SECONDS if full else ASSUMED_ESTIMATE_SECONDS
-    allowance = 0.0 if full or "run" not in steps.values() else LANGUAGE_STEP_ALLOWANCE_SECONDS
-    units = selected_units(selection, suite_list, "linux")
-    assigned = assign_shards(units, bound, assumed=assumed, language_allowance=allowance)
-    return assigned, shard_departures(assigned, bound, assumed=assumed, language_allowance=allowance)
+    planned = PlannedShards({}, [])
+    for system, normal in SHARD_SIZES.items():
+        size = normal._replace(bound=FULL_SHARD_BOUND) if full else normal
+        language_step = system == "linux" and "run" in steps.values()
+        allowance = LANGUAGE_STEP_ALLOWANCE_SECONDS if language_step and not full else 0.0
+        assigned = assign_shards(selected_units(selection, suite_list, system), size, assumed=assumed, language_allowance=allowance)
+        planned.departures.extend(shard_departures(system, assigned, size, assumed=assumed, language_allowance=allowance))
+        planned.documents[system] = [shard_document(number, units, size.workers, suite_list, tools, full=full)
+                                     for number, units in enumerate(assigned or ([[]] if language_step else []), start=1)]
+    return planned
 
 
-def _shards_document(assigned: list[list[tuple[Suite, str, float | None]]], suite_list: SuiteList, steps: dict[str, str],
-                     full: bool = False, tools: dict[str, str] | None = None) -> list[dict]:
-    shards = [shard_document(shard, two_worker_time([estimate for _, _, estimate in shard if estimate is not None]), suite_list, tools, full=full)
-              for shard in assigned]
-    if not shards and "run" in steps.values():
-        shards = [shard_document([], 0.0, suite_list, tools, full=full)]
-    return [{"shard": number, **shard} for number, shard in enumerate(shards, start=1)]
-
-
-def shards_json(selection: Selection, suite_list: SuiteList, steps: dict[str, str], full: bool = False,
-                tools: dict[str, str] | None = None) -> str:
-    """The Linux shard matrix as a JSON list on one line; one shard without suites when only a language step runs. The
-    full recording uses the same entry-time scale and bounds each shard by ``FULL_SHARD_BOUND``."""
-    assigned, _ = plan_linux_shards(selection, suite_list, steps, full)
-    return json.dumps(_shards_document(assigned, suite_list, steps, full, tools), separators=(",", ":"))
-
-
-def windows_json(selection: Selection, suite_list: SuiteList, full: bool = False, tools: dict[str, str] | None = None) -> str:
-    """The selected Windows entry files as one job's JSON object on one line, or empty when none is selected. The job
-    runs its entry files one after another, so its estimate is the sum of their measured estimates."""
-    units = selected_units(selection, suite_list, "windows")
-    return json.dumps(shard_document(units, sum(estimate for _, _, estimate in units if estimate is not None), suite_list, tools, full=full),
-                      separators=(",", ":")) if units else ""
+def shards_text(documents: dict[str, list[dict]]) -> str:
+    """The number of shards per platform, such as ``2 Linux shards and 1 Windows shard``; empty without a shard."""
+    return " and ".join(f"{len(shards)} {system.capitalize()} shard{'' if len(shards) == 1 else 's'}"
+                        for system, shards in documents.items() if shards)
 
 
 # --- the push lookup and the reuse of passed results ------------------------------------------------------
 
 
-def identical_selection(suite_list: SuiteList, reason: str) -> Selection:
-    """The selection of a push whose tree equals the passed tested tree: no suite runs."""
-    return Selection(tuple(Decision(suite.name, False, reason, per_entry=suite.entry_selection) for suite in suite_list.suites), (), None)
+def landing_language_steps(selected: dict[str, str], found: Lookup, shared: SharedLookup | None,
+                           between: Callable[[str, str], tuple[list[str] | None, Selection]]) -> tuple[dict[str, str], dict[str, int]]:
+    """``run`` or ``skip`` for each language step on a landing, from the steps ``selected`` since the last passed commit
+    without those that its pull request spares it (``landing_lookup.spared``), and the passes that it takes over, by
+    step with the run that earned each."""
+    import landing_lookup
+
+    def moved(name: str, digests: frozenset[str] | None) -> bool:
+        return digests is None or f"language:{name}" in digests
+
+    steps, taken_over = dict(selected), {}
+    passes = shared.passed_on_tree if shared is not None else {}
+    since_passed = shared.moved_digests() if shared is not None else frozenset()
+    since_tested = shared.moved_digests(found.tested_digests, use_given=True) if shared is not None else frozenset()
+    for name in [name for name, state in selected.items() if state == "run"]:
+        def affects(base: str, head: str) -> bool:
+            changed, selection = between(base, head)
+            return language_steps([name], selection, changed)[name] == "run"
+
+        key = f"language:{name}"
+        why = landing_lookup.spared(found, passed_on_tree=key in passes, affects=affects,
+                                    moved_since_passed=moved(name, since_passed), moved_since_tested=moved(name, since_tested))
+        if why is not None:
+            steps[name] = "skip"
+        if why == "taken-over":
+            taken_over[name] = passes[key]
+    return steps, taken_over
 
 
-def both_sides(first: Selection, second: Selection) -> Selection:
-    """The units that both selections run: a suite runs the entry files that both select.
-    If either side could not determine its changed files, every suite runs and ``undetermined`` is preserved."""
-    if first.undetermined is not None or second.undetermined is not None:
-        why = first.undetermined if first.undetermined is not None else second.undetermined
-        decisions = tuple(Decision(one.suite, True, f"the changed files could not be determined: {why}",
-                                   one.entries or other.entries, per_entry=one.per_entry or other.per_entry)
-                          for one, other in zip(first.decisions, second.decisions))
-        return Selection(decisions, (), why, tuple(dict.fromkeys([*first.started, *second.started])))
-    decisions = []
-    for one, other in zip(first.decisions, second.decisions):
-        entries = tuple(entry for entry in one.entries if entry in set(other.entries)) if one.run and other.run else ()
-        per_entry = one.per_entry or other.per_entry
-        if entries:
-            decisions.append(Decision(one.suite, True, f"both sides: {one.reason}; {other.reason}", entries, per_entry,
-                                      tuple(dict.fromkeys(one.definition_reads + other.definition_reads))))
-        else:
-            decisions.append(Decision(one.suite, False, "the pull request and the base since its tested base do not both affect it", per_entry=per_entry))
-    return Selection(tuple(decisions), first.unread, None)
+def unit_digest_names(suite_list: SuiteList, suite: Suite, setups: tuple[str, ...], language_steps: tuple[str, ...] = ()) -> tuple[str, ...]:
+    """The names of the shared CI digests that apply to a unit with ``setups``: those of its platform, of the tools that
+    its setups name, of the pin of a pinned tool that a setup can also install at its own version, and of any language
+    step it uses. A moved digest selects the unit by these names, and its reuse key holds them."""
+    return (f"platform:{suite.os}", *(f"tool:{tool}" for tool in suite_list.tools_of(setups)),
+            *(f"pin:{tool.name}" for tool in suite_list.pinned if tool.name in setups and tool.name in TOOLS),
+            *(f"language:{step}" for step in language_steps))
 
 
-def unpassed_base_selection(first: Selection, second: Selection) -> Selection:
-    """Selection for a behind merge whose landing base has not passed: nothing the newer base can affect is taken over."""
-    if first.undetermined is not None or second.undetermined is not None:
-        why = first.undetermined if first.undetermined is not None else second.undetermined
-        decisions = tuple(Decision(one.suite, True, f"the changed files could not be determined: {why}",
-                                   one.entries or other.entries, per_entry=one.per_entry or other.per_entry)
-                          for one, other in zip(first.decisions, second.decisions))
-        return Selection(decisions, (), why, tuple(dict.fromkeys([*first.started, *second.started])))
-    decisions = []
-    for one, other in zip(first.decisions, second.decisions):
-        per_entry = one.per_entry or other.per_entry
-        if other.run:
-            overlap = one.run and bool(set(one.entries) & set(other.entries))
-            reason = (f"both sides (newer base has not passed): {one.reason}; {other.reason}"
-                      if overlap else f"the newer base has not passed: {other.reason}")
-            decisions.append(Decision(other.suite, True, reason, other.entries, per_entry,
-                                      tuple(dict.fromkeys(one.definition_reads + other.definition_reads))))
-        else:
-            reason = ("only the pull request's side selects it, which passed on its tested tree"
-                      if one.run else "neither the pull request nor the newer base affects it")
-            decisions.append(Decision(other.suite, False, reason, per_entry=per_entry))
-    return Selection(tuple(decisions), second.unread, None, second.started)
-
-
-def unit_digests(suite: Suite, setups: tuple[str, ...], digests: dict[str, str] | None,
-                 language_steps: tuple[str, ...] = ()) -> dict[str, str]:
-    """The shared CI digests that apply to one unit: its platform digest, the tool digest of each setup it states, and
-    the digest of any language step it uses."""
-    if not digests:
-        return {}
-    selected: dict[str, str] = {}
-    platform_key = f"platform:{suite.os}"
-    if platform_key in digests:
-        selected[platform_key] = digests[platform_key]
-    for setup in setups:
-        tool_key = f"tool:{setup}"
-        if tool_key in digests:
-            selected[tool_key] = digests[tool_key]
-    for step in language_steps:
-        lang_key = f"language:{step}"
-        if lang_key in digests:
-            selected[lang_key] = digests[lang_key]
-    return selected
-
-
-def select_for_moved_digests(selection: Selection, suite_list: SuiteList, moved: frozenset[str], reason: str,
-                             language_names: list[str]) -> tuple[Selection, bool]:
-    """Add to ``selection`` every unit and language step whose platform, tool or language-step digest is in ``moved``.
-    Returns the updated selection and whether any suite or language step is selected by the moved digests."""
+def select_for_moved_digests(selection: Selection, suite_list: SuiteList, moved: frozenset[str], language_names: list[str]) -> Selection:
+    """``selection`` with every unit and language step that a digest in ``moved`` applies to."""
     by_name = {suite.name: suite for suite in suite_list.suites}
     decisions: list[Decision] = []
-    any_selected = False
     for decision in selection.decisions:
         suite = by_name[decision.suite]
-        platform_key = f"platform:{suite.os}"
-        if platform_key in moved:
-            any_selected = True
-            decisions.append(Decision(suite.name, True, f"`{platform_key}` digest moved: {reason}", suite.entries, False, decision.definition_reads))
-            continue
-        affected: dict[str, str] = {}
         for entry in suite.entries:
-            tool_key = next((f"tool:{setup}" for setup in suite.setups_of(entry) if f"tool:{setup}" in moved), None)
-            if tool_key is not None:
-                affected[entry] = tool_key
-        if not affected:
-            decisions.append(decision)
-            continue
-        any_selected = True
-        first_key = next(iter(affected.values()))
-        move_reason = f"`{first_key}` digest moved: {reason}"
-        if suite.entry_selection:
-            existing = set(decision.entries) if decision.run else set()
-            merged = tuple(entry for entry in suite.entries if entry in existing or entry in affected)
-            combined_reason = f"{decision.reason}; {move_reason}" if decision.run else move_reason
-            decisions.append(Decision(suite.name, True, combined_reason, merged, True, decision.definition_reads))
-        else:
-            combined_reason = f"{decision.reason}; {move_reason}" if decision.run else move_reason
-            decisions.append(Decision(suite.name, True, combined_reason, suite.entries, False, decision.definition_reads))
-    started = list(selection.started)
+            for name in unit_digest_names(suite_list, suite, suite.setups_of(entry)):
+                if name in moved:
+                    decision = with_cause(decision, suite, Cause(MOVED_DIGEST, name), frozenset({entry}))
+        if f"platform:{suite.os}" in moved:
+            decision = dataclasses.replace(decision, per_entry=False)
+        decisions.append(decision)
+    started = dict(selection.started)
     for name in language_names:
         if f"language:{name}" in moved:
-            any_selected = True
-            if name not in started:
-                started.append(name)
-    return dataclasses.replace(selection, decisions=tuple(decisions), started=tuple(started)), any_selected
+            started[name] = merged([Cause(MOVED_DIGEST, f"language:{name}")], started.get(name, ()))
+    return dataclasses.replace(selection, decisions=tuple(decisions), started=started)
 
 
 def reuse_units(selection: Selection, suite_list: SuiteList, tree, versions: dict[str, str], labels: dict[str, str],
-                shared_digests: dict[str, str] | None = None, *, ignore_content: dict, parts: Parts | None = None,
+                shared_digests: dict[str, str] | None = None, *, parts: Parts | None = None,
                 unit_language_steps: dict[str, tuple[str, ...]] | None = None) -> list[KeyedUnit]:
     """The keyed unit (``KeyedUnit``) of every running unit with a stored path list: a suite, or each entry
     file of a suite selected per entry file. The reads are the unit's patterns with the always-run patterns, its
     directory memberships and existence reads, and the files of the CI definition counted as read by its suite; for a
     suite selected as a whole also each of its entry files with its content, whether its lists match it or not;
-    ``shared_digests`` holds the shared CI digests (from which each unit takes its platform, tool and language-step
-    digests), ``ignore_content`` the content of the ignore rules (``reuse.Tree.ignore_content``) and ``parts`` the
-    unrecorded parts of the tested tree (``unrecorded.parts``), of which the key holds those of the unit."""
+    ``shared_digests`` holds the shared CI digests (from which each unit takes those of ``unit_digest_names``) and ``parts`` the unrecorded parts of the tested tree (``unrecorded.parts``), of which the key holds those
+    of the unit."""
     import reuse
     import unrecorded
 
@@ -982,32 +929,34 @@ def reuse_units(selection: Selection, suite_list: SuiteList, tree, versions: dic
         groups = [(entry,) for entry in decision.entries] if suite.entry_selection else [decision.entries]
         for entries in groups:
             setups = tuple(dict.fromkeys(setup for entry in entries for setup in suite.setups_of(entry)))
-            digests_for_unit = unit_digests(suite, setups, shared_digests, (unit_language_steps or {}).get(suite.name, ()))
+            digest_names = unit_digest_names(suite_list, suite, setups, (unit_language_steps or {}).get(suite.name, ()))
+            digests_for_unit = {name: shared_digests[name] for name in digest_names if name in shared_digests} if shared_digests else {}
             context = reuse.unit_context(suite.command, setups, versions, labels.get(suite.os, ""), digests_for_unit,
-                                         ignore_content=ignore_content, unrecorded=unrecorded.unit_content(parts, suite, entries))
+                                         unrecorded=unrecorded.unit_content(parts, suite, entries))
             unlisted = basis.patterns is None or (suite.entry_selection and suite.lacks_list(entries[0]))
             if unlisted:
-                # A unit without a stored list has unknown inputs: emit it under a sentinel key that is never looked up
-                # or stored directly, so store --additions can key its pass under the applied suite list.
-                key = f"unlisted:{reuse.content_digest({'suite': suite.name, 'entries': list(entries)})}"
+                # A unit without a stored list has unknown inputs, so no key: under its name, a pass holds only for the
+                # tested tree, and store --additions can key it under the applied suite list.
+                key = reuse.UNLISTED_PREFIX + ":".join((suite.name, *(entries if suite.entry_selection else ())))
             else:
                 reads = unit_reads(suite_list, basis, entries, always, tree, standard)
                 key = reuse.unit_key(reads, context)
-            units.append(KeyedUnit(key, decision, entries, context, always, unlisted))
+            units.append(KeyedUnit(key, decision, entries, context, always, unlisted, digests_for_unit))
     return units
 
 
 class KeyedUnit(NamedTuple):
-    """A running unit: its key (or sentinel key when unlisted), its suite's decision, its entry files, the part of its
+    """A running unit: its key (or its name when unlisted), its suite's decision, its entry files, the part of its
     key that the stored lists do not decide (``reuse.unit_context``), the always-run patterns that it reads with its
-    own, and whether it lacks a stored list."""
+    own, whether it lacks a stored list, and the shared CI digests in its key."""
 
     key: str
     decision: Decision
     entries: tuple[str, ...]
     context: str
     always: tuple[str, ...]
-    unlisted: bool = False
+    unlisted: bool
+    digests: dict[str, str]
 
 
 def unit_reads(suite_list: SuiteList, basis: Basis, entries: tuple[str, ...], always: tuple[str, ...], tree, standard: frozenset[str]) -> dict:
@@ -1066,10 +1015,45 @@ def _unit_payload(unit: KeyedUnit) -> dict:
     return payload
 
 
-def apply_reuse(selection: Selection, units: list[KeyedUnit], record: dict[str, int]) -> tuple[Selection, dict, dict]:
-    """The selection without the units whose key has a passed result, the running units by key with what ``store``
-    needs to key them under applied additions, and the reused keys with the run each passed in."""
-    reused = {unit.key: record[unit.key] for unit in units if not unit.unlisted and unit.key in record}
+def reused_units(root: Path, found: Lookup | None, units: list[KeyedUnit], every_unit: list[KeyedUnit], default: Record | None,
+                 pull_request: Record | None, between: Callable[[str, str], tuple[list[str] | None, Selection]],
+                 digests: dict[str, str] | None, *, previous: str | None, re_run: bool,
+                 keyed_under: Callable[[dict[str, str]], list[KeyedUnit]]) -> tuple[ReusedPasses, dict]:
+    """What the selected ``units`` take over and the rest of ``every_unit`` carries on, as ``reuse.reused_passes``
+    decides, with the ignore rules of the tested tree and of the runs that earned these passes, for ``store``. A pass
+    counts only when going from the ignore rules that it ran under to those of the tested tree affects nothing, judged as
+    the selection judges a change from ``previous``, the commit that it compares with. ``keyed_under`` gives the keyed
+    ``units``, in their order, under other shared CI digests."""
+    import reuse
+    from ignore_change import affecting_changes, ignore_state
+    from landing_lookup import moved_digest_names
+
+    tested_files = revision_files(root, "HEAD")
+    tested = ignore_state(root, "HEAD", tested_files)
+    tracked = tested_files | (revision_files(root, previous) if previous is not None else frozenset())
+    ran_under: dict = {}
+    for record in (default, pull_request):
+        ran_under |= record.ran_under if record is not None else {}
+    default, pull_request = (record.admitted(lambda state: next(affecting_changes(state, tested, tracked), None) is None) if record is not None else None
+                             for record in (default, pull_request))
+
+    def affected(base: str, head: str) -> set[str]:
+        entries = {(decision.suite, entry) for decision in between(base, head)[1].decisions for entry in decision.entries if decision.run}
+        return {unit.key for unit in [*units, *every_unit] if any((unit.decision.suite, entry) in entries for entry in unit.entries)}
+
+    def earlier_keys(earlier: dict[str, str]) -> dict[str, reuse.EarlierKey]:
+        return {unit.key: reuse.EarlierKey(then.key, moved_digest_names(unit.digests, then.digests))
+                for unit, then in zip(units, keyed_under(earlier), strict=True) if not unit.unlisted}
+
+    reused = reuse.reused_passes(root, found, [unit.key for unit in units], [unit.key for unit in every_unit], default, pull_request,
+                                 affected, digests, re_run=re_run, earlier_keys=earlier_keys)
+    kept = {run: ran_under[run] for run in {*reused.taken_over.values(), *reused.carried.values()} if run in ran_under}
+    return reused, {"tested": tested.document(), "taken_over": reuse.ignore_rules_document(kept)}
+
+
+def apply_reuse(selection: Selection, units: list[KeyedUnit], reused: dict[str, int]) -> tuple[Selection, dict]:
+    """The selection without the units whose passes ``reused`` holds, and the running units by key with what ``store``
+    needs to key them under applied additions."""
     running = {unit.key: _unit_payload(unit) for unit in units if unit.key not in reused}
     dropped: dict[str, list[tuple[str, int]]] = {}
     for key, decision, entries, *_ in units:
@@ -1078,17 +1062,8 @@ def apply_reuse(selection: Selection, units: list[KeyedUnit], record: dict[str, 
     decisions = []
     for decision in selection.decisions:
         gone = dict(dropped.get(decision.suite, ()))
-        if not gone:
-            decisions.append(decision)
-            continue
-        runs = ", ".join(str(run) for run in sorted(set(gone.values())))
-        remaining = tuple(entry for entry in decision.entries if entry not in gone)
-        if remaining:
-            decisions.append(dataclasses.replace(decision, reason=f"{decision.reason}; reuses the passed results of {len(gone)} entry files from run {runs}",
-                                                 entries=remaining, per_entry=True))
-        else:
-            decisions.append(Decision(decision.suite, False, f"reuses the passed result of run {runs}", per_entry=decision.per_entry))
-    return dataclasses.replace(selection, decisions=tuple(decisions)), running, reused
+        decisions.append(dataclasses.replace(decision, taken_over=gone, per_entry=decision.per_entry or gone.keys() != decision.causes.keys()) if gone else decision)
+    return dataclasses.replace(selection, decisions=tuple(decisions)), running
 
 
 def _pairs(values: list[str], option: str) -> dict[str, str]:
@@ -1177,7 +1152,8 @@ def parse_arguments(argv: list[str]) -> argparse.Namespace:
     selecting.add_argument("--full", action="store_true",
                            help="the full recording: every entry file, in shards bounded by their wide-traced time")
     selecting.add_argument("--lookup", type=Path, help="the push lookup of a push or dispatch run, from the lookup command")
-    selecting.add_argument("--results", type=Path, help="the record of passed results from the pull request's cache; the file may be missing")
+    selecting.add_argument("--results", type=Path, help="the pull request's record of passed results, from its cache or, with --lookup, from the "
+                                                        "run that tested it; the file may be missing")
     selecting.add_argument("--default-record", type=Path, help="the default-branch record from the default branch's cache scope; the file may be missing")
     selecting.add_argument("--run-attempt", type=int, default=1, help="github.run_attempt; above 1 no earlier result is reused")
     selecting.add_argument("--runner-label", action="append", default=[], help="<os>=<label> of the job that runs that system's units (repeatable)")
@@ -1187,14 +1163,16 @@ def parse_arguments(argv: list[str]) -> argparse.Namespace:
                            help="a pinned tool that the configuration file names under pinned-tools (repeatable)")
     selecting.add_argument("--pins", type=Path, help="the pins file that holds the version of each pinned tool; needed with --pinned-tool")
     selecting.add_argument("--unit-decisions", type=Path, help="write the per-unit run/skip/reused decisions as JSON for plan.py")
-    looking = commands.add_parser("lookup", help="find the tested tree of a pushed commit's pull request")
+    looking = commands.add_parser("lookup", help="find the tested tree of a pushed commit's pull request and the last passed commit")
     looking.add_argument("--root", type=Path, required=True)
     looking.add_argument("--sha", required=True, help="the pushed commit, or client_payload.sha of a dependabot-merged run")
     looking.add_argument("--before", default="", help="the previous head of the push; empty for a dispatch run")
     looking.add_argument("--workflow", required=True, help="the calling workflow: its repository path, or github.workflow_ref")
     looking.add_argument("--run-attempt", type=int, default=1, help="github.run_attempt")
-    looking.add_argument("--default-record", type=Path, help="the restored default-branch record; used to check whether the landing base passed")
+    looking.add_argument("--run-id", type=int, required=True, help="github.run_id")
+    looking.add_argument("--branch", required=True, help="the default branch")
     looking.add_argument("--output", type=Path, required=True, help="write the lookup as JSON to this file")
+    looking.add_argument("--pull-request-record", type=Path, help="write the record of the run that tested the pull request to this file, when it can be read")
     looking.add_argument("--summary", type=Path, help="append the Markdown summary to this file")
     writing_state = commands.add_parser("tested-state", help="write the structured tested-state JSON of a pull-request merge checkout")
     writing_state.add_argument("--root", type=Path, required=True)
@@ -1207,6 +1185,9 @@ def parse_arguments(argv: list[str]) -> argparse.Namespace:
     shared_parser.add_argument("--digests", required=True, help="the shared CI digests JSON that this run took")
     shared_parser.add_argument("--root", type=Path, default=Path("."), help="the checkout directory")
     shared_parser.add_argument("--default-record", type=Path, help="the restored default-branch record; may be missing")
+    shared_parser.add_argument("--lookup", type=Path, help="on a landing: the push lookup, whose last passed commit gives the digests to compare with")
+    shared_parser.add_argument("--pull-request-record", type=Path, help="with --lookup: the record of the run that tested the landing's pull request, whose "
+                                                                        "passes by name go into the output when they hold for the landing; may be missing")
     shared_parser.add_argument("--branch", default="", help="deprecated; kept for caller compatibility")
     shared_parser.add_argument("--default-branch", default="", help="deprecated; kept for caller compatibility")
     shared_parser.add_argument("--pushed", default="", help="deprecated; kept for caller compatibility")
@@ -1217,15 +1198,29 @@ def parse_arguments(argv: list[str]) -> argparse.Namespace:
     storing.add_argument("--needs", type=Path, required=True, help="a file with the closing job's needs context as JSON")
     storing.add_argument("--selection-job", default=SELECTION_JOB, help="the job of the needs context that ran select (default: select)")
     storing.add_argument("--passed", type=Path, required=True, help="a directory with the passed entry files of each job")
+    storing.add_argument("--checks", type=Path, help="a file with the passes of the run's other checks: a JSON object from each key or name to the run that earned it")
     storing.add_argument("--run-id", type=int, required=True, help="github.run_id")
     storing.add_argument("--output", type=Path, required=True, help="write the record to this file")
     storing.add_argument("--github-output", type=Path, help="append stored=true or stored=false to this file")
     storing.add_argument("--additions", type=Path, help="a directory with the additions documents of the run's jobs")
     storing.add_argument("--root", type=Path, help="with --additions: the checkout of the tested tree")
-    storing.add_argument("--default-branch", action="store_true", help="write the structured default-branch record for a passed default-branch run")
-    storing.add_argument("--commit", default="", help="with --default-branch: the 40-character commit SHA tested on the default branch")
-    storing.add_argument("--tree", default="", help="with --default-branch: the 40-character Git tree SHA tested on the default branch")
-    storing.add_argument("--digests", default="", help="with --default-branch: the shared CI digests JSON taken in the run")
+    storing.add_argument("--default-branch", action="store_true", help="write the default-branch record, for a passed default-branch run alone")
+    storing.add_argument("--commit", required=True, help="the 40-character SHA of the tested commit")
+    storing.add_argument("--tree", required=True, help="the 40-character SHA of the tested commit's tree")
+    storing.add_argument("--digests", default="", help="the shared CI digests JSON taken in the run")
+    recording = commands.add_parser("store-recording", help="add the passes of a full recording to the default-branch record")
+    recording.add_argument("--root", type=Path, required=True, help="a checkout of the recorded commit")
+    recording.add_argument("--suites", type=Path, required=True, help="the suite list of the recorded commit")
+    recording.add_argument("--workflow", help="the workflow that runs the suites on a pull request, as select takes it there")
+    recording.add_argument("--pinned-tool", action="append", default=[], choices=PINNED_TOOLS, help="as for select (repeatable)")
+    recording.add_argument("--pins", type=Path, help="as for select")
+    recording.add_argument("--runner-label", action="append", default=[], help="as for select (repeatable)")
+    recording.add_argument("--setup-version", action="append", default=[], help="as for select (repeatable)")
+    recording.add_argument("--digests", required=True, help="the shared CI digests JSON that the recording ran with")
+    recording.add_argument("--recording", type=Path, required=True, help="a directory with the full-recording results of each job")
+    recording.add_argument("--run-id", type=int, required=True, help="github.run_id")
+    recording.add_argument("--record", type=Path, required=True, help="the restored default-branch record, to which the passes are added")
+    recording.add_argument("--github-output", type=Path, help="append stored=true or stored=false to this file")
     checking = commands.add_parser("check-dispatch", help="fail unless client_payload.sha of a dependabot-merged run is a commit on the default branch")
     checking.add_argument("--root", type=Path, required=True, help="the checkout, with the default branch fetched as origin/<branch>")
     checking.add_argument("--sha", required=True, help="client_payload.sha of the dependabot-merged run")
@@ -1238,8 +1233,8 @@ def parse_arguments(argv: list[str]) -> argparse.Namespace:
             if from_list or from_commits or options.language_step:
                 parser.error("select --full takes no changed files, commits or language steps")
         elif options.lookup is not None:
-            if from_list or from_commits or options.results is not None:
-                parser.error("select takes --lookup without changed files, --base, --head or --results")
+            if from_list or from_commits:
+                parser.error("select takes --lookup without changed files, --base or --head")
         elif from_list == from_commits or (from_commits and (options.base is None or options.head is None)):
             parser.error("select needs either changed files (--changed-file or --changed-list) or both --base and --head")
     if options.command == "store" and (options.additions is None) != (options.root is None):
@@ -1249,12 +1244,12 @@ def parse_arguments(argv: list[str]) -> argparse.Namespace:
 
 @contextlib.contextmanager
 def record_errors():
-    """The module ``reuse``, with a lookup, a record or a tree that cannot be read raised as an error of the selection."""
-    import reuse
+    """A lookup, a record or a tree that cannot be read, raised as an error of the selection."""
+    import landing_lookup
 
     try:
-        yield reuse
-    except reuse.RecordError as error:
+        yield
+    except landing_lookup.RecordError as error:
         raise SuiteListError(str(error)) from error
 
 
@@ -1277,38 +1272,35 @@ def run_select(options: argparse.Namespace) -> int:
                     handle.write(f"## Suite selection failed\n\n{message}\n")
             raise SuiteListError(message)
     if options.full:
-        return write_selection(options, suite_list, every_suite(suite_list, FULL_REASON), [], full=True)
-    found = sides = None
-    identical = False
+        return write_selection(options, suite_list, every_suite(suite_list, Cause(FULL_RECORDING)), [], full=True)
+    import landing_lookup
+    import reuse
+
+    found = previous = None
     fallbacks: dict[str, int] = {}
 
     def count_fallback(reason: str, detail: str | None = None, *, emit: bool = True) -> None:
-        import reuse as _reuse
-
         fallbacks[reason] = fallbacks.get(reason, 0) + 1
         if emit and detail is not None:
-            print(_reuse.fallback_notice(reason, detail))
+            print(reuse.fallback_notice(reason, detail))
+
+    @functools.cache
+    def between(base: str, head: str) -> tuple[list[str] | None, Selection]:
+        return selection_between(options, root, tracked, suite_list, base, head)
 
     if options.lookup is not None:
-        with record_errors() as reuse:
-            found = reuse.read_lookup(options.lookup)
-        if found.fallback:
-            count_fallback(found.fallback, emit=False)
-        if found.case == "identical":
-            identical = True
-            changed, selection = [], identical_selection(suite_list, f"the tree equals the tested tree that passed on pull request #{found.pull_request}")
-        elif found.case == "behind":
-            sides = [selection_between(options, root, tracked, suite_list, found.landing_base, found.head),
-                     selection_between(options, root, tracked, suite_list, found.tested_base, found.landing_base)]
-            if found.landing_base_passed is True:
-                changed, selection = sides[0][0], both_sides(sides[0][1], sides[1][1])
-            else:
-                if not found.fallback:
-                    count_fallback("unpassed-landing-base", f"landing base {found.landing_base} has no passed default-branch record")
-                changed, selection = sides[1][0], unpassed_base_selection(sides[0][1], sides[1][1])
+        with record_errors():
+            found = landing_lookup.read_lookup(options.lookup)
+        for reason in found.fallbacks:
+            count_fallback(reason, emit=False)
+        if found.last_passed is None:
+            changed, selection = [], every_suite(suite_list, Cause(NO_LAST_PASSED_COMMIT))
+            selection = dataclasses.replace(selection, started=dict.fromkeys(options.language_step, (Cause(NO_LAST_PASSED_COMMIT),)))
         else:
-            changed, selection = selection_between(options, root, tracked, suite_list, found.landing_base or "", found.head)
+            previous = found.last_passed.commit
+            changed, selection = between(previous, found.head)
     elif options.base is not None:
+        previous = previous_revision(root, options.base, options.head, options.compare)
         changed, selection = selection_between(options, root, tracked, suite_list, options.base, options.head, options.compare)
     else:
         changed = [item.replace("\\", "/") for item in options.changed_file]
@@ -1320,137 +1312,112 @@ def run_select(options: argparse.Namespace) -> int:
         count_fallback("changed-files-unknown", selection.undetermined)
     shared_lookup = None
     if options.shared_lookup is not None:
-        with record_errors() as reuse:
-            shared_lookup = reuse.read_shared_lookup(options.shared_lookup)
-        if reuse.uses_tested_digests(found):
-            if found.tested_digests is None:
-                moved = None
-                why = reuse.tested_reason(found, shared_lookup.digests)
-                count_fallback("unreadable-tested-digests", why)
-            else:
-                moved = shared_lookup.moved_digests(found.tested_digests, use_given=True)
-                why = reuse.tested_reason(found, shared_lookup.digests)
-        else:
-            if shared_lookup.fallback:
-                count_fallback(shared_lookup.fallback, emit=False)
-            moved = shared_lookup.moved_digests()
-            why = shared_lookup.reason
+        with record_errors():
+            shared_lookup = landing_lookup.read_shared_lookup(options.shared_lookup)
+        if shared_lookup.fallback:
+            count_fallback(shared_lookup.fallback, emit=False)
+        moved = shared_lookup.moved_digests()
         if moved is None:
-            identical = False
-            selection = every_suite(suite_list, f"every suite runs: {why}")
-            if options.language_step:
-                selection = dataclasses.replace(selection, started=tuple(dict.fromkeys(list(selection.started) + list(options.language_step))))
+            unknown = Cause(DIGESTS_UNKNOWN, why=shared_lookup.reason)
+            started = {name: merged([unknown], selection.started.get(name, ())) for name in options.language_step}
+            selection = dataclasses.replace(every_suite(suite_list, unknown, selected=selection), started=started)
         elif moved:
-            selection, affected = select_for_moved_digests(selection, suite_list, moved, why, options.language_step)
-            if affected:
-                identical = False
-    running = reused = reused_units = None
+            selection = select_for_moved_digests(selection, suite_list, moved, options.language_step)
+    steps = language_steps(options.language_step, selection, changed)
+    step_rows = {name: {"run": state == "run", "causes": documents(language_step_causes(name, selection, changed))} if state == "run"
+                 else {"run": False, "reason": "no changed file matches its patterns"} for name, state in steps.items()}
+    if found is not None:
+        selected_steps = steps
+        steps, steps_taken_over = landing_language_steps(selected_steps, found, shared_lookup, between)
+        if shared_lookup is not None and found.case == "behind" and found.tested_digests is None:
+            readable = dataclasses.replace(found, tested_digests=shared_lookup.digests)
+            if landing_language_steps(selected_steps, readable, shared_lookup, between)[0] != steps:
+                count_fallback("unreadable-tested-digests", f"the shared CI digests of run {found.tested_run} of pull request #{found.pull_request} could not be read")
+        for name in selected_steps:
+            if name in steps_taken_over:
+                step_rows[name] |= {"run": False, "reused": True, "reused-run": steps_taken_over[name]}
+            elif selected_steps[name] != steps[name]:
+                step_rows[name] = {"run": False, "reason": f"only the change of pull request #{found.pull_request} can affect it, and its run {found.tested_run} passed"}
+        if options.json_output is not None and steps_taken_over:
+            with options.json_output.open("a", encoding="utf-8") as handle:
+                handle.write(f"language-steps-taken-over={json.dumps(steps_taken_over, separators=(',', ':'))}\n")
+    running = payloads = None
+    reused, rules = reuse.ReusedPasses({}, {}, {}), {}
+    units: list[KeyedUnit] = []
     if options.results is not None or options.default_record is not None:
-        labels, versions = _pairs(options.runner_label, "--runner-label"), _pairs(options.setup_version, "--setup-version")
-        if suite_list.setups is not None or suite_list.jobs:
-            # The suite list states its jobs and setups as data: the key holds each job and each setup as stated, with
-            # the version of its tool.
-            tools = tool_versions(suite_list, root)
-            labels = {name: json.dumps(suite_list.job(name), sort_keys=True) for name in OPERATING_SYSTEMS} | labels
-            versions = {setup.name: json.dumps(setup.entry() | {"installed": tools.get(setup.tool or "")}, sort_keys=True)
-                        for setup in suite_list.setups or ()} | versions
-        # A pinned tool counts with what its pin holds: a passed result with another version or asset is not reused.
-        versions = {tool.name: tool.pin for tool in suite_list.pinned} | versions
-        with record_errors() as reuse:
-            tree = reuse.Tree(reuse.tree_entries(root), matches)
-            ignore_content = tree.ignore_content(ignore_rules(root, "HEAD", tree.files))
-            parts = tested_parts(options, root, tree.files, suite_list)
+        with record_errors():
             digests_map = shared_lookup.digests if shared_lookup is not None else None
+            keyed = unit_keying(options, root, suite_list, digests_map)
             default_rec = None
             if options.default_record is not None:
                 default_rec, default_fb, default_detail = reuse.read_default_record(options.default_record)
                 if default_fb is not None and default_fb not in fallbacks:
                     count_fallback(default_fb, default_detail)
+            pr_record = None
             if options.results is not None:
-                units = reuse_units(selection, suite_list, tree, versions, labels, digests_map,
-                                    ignore_content=ignore_content, parts=parts)
-                if options.run_attempt <= 1:
-                    pr_record, pr_fb, pr_detail = reuse.read_pr_record_safe(options.results)
-                    if pr_fb is not None:
-                        count_fallback(pr_fb, pr_detail)
-                    default_passed = default_rec.passed if default_rec is not None else {}
-                    record = {**default_passed, **pr_record}
-                else:
-                    record = {}
-                selection, running, reused = apply_reuse(selection, units, record)
-                reused_units = {unit.key: _unit_payload(unit) for unit in units if unit.key in reused}
-            else:
-                units = reuse_units(selection, suite_list, tree, versions, labels, digests_map,
-                                    ignore_content=ignore_content, parts=parts)
-                running = {unit.key: _unit_payload(unit) for unit in units}
-                reused_units = {}
-                all_units = reuse_units(every_suite(suite_list, ""), suite_list, tree, versions, labels, digests_map,
-                                        ignore_content=ignore_content, parts=parts)
-                carried: dict[str, int] = {}
-                for unit in all_units:
-                    if unit.unlisted or unit.key in running:
-                        continue
-                    if default_rec is not None and unit.key in default_rec.passed:
-                        carried[unit.key] = default_rec.passed[unit.key]
-                    elif found is not None and found.case == "identical" and found.tested_run is not None:
-                        carried[unit.key] = found.tested_run
-                    elif (found is not None and found.case == "behind" and found.tested_run is not None and sides is not None):
-                        pr_side = {d.suite: set(d.entries) for d in sides[0][1].decisions if d.run}
-                        base_side = {d.suite: set(d.entries) for d in sides[1][1].decisions if d.run}
-                        if all(e in pr_side.get(unit.decision.suite, set()) and e not in base_side.get(unit.decision.suite, set())
-                               for e in unit.entries):
-                            carried[unit.key] = found.tested_run
-                reused = carried
-    steps = None
-    if sides is not None:
-        if sides[0][1].undetermined is not None or sides[1][1].undetermined is not None:
-            steps = {name: "run" for name in options.language_step}
-        elif found is not None and found.landing_base_passed is True:
-            steps = {name: "run" if (name in selection.started or all(language_steps([name], side, files)[name] == "run" for files, side in sides)) else "skip"
-                     for name in options.language_step}
-        else:
-            steps = {name: "run" if (name in selection.started or language_steps([name], sides[1][1], sides[1][0])[name] == "run") else "skip"
-                     for name in options.language_step}
-    effective_steps = steps if steps is not None else language_steps(options.language_step, selection, changed)
-    planned_shards: list[dict] | None = None
-    planned_windows: str | None = None
-    planned_departures: list[tuple[int, str]] | None = None
+                pr_record, pr_fb, pr_detail = reuse.read_pr_record_safe(options.results, found)
+                if pr_fb is not None:
+                    count_fallback(pr_fb, pr_detail)
+            units = keyed(selection)
+            every_unit = keyed(every_suite(suite_list)) if found is not None else []
+            reused, rules = reused_units(root, found, units, every_unit, default_rec, pr_record, between, digests_map,
+                                         previous=previous, re_run=options.run_attempt > 1, keyed_under=functools.partial(keyed, selection))
+            selection, running = apply_reuse(selection, units, reused.taken_over)
+            payloads = {unit.key: _unit_payload(unit) for unit in units if unit.key in reused.taken_over}
+    elif options.unit_decisions is not None:
+        with record_errors():
+            units = unit_keying(options, root, suite_list, shared_lookup.digests if shared_lookup is not None else None)(selection)
+    planned = None
     if options.json_output is not None or options.summary is not None or options.unit_decisions is not None:
-        assigned, planned_departures = plan_linux_shards(selection, suite_list, effective_steps, False)
-        if options.json_output is not None or options.unit_decisions is not None:
-            tools = tool_versions(suite_list, root)
-            planned_shards = _shards_document(assigned, suite_list, effective_steps, False, tools)
-            planned_windows = windows_json(selection, suite_list, False, tools)
-    write_selection(options, suite_list, selection, changed, steps=effective_steps,
-                    planned=(planned_shards, planned_windows, planned_departures))
+        planned = plan_shards(selection, suite_list, steps, tool_versions(suite_list, root))
+    write_selection(options, suite_list, selection, changed, steps=steps, planned=planned)
     if options.unit_decisions is not None:
-        assert planned_shards is not None and planned_windows is not None
+        assert planned is not None
         options.unit_decisions.parent.mkdir(parents=True, exist_ok=True)
-        pr_reused = (reused or {}) if options.results is not None else {}
-        doc = unit_decisions_document(suite_list, selection, pr_reused, identical, planned_shards, planned_windows)
+        doc = unit_decisions_document(suite_list, selection, units, reused, planned.documents)
+        doc["language-steps"] = step_rows
         doc["fallbacks"] = dict(sorted(fallbacks.items()))
         options.unit_decisions.write_text(json.dumps(doc, separators=(",", ":")) + "\n", encoding="utf-8")
     if options.json_output is not None and running is not None:
         with options.json_output.open("a", encoding="utf-8") as handle:
             handle.write(f"units={json.dumps(running, separators=(',', ':'))}\n")
-            handle.write(f"reused={json.dumps(reused, separators=(',', ':'))}\n")
-            handle.write(f"reused-units={json.dumps(reused_units or {}, separators=(',', ':'))}\n")
+            handle.write(f"reused={json.dumps(reused.taken_over | reused.carried, separators=(',', ':'))}\n")
+            handle.write(f"reused-units={json.dumps(payloads or {}, separators=(',', ':'))}\n")
+            handle.write(f"ignore-rules={json.dumps(rules, separators=(',', ':'))}\n")
     if options.summary is not None:
         with options.summary.open("a", encoding="utf-8") as handle:
             if found is not None:
-                handle.write("\n" + reuse.lookup_markdown(found))
+                handle.write("\n" + landing_lookup.lookup_markdown(found))
             if shared_lookup is not None:
-                handle.write("\n" + reuse.shared_markdown(shared_lookup, found))
+                handle.write("\n" + landing_lookup.shared_markdown(shared_lookup))
             if fallbacks:
                 counts = ", ".join(f"`{name}` ({count})" for name, count in sorted(fallbacks.items()))
                 handle.write(f"\nFallbacks: {counts}.\n")
             if (options.results is not None or options.default_record is not None) and options.run_attempt > 1:
                 handle.write(f"\nAttempt {options.run_attempt} is a re-run: it reuses no earlier result.\n")
-    # The last write: a step that fails before it leaves the output unset.
-    if options.json_output is not None and identical:
-        with options.json_output.open("a", encoding="utf-8") as handle:
-            handle.write("identical=true\n")
     return 0
+
+
+def unit_keying(options: argparse.Namespace, root: Path, suite_list: SuiteList,
+                digests: dict[str, str] | None) -> Callable[..., list[KeyedUnit]]:
+    """The function that keys the running units of a selection (``reuse_units``) in the checkout's ``HEAD``, with the
+    runner labels, setup versions and calling workflow of the options and the shared CI ``digests``, or others when it
+    gets them."""
+    import reuse
+
+    labels, versions = _pairs(options.runner_label, "--runner-label"), _pairs(options.setup_version, "--setup-version")
+    if suite_list.setups is not None or suite_list.jobs:
+        # The suite list states its jobs and setups as data: the key holds each job and each setup as stated, with
+        # the version of its tool.
+        tools = tool_versions(suite_list, root)
+        labels = {name: json.dumps(suite_list.job(name), sort_keys=True) for name in OPERATING_SYSTEMS} | labels
+        versions = {setup.name: json.dumps(setup.entry() | {"installed": tools.get(setup.tool or "")}, sort_keys=True)
+                    for setup in suite_list.setups or ()} | versions
+    # A pinned tool counts with what its pin holds: a passed result with another version or asset is not reused.
+    versions = {tool.name: tool.pin for tool in suite_list.pinned} | versions
+    tree = reuse.Tree(reuse.tree_entries(root), matches)
+    parts = tested_parts(options, root, tree.files, suite_list)
+    return lambda chosen, under=digests: reuse_units(chosen, suite_list, tree, versions, labels, under, parts=parts)
 
 
 def selection_between(options: argparse.Namespace, root: Path, tracked, suite_list: SuiteList, base: str, head: str,
@@ -1471,7 +1438,7 @@ def selected_on(options: argparse.Namespace, root: Path, tracked, suite_list: Su
             definition = ci_definition.ci_definition(root, workflow_path(options.workflow), list_path(options, root), tracked)
         except ci_definition.WorkflowReadError as error:
             if "unsupported suite-selection condition" in str(error):
-                return every_suite(suite_list, f"every suite runs: {error}")
+                return every_suite(suite_list, Cause(UNREADABLE_WORKFLOW, why=str(error)))
             raise SuiteListError(f"the CI definition could not be read: {error}") from error
         workflow = definition[0].pattern if definition else None
         if workflow is not None and workflow in changed and previous is not None:
@@ -1482,15 +1449,15 @@ def selected_on(options: argparse.Namespace, root: Path, tracked, suite_list: Su
                 try:
                     gate = ci_definition.changed_step_gate(before, after)
                 except ci_definition.WorkflowReadError as error:
-                    return every_suite(suite_list, f"every suite runs: {error}")
+                    return every_suite(suite_list, Cause(UNREADABLE_WORKFLOW, why=str(error)))
                 if gate is not None:
                     workflow_steps = (workflow, gate)
     previous_tracked = revision_files(root, previous) if previous is not None and changed is not None else None
     current_tracked = revision_files(root, head) if previous_tracked is not None else frozenset(tracked)
-    ignore = ignore_rules(root, head or "HEAD", current_tracked) if changed is not None else None
     if changed is not None and previous_tracked is None:
         # A list of changed files is compared with HEAD: an edited tracked .gitignore file is a change to it as well.
         changed = sorted(set(changed) | set(edited_ignore_files(root, current_tracked)))
+    ignore_causes = ignore_causes_of(root, changed, previous, head, previous_tracked, current_tracked) if changed is not None else []
     causes, started = unrecorded_changes(options, root, suite_list, changed, previous, head if previous_tracked is not None else None,
                                          previous_tracked, current_tracked)
     relative = list_path(options, root)
@@ -1498,7 +1465,7 @@ def selected_on(options: argparse.Namespace, root: Path, tracked, suite_list: Su
         root, relative, previous, head if previous_tracked is not None else None)
     selection = select(suite_list, [file for file in changed or () if file != relative] if estimates_only else changed, undetermined,
                        root=root, definition=definition, workflow_steps=workflow_steps, previous_tracked=previous_tracked,
-                       current_tracked=current_tracked, ignore=ignore, unrecorded_causes=causes, started=started)
+                       current_tracked=current_tracked, ignore_causes=ignore_causes, unrecorded_causes=causes, started=started)
     if estimates_only:
         # The suite list was left out of the path match, so no suite read it.
         selection = dataclasses.replace(selection, unread=tuple(file for file in changed or () if file in selection.unread or file == relative))
@@ -1547,43 +1514,46 @@ def list_path(options: argparse.Namespace, root: Path) -> str:
 
 def unrecorded_changes(options: argparse.Namespace, root: Path, suite_list: SuiteList, changed: list[str] | None,
                        previous: str | None, head: str | None, previous_tracked: frozenset[str] | None,
-                       current_tracked: frozenset[str]) -> tuple[dict[EntryFile, Cause], frozenset[str]]:
-    """The entry files whose unrecorded inputs the change alters, with their causes, and the language steps it starts.
+                       current_tracked: frozenset[str]) -> tuple[dict[EntryFile, list[Cause]], dict[str, list[Cause]]]:
+    """The entry files whose unrecorded inputs the change alters and the language steps it starts, each with its causes.
     The previous side is the commit the changed files are compared from, or for a list of changed files the checkout's
     ``HEAD``, compared with the working tree; without either nothing is compared."""
     import unrecorded
 
     if changed is None:
-        return {}, frozenset()
+        return {}, {}
     if previous is None:
         if commit_id(root, "HEAD") is None:
-            return {}, frozenset()
+            return {}, {}
         previous, previous_tracked = "HEAD", revision_files(root, "HEAD")
     before = unrecorded.Side(root, previous, previous_tracked if previous_tracked is not None else revision_files(root, previous))
     now = unrecorded.Side(root, head, current_tracked)
     relative = list_path(options, root)
-    causes: dict[EntryFile, Cause] = {}
+    causes: dict[EntryFile, list[Cause]] = {}
+
+    def add(found: dict[EntryFile, Cause]) -> None:
+        for entry_file, cause in found.items():
+            causes.setdefault(entry_file, []).append(cause)
+
     previous_list = suite_list
     if relative in changed:
         try:
             previous_list = resolve_entries(parse_suite_list(before.text(relative) or "", relative), set(before.tracked), relative)
         except SuiteListError:
             previous_list = SuiteList((), ())
-            causes = {unit.file: unrecorded.Cause(relative, f"`{relative}` could not be read at {previous}") for unit in unrecorded.entry_units(suite_list)}
-        for entry_file, reason in unrecorded.suite_list_changes(previous_list, suite_list, relative).items():
-            causes.setdefault(entry_file, unrecorded.Cause(relative, reason))
+            add({unit.file: Cause(CHANGED_FILE, relative, f"could not be read at {previous}") for unit in unrecorded.entry_units(suite_list)})
+        add({entry_file: Cause(CHANGED_FILE, relative, why) for entry_file, why in unrecorded.suite_list_changes(previous_list, suite_list).items()})
     # An entry file that the change adds as a tracked file runs, also when the suite list names it through a pattern
     # and so does not change itself.
-    for entry_file, cause in unrecorded.added_entry_files(suite_list, before.tracked, now.tracked).items():
-        causes.setdefault(entry_file, cause)
-    started: set[str] = set()
+    add(unrecorded.added_entry_files(suite_list, before.tracked, now.tracked))
+    started: dict[str, list[Cause]] = {}
     if options.workflow:
         workflow = calling_workflow(options)
         selected, started = unrecorded.changes(unrecorded.parts(before, workflow, unrecorded.entry_units(previous_list)),
                                                unrecorded.parts(now, workflow, unrecorded.entry_units(suite_list)), set(changed))
-        for entry_file, cause in selected.items():
-            causes.setdefault(entry_file, cause)
-    return causes, frozenset(started)
+        for entry_file, found in selected.items():
+            causes.setdefault(entry_file, []).extend(found)
+    return causes, started
 
 
 def calling_workflow(options: argparse.Namespace) -> str:
@@ -1600,76 +1570,61 @@ def tested_parts(options: argparse.Namespace, root: Path, tracked: frozenset[str
     return unrecorded.parts(unrecorded.Side(root, "HEAD", tracked), calling_workflow(options), unrecorded.entry_units(suite_list))
 
 
-def unit_decisions_document(suite_list: SuiteList, selection: Selection, reused: dict, identical: bool,
-                            shards: list, windows: str) -> dict:
-    """Per-unit run/reused/reason decisions and part summary for ``plan.py plan --unit-decisions``."""
+def unit_decisions_document(suite_list: SuiteList, selection: Selection, units: list[KeyedUnit], reused: ReusedPasses,
+                            shards: dict[str, list[dict]]) -> dict:
+    """The decision of the part ``suite-selection`` and of each unit, for ``plan.py plan --unit-decisions``: a row
+    (``causes.py``) per selected unit, with its reuse key and its duration estimate, and one per suite without a selected
+    unit. A running unit that a run passed with the same inputs of its own names that run and the shared CI digests that
+    moved since, in ``passed-under-other-digests``."""
     suites_by_name = {suite.name: suite for suite in suite_list.suites}
-    unit_map: dict[str, dict] = {}
-    for decision in selection.decisions:
-        suite = suites_by_name.get(decision.suite)
-        if decision.run and suite is not None and suite.entry_selection and decision.entries:
-            for entry in decision.entries:
-                unit_map[f"{decision.suite}:{entry}"] = {"run": True, "reason": decision.reason}
-        else:
-            row: dict = {"run": decision.run, "reason": decision.reason}
-            if not decision.run and (identical or "reuses the passed result" in decision.reason):
-                row["reused"] = True
-            unit_map[decision.suite] = row
-    jobs_planned = bool(shards) or bool(windows)
-    if jobs_planned:
-        parts = []
-        if shards:
-            parts.append(f"{len(shards)} Linux shard{'' if len(shards) == 1 else 's'}")
-        if windows:
-            parts.append("Windows")
-        reason = " and ".join(parts)
-        if reused:
-            count = len(reused)
-            reason += f"; {count} passed unit{'' if count == 1 else 's'} taken over"
-        document: dict = {"run": True, "reused": False, "reason": reason, "units": unit_map}
-        if shards:
-            document["shards"] = [{"shard": int(item["shard"]), "estimate": float(item["estimate"])} for item in shards]
-        return document
-    if identical:
-        reason = selection.decisions[0].reason if selection.decisions else "the tree equals a passed tested tree"
-        return {"run": False, "reused": True, "reason": reason, "units": unit_map}
-    if reused:
-        count = len(reused)
-        return {"run": False, "reused": True, "reason": f"{count} passed unit{'' if count == 1 else 's'} taken over", "units": unit_map}
-    return {"run": False, "reused": False, "reason": "no suites selected", "units": unit_map}
+    rows: dict[str, dict] = {}
+    for unit in units:
+        suite = suites_by_name[unit.decision.suite]
+        durations = dict(suite.entry_durations)
+        estimates = [durations.get(entry) for entry in unit.entries]
+        row: dict = {"run": unit.key not in reused.taken_over, "causes": documents(merged(*(unit.decision.causes[entry] for entry in unit.entries))),
+                     "key": unit.key, "estimate": round(sum(estimates), 3) if None not in estimates else None}
+        if unit.key in reused.taken_over:
+            row |= {"reused": True, "reused-run": reused.taken_over[unit.key]}
+        elif unit.key in reused.other_digests:
+            row["passed-under-other-digests"] = reused.other_digests[unit.key].document()
+        rows[f"{suite.name}:{unit.entries[0]}" if suite.entry_selection else suite.name] = row
+    rows |= {decision.suite: {"run": False, "reason": decision.reason} for decision in selection.decisions if not decision.causes}
+    taken_over = len(reused.taken_over)
+    passes = [f"{taken_over} passed unit{'' if taken_over == 1 else 's'} taken over"] if taken_over else []
+    planned = shards_text(shards)
+    document: dict = {"run": bool(planned), "reused": bool(taken_over) and not planned,
+                      "reason": "; ".join([planned, *passes] if planned else passes) or "no suites selected", "units": rows}
+    for system, name in (("linux", "shards"), ("windows", "windows")):
+        if shards[system]:
+            document[name] = [{"shard": shard["shard"], "estimate": float(shard["estimate"]),
+                               "entries": [{"suite": item["suite"], "entry": item["entry"]} for item in shard["entries"]]} for shard in shards[system]]
+    return document
 
 
 def write_selection(options: argparse.Namespace, suite_list: SuiteList, selection: Selection, changed: list[str] | None,
                     full: bool = False, steps: dict[str, str] | None = None,
-                    planned: tuple[list[dict] | None, str | None, list[tuple[int, str]] | None] | None = None) -> int:
+                    planned: PlannedShards | None = None) -> int:
     sys.stdout.write(text_report(selection, changed))
     if options.github_output is not None:
         with options.github_output.open("a", encoding="utf-8") as handle:
             handle.write(github_outputs(selection, suite_list))
-    departures: list[tuple[int, str]] = []
+    departures: list[tuple[str, str]] = []
     if options.json_output is not None or options.summary is not None:
         effective_steps = steps if steps is not None else language_steps(options.language_step, selection, changed)
-        if planned is not None:
-            shards_doc, windows_doc, planned_departures = planned
-            departures = planned_departures or []
-        else:
-            assigned, departures = plan_linux_shards(selection, suite_list, effective_steps, full)
-            shards_doc = windows_doc = None
-            if options.json_output is not None:
-                tools = tool_versions(suite_list, options.root.resolve())
-                shards_doc = _shards_document(assigned, suite_list, effective_steps, full, tools)
-                windows_doc = windows_json(selection, suite_list, full, tools)
+        if planned is None:
+            planned = plan_shards(selection, suite_list, effective_steps, tool_versions(suite_list, options.root.resolve()), full)
+        departures = planned.departures
         report_shard_departures(departures)
         if options.json_output is not None:
-            assert shards_doc is not None and windows_doc is not None
             with options.json_output.open("a", encoding="utf-8") as handle:
                 handle.write(f"suites={suites_json(selection)}\n")
                 if any(suite.entry_selection for suite in suite_list.suites):
                     handle.write(f"entries={entries_json(selection, suite_list)}\n")
                 if options.language_step:
                     handle.write(f"language-steps={json.dumps(effective_steps, separators=(',', ':'))}\n")
-                handle.write(f"shards={json.dumps(shards_doc, separators=(',', ':'))}\n")
-                handle.write(f"windows={windows_doc}\n")
+                handle.write(f"shards={json.dumps(planned.documents['linux'], separators=(',', ':'))}\n")
+                handle.write(f"windows={json.dumps(planned.documents['windows'], separators=(',', ':'))}\n")
                 handle.write(f"jobs={json.dumps({name: suite_list.job(name) for name in OPERATING_SYSTEMS}, separators=(',', ':'))}\n")
     if options.summary is not None:
         with options.summary.open("a", encoding="utf-8") as handle:
@@ -1678,42 +1633,57 @@ def write_selection(options: argparse.Namespace, suite_list: SuiteList, selectio
 
 
 def run_lookup(options: argparse.Namespace) -> int:
+    import landing_lookup
     import reuse
 
-    found = reuse.lookup(options.root.resolve(), reuse.environment_api(), Path(workflow_path(options.workflow)).name, options.sha,
-                         options.before, options.run_attempt, options.default_record)
+    api = landing_lookup.environment_api()
+    found = landing_lookup.lookup(options.root.resolve(), api, Path(workflow_path(options.workflow)).name, options.branch,
+                                  options.sha, options.run_id, options.before, options.run_attempt)
     options.output.parent.mkdir(parents=True, exist_ok=True)
     options.output.write_text(json.dumps(found.document(), indent=2) + "\n", encoding="utf-8")
-    if found.fallback:
-        print(reuse.fallback_notice(found.fallback, found.reason))
-    print(f"{found.case}: {found.reason}")
+    for reason, detail in found.fallbacks.items():
+        print(reuse.fallback_notice(reason, detail))
+    print(f"{found.case}: {found.reason}; {landing_lookup.last_passed_text(found)}")
+    if options.pull_request_record is not None:
+        print(landing_lookup.download_pull_request_record(api, found, options.pull_request_record))
     if options.summary is not None:
         with options.summary.open("a", encoding="utf-8") as handle:
-            handle.write(reuse.lookup_markdown(found))
+            handle.write(landing_lookup.lookup_markdown(found))
     return 0
 
 
 def run_write_tested_state(options: argparse.Namespace) -> int:
-    import reuse
+    import landing_lookup
 
-    digests = reuse.parse_digests(options.digests) if options.digests else None
+    digests = landing_lookup.parse_digests(options.digests) if options.digests else None
     if options.digests and digests is None:
         raise SuiteListError("--digests must be a non-empty JSON object from digest name to 64-character hex SHA-256")
     try:
-        state = reuse.write_tested_state(options.root.resolve(), options.pull_request, options.run_id, options.run_attempt, digests, options.output)
-    except reuse.RecordError as error:
+        state = landing_lookup.write_tested_state(options.root.resolve(), options.pull_request, options.run_id, options.run_attempt, digests, options.output)
+    except landing_lookup.RecordError as error:
         raise SuiteListError(str(error)) from error
     print(f"Wrote tested state for pull request #{state['pull_request']} merge {state['tested_merge']}.")
     return 0
 
 
 def run_shared_lookup(options: argparse.Namespace) -> int:
+    import landing_lookup
     import reuse
 
-    digests = reuse.parse_digests(options.digests)
+    digests = landing_lookup.parse_digests(options.digests)
     if digests is None:
         raise SuiteListError("--digests must be a non-empty JSON object from digest name to 64-character hex SHA-256")
-    found = reuse.shared_lookup(digests, options.default_record)
+    if options.lookup is None:
+        found = landing_lookup.shared_lookup(digests, reuse.read_default_record(options.default_record))
+    else:
+        with record_errors():
+            landing = landing_lookup.read_lookup(options.lookup)
+        found = landing_lookup.shared_lookup(digests, reuse.read_default_record(options.default_record), landing, landing_lookup.environment_api())
+        if options.pull_request_record is not None:
+            with record_errors():
+                tree = reuse.tree_id(options.root.resolve(), landing.head)
+            record, fallback, _ = reuse.read_pr_record_safe(options.pull_request_record, landing)
+            found = dataclasses.replace(found, passed_on_tree=record.named_passes(tree, digests) if record is not None else {}, record_fallback=fallback)
     options.output.parent.mkdir(parents=True, exist_ok=True)
     options.output.write_text(json.dumps(found.document(), indent=2) + "\n", encoding="utf-8")
     for line in found.log:
@@ -1723,7 +1693,7 @@ def run_shared_lookup(options: argparse.Namespace) -> int:
     print(f"{'moved' if found.moved else 'unchanged'}: {found.reason}")
     if options.summary is not None:
         with options.summary.open("a", encoding="utf-8") as handle:
-            handle.write(reuse.shared_markdown(found))
+            handle.write(landing_lookup.shared_markdown(found))
     return 0
 
 
@@ -1778,27 +1748,17 @@ def run_store(options: argparse.Namespace) -> int:
     try:
         needs = parse_needs(options.needs.read_text(encoding="utf-8"))
         passed, with_additions = reuse.read_passed(options.passed)
+        checks = reuse.read_checks(options.checks)
+        for option, value in (("--commit", options.commit), ("--tree", options.tree)):
+            if not FULL_COMMIT_ID.fullmatch(value):
+                raise SuiteListError(f"store requires {option} as a 40-character lowercase hex SHA")
+        digests = reuse.parse_digests(options.digests) if options.digests else None
+        if options.digests and digests is None:
+            raise SuiteListError("--digests must be a non-empty JSON object from digest name to 64-character hex SHA-256")
+        tested = (options.run_id, options.commit, options.tree, digests, options.selection_job)
         if options.default_branch:
-            if not FULL_COMMIT_ID.fullmatch(options.commit):
-                raise SuiteListError("--default-branch requires --commit as a 40-character lowercase hex SHA")
-            if not FULL_COMMIT_ID.fullmatch(options.tree):
-                raise SuiteListError("--default-branch requires --tree as a 40-character lowercase hex SHA")
-            digests = reuse.parse_digests(options.digests) if options.digests else None
-            if options.digests and digests is None:
-                raise SuiteListError("--digests must be a non-empty JSON object from digest name to 64-character hex SHA-256")
-            default_record = reuse.store_default_branch(needs, passed, options.run_id, options.commit, options.tree, digests, options.selection_job)
-            if default_record is None:
-                print("Nothing to store: the default-branch run did not pass or was cancelled.")
-                stored = False
-            else:
-                options.output.parent.mkdir(parents=True, exist_ok=True)
-                options.output.write_text(json.dumps(default_record.document(), indent=2, sort_keys=True) + "\n", encoding="utf-8")
-                print(f"Stored default-branch record for {default_record.commit} with {len(default_record.passed)} passed result{'' if len(default_record.passed) == 1 else 's'}.")
-                stored = True
-            if options.github_output is not None:
-                with options.github_output.open("a", encoding="utf-8") as handle:
-                    handle.write(f"stored={'true' if stored else 'false'}\n")
-            return 0
+            return write_record(options, reuse.store_default_branch(needs, passed, *tested, checks=checks),
+                                "the default-branch run did not pass or was cancelled", options.output)
         applied, named = None, set()
         units, _ = reuse.selection_outputs(needs, options.selection_job)
         reused_units = reuse.reused_unit_outputs(needs, options.selection_job)
@@ -1808,15 +1768,43 @@ def run_store(options: argparse.Namespace) -> int:
         # A marked entry file whose additions no downloaded document names, as after a failed upload of its job's
         # additions, would be keyed under lists without them: it counts as not passed.
         with_additions &= named
-        record = reuse.store(needs, passed, options.run_id, options.selection_job, with_additions=with_additions, applied=applied)
+        record = reuse.store(needs, passed, *tested, checks=checks, with_additions=with_additions, applied=applied)
     except reuse.RecordError as error:
         raise SuiteListError(str(error)) from error
+    return write_record(options, record, "the selection did not succeed", options.output)
+
+
+def run_store_recording(options: argparse.Namespace) -> int:
+    import reuse
+    from ignore_change import ignore_state
+
+    root = options.root.resolve()
+    digests = reuse.parse_digests(options.digests)
+    if digests is None:
+        raise SuiteListError("--digests must be a non-empty JSON object from digest name to 64-character hex SHA-256")
+    suite_list = resolve_entries(load_suite_list(options.suites), tracked_files(root), str(options.suites))
+    suite_list = with_pinned_tools(suite_list, options.pinned_tool, options.pins, str(options.suites), root=root)
+    with record_errors():
+        record, _, problem = reuse.read_default_record(options.record)
+        if record is not None:
+            units = unit_keying(options, root, suite_list, digests)(every_suite(suite_list))
+            rules = ignore_state(root, "HEAD", revision_files(root, "HEAD"))
+            added = reuse.add_recording(record, units, reuse.read_recording(options.recording), options.run_id, rules)
+            print(f"The full recording adds {added} of {len(units)} units to the record.")
+            if not added:
+                record, problem = None, "no unit that the record lacks passed with a clean recording check"
+    return write_record(options, record, problem, options.record)
+
+
+def write_record(options: argparse.Namespace, record, problem: str, output: Path) -> int:
+    """Write the record to ``output``, or say with ``problem`` why there is none, and output whether it is stored."""
     if record is None:
-        print("Nothing to store: the selection did not succeed or the run was cancelled.")
+        print(f"Nothing to store: {problem}.")
     else:
-        options.output.parent.mkdir(parents=True, exist_ok=True)
-        options.output.write_text(json.dumps({"passed": record}, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-        print(f"Stored {len(record)} passed result{'' if len(record) == 1 else 's'}.")
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text(json.dumps(record.document(), indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        count = len(record.passed) + len(record.passed_on_tree)
+        print(f"Stored {count} passed result{'' if count == 1 else 's'} of {record.commit}.")
     if options.github_output is not None:
         with options.github_output.open("a", encoding="utf-8") as handle:
             handle.write(f"stored={'true' if record is not None else 'false'}\n")
@@ -1863,6 +1851,8 @@ def main(argv: list[str] | None = None) -> int:
             return run_write_tested_state(options)
         if options.command == "shared-lookup":
             return run_shared_lookup(options)
+        if options.command == "store-recording":
+            return run_store_recording(options)
         if options.command == "check-dispatch":
             return run_check_dispatch(options)
         return run_store(options)

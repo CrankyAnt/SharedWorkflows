@@ -9,8 +9,10 @@ import json
 import re
 import sys
 import unittest
+from pathlib import Path
 
-from tests.ci_policy_support import REPOSITORY_ROOT, ci_definition, condition_holds, expression_value, flow_items, read_workflow, tracked_files
+from tests.ci_policy_support import (HYGIENE_CHECKS, REPOSITORY_ROOT, ci_definition, condition_holds, expression_value, flow_items,
+                                     hygiene_check_steps, read_workflow, tracked_files)
 
 WORKFLOWS = REPOSITORY_ROOT / ".github" / "workflows"
 PIPELINE = WORKFLOWS / "pipeline.yml"
@@ -22,7 +24,7 @@ PLAN, WAIT, VERDICT = "plan", "wait-for-code", "verdict"
 # The part that runs inside plan (no separate job of its own) and the jobs that follow it.
 SUITE_SELECTION = "suite-selection"
 IN_PLAN = frozenset({SUITE_SELECTION})
-FOLLOWING = {SUITE_SELECTION: ["suite-selection-jobs", "suite-selection-results"]}
+FOLLOWING = {SUITE_SELECTION: ["suite-selection-jobs"]}
 # The one reusable workflow that a job of the pipeline calls, with that job: the suite jobs, which the full recording of
 # the automation workflow runs as well.
 CALLED = {"suite-selection-jobs": "$/.github/workflows/suite-jobs.yml"}
@@ -136,9 +138,9 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual({"contents": "read"}, verdict["permissions"])
 
     def test_every_job_of_the_pipeline_has_a_time_limit_from_the_plan(self) -> None:
-        plan_timeout = self.jobs[PLAN].get("timeout-minutes")
-        self.assertIsNotNone(plan_timeout, "plan must declare timeout-minutes")
-        self.assertGreater(int(str(plan_timeout)), 0)
+        limits = json.loads((REPOSITORY_ROOT / "actions" / "pipeline" / "timeouts.json").read_text(encoding="utf-8"))
+        self.assertEqual(str(limits[PLAN]), self.jobs[PLAN]["timeout-minutes"], "the wait for code counts on the limit of plan")
+        self.assertGreaterEqual(limits[PLAN], limits[HYGIENE], "plan can run the hygiene checks, with a scan of the whole history")
         for name, job in self.jobs.items():
             if name == PLAN:
                 continue
@@ -161,7 +163,7 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual("${{ !cancelled() && github.event_name == 'pull_request' && github.event.action == 'edited' && "
                          "(needs.plan.outputs.plan == '' || fromJSON(needs.plan.outputs.plan)['wait-for-code']) }}", wait["if"])
         self.assertEqual("ubuntu-26.04", wait["runs-on"])
-        self.assertEqual("${{ fromJSON(needs.plan.outputs.plan || '{}').timeouts['wait-for-code'] || 40 }}", wait["timeout-minutes"])
+        self.assertEqual("${{ fromJSON(needs.plan.outputs.plan || '{}').timeouts['wait-for-code'] || 45 }}", wait["timeout-minutes"])
         self.assertEqual("${{ fromJSON(needs.plan.outputs.plan || '{}').timeouts['verdict'] || 5 }}", self.jobs[VERDICT]["timeout-minutes"])
         self.assertNotIn(WAIT, needed(self.jobs[HYGIENE]))
         self.assertIn(WAIT, needed(self.jobs[VERDICT]))
@@ -174,12 +176,9 @@ class PipelineTests(unittest.TestCase):
         self.assertIn("--commits", plan_steps["references"]["run"])
         self.assertIn("github.event.action != 'edited'", plan_steps["references"]["if"])
         self.assertIn("github.event.action != 'edited'", plan_steps["pr-references"]["if"])
-        hygiene = self.jobs[HYGIENE]
-        hygiene_steps = {step.get("id"): step for step in hygiene["steps"]}
+        hygiene_steps = {step["id"]: step for step in hygiene_check_steps()}
         self.assertIn("--pull-request-text", hygiene_steps["pr-references"]["run"])
         self.assertIn("github.event.action == 'edited'", hygiene_steps["pr-references"]["if"])
-        self.assertEqual("${{ steps.pr-references.outcome }}", hygiene["outputs"]["references"])
-        self.assertEqual("${{ steps.title.outcome }}", hygiene["outputs"]["title"])
 
     def test_the_plan_gives_its_plan_as_its_output_and_runs_one_checkout_one_push_lookup_one_shared_lookup_and_light_hygiene(self) -> None:
         plan = self.jobs[PLAN]
@@ -200,24 +199,47 @@ class PipelineTests(unittest.TestCase):
             self.assertIn(light, plan_step_names, f"light hygiene check {light!r} runs in plan")
         ordered_names = [step_key(step) for step in plan["steps"]]
         self.assertLess(ordered_names.index("Take the shared CI digests"), ordered_names.index("Decide which checks the changed files can affect"))
-        self.assertLess(ordered_names.index("Look up the shared CI digests from the default-branch record"),
+        self.assertLess(ordered_names.index("Look up the shared CI digests of the default branch"),
                         ordered_names.index("Decide which checks the changed files can affect"))
         changes_step = next(step for step in plan["steps"] if step.get("id") == "changes")
         self.assertIn('--shared-lookup "$RUNNER_TEMP/shared-lookup.json"', changes_step["run"])
 
-    def test_repository_hygiene_runs_whenever_the_plan_wrote_its_plan_and_runs_only_tool_installing_checks(self) -> None:
-        hygiene = self.jobs[HYGIENE]
+    def test_the_hygiene_checks_run_from_one_definition_in_the_job_that_the_written_plan_names(self) -> None:
+        hygiene, plan_steps = self.jobs[HYGIENE], self.jobs[PLAN]["steps"]
         self.assertEqual([PLAN], needed(hygiene))
-        self.assertEqual(f"${{{{ {PLAN_WRITTEN} && fromJSON(needs.plan.outputs.plan).parts['repository-hygiene'].run }}}}", hygiene["if"])
         self.assertNotIn("concurrency", hygiene)
-        hygiene_text = json.dumps(hygiene)
+        self.assertEqual(["actions/checkout", "Run the hygiene checks"], [step_key(step) for step in hygiene["steps"]])
+        own, inside = hygiene["steps"][-1], plan_steps[-1]
+        for step in (own, inside):
+            self.assertEqual(("hygiene-checks", "$/actions/hygiene-checks"), (step["id"], step["uses"]))
+        self.assertEqual("0", hygiene["steps"][0]["with"]["fetch-depth"], "a scan of the whole history needs it")
+        inputs = read_workflow(HYGIENE_CHECKS)[1]["inputs"]
+        self.assertEqual([set(inputs)] * 2, [set(own["with"]), set(inside["with"])])
+        # Each input has the same source: in the hygiene job the plan job's output that holds the step output read in plan.
+        outputs = self.jobs[PLAN]["outputs"]
+        for name, value in own["with"].items():
+            with self.subTest(input=name):
+                self.assertEqual(inside["with"][name], re.sub(r"needs\.plan\.outputs\.([\w-]+)", lambda found: outputs[found[1]][4:-3], value))
+        for place, starts in ((PLAN, (True, False)), (HYGIENE, (False, True))):
+            with self.subTest(place=place):
+                context = {"needs": {"plan": {"outputs": {"plan": "written"}}}, "steps": {"plan": {"outcome": "success"}},
+                           "document": {"parts": {HYGIENE: {"run": True, "job": place}}}}
+                conditions = [re.sub(r"fromJSON\([\w.]+\)\.parts\['([\w-]+)'\]", r"document.parts.\1", str(holder["if"])[4:-3]).replace("!cancelled() && ", "")
+                              for holder in (inside, hygiene)]
+                self.assertEqual(starts, tuple(bool(expression_value(condition, context)) for condition in conditions))
+        self.assertTrue(str(inside["if"]).startswith("${{ !cancelled() && steps.plan.outcome == 'success' && "))
+        self.assertTrue(str(hygiene["if"]).startswith(f"${{{{ {PLAN_WRITTEN} && "))
+        names = [step_key(step) for step in plan_steps]
+        self.assertLess(names.index("Upload the pipeline plan"), names.index("Run the hygiene checks"), "a hygiene failure costs no plan")
+        self.assertEqual("${{ steps.hygiene-checks.outcome }}", outputs["hygiene-result"])
+        hygiene_text = json.dumps([hygiene, hygiene_check_steps()])
         self.assertNotIn("suite_selection.py", hygiene_text, "repository-hygiene runs neither check-dispatch nor push lookup")
         self.assertNotIn("hygiene.py\" changes", hygiene_text, "repository-hygiene reuses hygiene change detection from plan")
         self.assertNotIn("consumer_checks.py", hygiene_text, "light consumer checks run in plan")
 
     def test_every_other_part_runs_on_the_plan_s_decision_without_per_part_concurrency(self) -> None:
         for name in self.parts:
-            if name not in IN_PLAN:
+            if name not in IN_PLAN and name != HYGIENE:
                 with self.subTest(part=name):
                     self.assertEqual([], part_job_problems(name, self.jobs[name]))
 
@@ -239,7 +261,7 @@ class PipelineTests(unittest.TestCase):
         context = {
             "github": {"event_name": "pull_request"},
             "needs": {"plan": {"result": "failure", "outputs": {
-                "plan": "written", "selection": "success", "shards": "[1]", "windows": "",
+                "plan": "written", "selection": "success", "shards": "[1]", "windows": "[]",
                 "units": '{"a":{}}', "reused": "", "light-links": "failure",
             }}},
         }
@@ -282,17 +304,6 @@ class PipelineTests(unittest.TestCase):
             with self.subTest(step=name):
                 self.assertIn("steps.plan.outcome == 'success'", str(by_name[name].get("if", "")))
 
-    def test_suite_selection_results_downloads_entry_times_and_checks_out_only_when_additions_were_reported(self) -> None:
-        steps = self.jobs["suite-selection-results"]["steps"]
-        by_name = {step.get("id") or step.get("name") or step.get("uses"): step for step in steps}
-        self.assertEqual("recording-additions-*", by_name["Download the additions of the run"]["with"]["pattern"])
-        entry_times = by_name["Download the entry times of the run"]
-        self.assertEqual("steps.additions.outputs.found == 'true'", entry_times["if"])
-        self.assertEqual("recording-entry-times-*", entry_times["with"]["pattern"])
-        self.assertEqual("${{ runner.temp }}/suite-results/additions/entry-times", entry_times["with"]["path"])
-        checkout = next(step for step in steps if str(step.get("uses", "")).startswith("actions/checkout@"))
-        self.assertEqual("steps.additions.outputs.found == 'true'", checkout["if"])
-
     def test_the_plan_gives_the_outcome_of_each_light_check_to_the_verdict(self) -> None:
         outputs = self.jobs[PLAN]["outputs"]
         steps = {step.get("id"): step_key(step) for step in self.jobs[PLAN]["steps"] if step.get("id")}
@@ -308,17 +319,17 @@ class PipelineTests(unittest.TestCase):
 
     def test_repository_hygiene_has_read_rights_only_and_keeps_no_checkout_credentials(self) -> None:
         self.assertEqual({"contents": "read", "pull-requests": "read"}, self.jobs[HYGIENE]["permissions"])
-        checkouts = re.findall(r"- uses: actions/checkout@[0-9a-f]{40} # v[\d.]+\n        with:\n((?:          .*\n)+)", self.text)
-        self.assertEqual(self.text.count("actions/checkout@"), len(checkouts), "every checkout of the pipeline states its options")
+        checkouts = [step for job in self.jobs.values() for step in job.get("steps", ()) if str(step.get("uses", "")).startswith("actions/checkout@")]
         self.assertGreaterEqual(len(checkouts), 2)
-        for options in checkouts:
-            self.assertIn("persist-credentials: false", options)
+        for step in checkouts:
+            self.assertEqual("false", str(step["with"]["persist-credentials"]).lower())
 
     def test_repository_hygiene_takes_the_gitleaks_files_by_their_fixed_names_and_offers_no_other_choice(self) -> None:
-        self.assertIn('if [ -f .gitleaks.toml ]; then config=".gitleaks.toml"; fi', self.text)
-        self.assertIn('if [ -f .gitleaks-baseline.json ]; then baseline=".gitleaks-baseline.json"; fi', self.text)
-        self.assertIn('hygiene.py" gitleaks "$@" --tools "$HYGIENE_TOOLS" --config "$config" --baseline "$baseline"', self.text)
-        self.assertIn('hygiene.py" zizmor --tools "$HYGIENE_TOOLS" --persona ""', self.text)
+        text = HYGIENE_CHECKS.read_text(encoding="utf-8")
+        self.assertIn('if [ -f .gitleaks.toml ]; then config=".gitleaks.toml"; fi', text)
+        self.assertIn('if [ -f .gitleaks-baseline.json ]; then baseline=".gitleaks-baseline.json"; fi', text)
+        self.assertIn('hygiene.py" gitleaks "$@" --tools "$HYGIENE_TOOLS" --config "$config" --baseline "$baseline"', text)
+        self.assertIn('hygiene.py" zizmor --tools "$HYGIENE_TOOLS" --persona ""', text)
 
     def test_the_coverage_and_link_checks_take_their_exclusions_from_the_configuration_file_and_a_change_to_one_starts_its_check(self) -> None:
         steps = {step.get("id"): step for step in self.jobs[PLAN]["steps"]}
@@ -336,9 +347,9 @@ class PipelineTests(unittest.TestCase):
         self.assertIn('--markdown-definition ".github/ci-config.yml#value:parts.repository-hygiene.link-exclude"', changes)
 
     def test_the_title_check_reads_the_current_title_and_not_the_one_of_the_event(self) -> None:
-        self.assertNotIn("github.event.pull_request.title", self.text)
-        self.assertIn('title="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq .title)"', self.text)
-        step = next(step for step in self.jobs[HYGIENE]["steps"] if step.get("id") == "title")
+        self.assertNotIn("github.event.pull_request.title", self.text + HYGIENE_CHECKS.read_text(encoding="utf-8"))
+        step = next(step for step in hygiene_check_steps() if step["id"] == "title")
+        self.assertIn('title="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq .title)"', step["run"])
         self.assertIn("set -euo pipefail", step["run"], "a title that cannot be read fails the check")
         self.assertEqual("${{ github.token }}", step["env"]["GITHUB_TOKEN"])
 
@@ -503,12 +514,21 @@ class OtherWorkflowTests(unittest.TestCase):
 
 
 class HygieneStepTests(unittest.TestCase):
-    """The pipeline's hygiene checks (light checks in ``plan``, tool-installing checks in ``repository-hygiene``)."""
+    """The pipeline's hygiene checks: the light checks in ``plan`` and the shared steps of the checks that install a tool."""
 
     def setUp(self) -> None:
-        jobs = read_workflow(PIPELINE)[1]["jobs"]
-        self.plan_steps = jobs[PLAN]["steps"]
-        self.hygiene_steps = jobs[HYGIENE]["steps"]
+        self.plan_steps = read_workflow(PIPELINE)[1]["jobs"][PLAN]["steps"]
+        self.hygiene_steps = hygiene_check_steps()
+
+    def test_every_shared_hygiene_step_reports_its_outcome_by_its_id_and_runs_after_a_failed_one(self) -> None:
+        self.assertEqual("${{ toJSON(steps) }}", read_workflow(HYGIENE_CHECKS)[1]["outputs"]["steps"]["value"])
+        ids = [step.get("id") for step in self.hygiene_steps]
+        self.assertNotIn(None, ids, "the steps context holds only a step with an id")
+        self.assertEqual(len(ids), len(set(ids)))
+        for step in self.hygiene_steps[1:]:
+            with self.subTest(step=step["id"]):
+                self.assertTrue(step["if"].startswith("${{ !cancelled() && "), step["if"])
+                self.assertNotIn("continue-on-error", step)
 
     def test_the_consumer_checks_run_in_plan_and_read_github_with_the_job_s_token(self) -> None:
         checks = [step for step in self.plan_steps if "consumer_checks.py" in str(step.get("run", ""))]
@@ -527,7 +547,7 @@ class HygieneStepTests(unittest.TestCase):
         self.assertEqual("0", checkout["with"]["fetch-depth"], "the pull request base must be available for comparison")
 
     def test_each_hygiene_tool_install_gates_only_its_own_check_so_other_checks_still_run(self) -> None:
-        by_id = {step.get("id"): step for step in self.hygiene_steps if step.get("id")}
+        by_id = {step["id"]: step for step in self.hygiene_steps}
         for check in ("actionlint", "zizmor", "reuse", "gitleaks"):
             install_id = f"install-{check}"
             self.assertIn(install_id, by_id)
@@ -603,6 +623,15 @@ class DispatchTests(unittest.TestCase):
 
 # The shared workflows whose run blocks reach this repository's files only through a part folder that a `$/` step loaded.
 CONSUMER_PATH_WORKFLOWS = ("pipeline.yml",)
+
+
+def hygiene_checks_job(text: str) -> dict:
+    """The shared hygiene checks as a workflow of one job, whose first step finds the part folders as a `$/` step does."""
+    text = text.replace("steps.resources.outputs.conventions-path", "steps.resources.outputs.path")
+    first, *steps = ci_definition().read_yaml(text, str(HYGIENE_CHECKS))["runs"]["steps"]
+    return {"jobs": {HYGIENE: {"steps": [{"id": first["id"], "uses": "$/actions/repository-hygiene"}, *steps]}}}
+
+
 # The one stated exception: the definition options of `hygiene.py changes` name a definition by its path and selector,
 # which the program looks up in the checkout's history; they name no file of this repository to read.
 DEFINITION_OPTIONS = ("--definition", "--packages-definition", "--markdown-definition")
@@ -693,6 +722,7 @@ class ConsumerPathTests(unittest.TestCase):
         for name in CONSUMER_PATH_WORKFLOWS:
             with self.subTest(workflow=name):
                 self.assertEqual([], self.problems(name, read_workflow(WORKFLOWS / name)[1]))
+        self.assertEqual([], self.problems("the hygiene checks", hygiene_checks_job(HYGIENE_CHECKS.read_text(encoding="utf-8"))))
 
     def test_a_path_of_this_repository_given_through_the_working_directory_is_named_with_its_workflow(self) -> None:
         install = '--pins "$RESOURCE_PATH/pins.json" --platform linux-x64 --print-cache-key'
@@ -700,9 +730,9 @@ class ConsumerPathTests(unittest.TestCase):
                                   ('--pins "$GITHUB_WORKSPACE/actions/repository-hygiene/pins.json"', "$GITHUB_WORKSPACE/actions/repository-hygiene/pins.json"),
                                   ("--pins pins.json", "pins.json")):
             with self.subTest(replacement=replacement):
-                text = PIPELINE.read_text(encoding="utf-8")
+                text = HYGIENE_CHECKS.read_text(encoding="utf-8")
                 self.assertIn(install, text)
-                workflow = ci_definition().read_yaml(text.replace(install, replacement + " --platform linux-x64 --print-cache-key", 1), str(PIPELINE))
+                workflow = hygiene_checks_job(text.replace(install, replacement + " --platform linux-x64 --print-cache-key", 1))
                 problems = self.problems("pipeline.yml", workflow)
                 self.assertEqual(1, len(problems), problems)
                 self.assertTrue(problems[0].startswith("pipeline.yml: job repository-hygiene, step Compute the hygiene tools cache key"), problems[0])
@@ -766,10 +796,14 @@ class PartDigestCoverageTests(unittest.TestCase):
 
     def setUp(self) -> None:
         self.plan = load_module("ci_policy_plan", "actions/pipeline/plan.py")
-        self.promote = load_module("ci_policy_promote_v1", "actions/repository-hygiene/promote_v1.py")
+        self.digests = load_module("ci_policy_digests", "actions/recording/digests.py")
         self.jobs = read_workflow(PIPELINE)[1]["jobs"]
         pins = json.loads((REPOSITORY_ROOT / "actions/repository-hygiene/pins.json").read_text(encoding="utf-8"))
         self.pinned_tools = {"node", *pins["tools"], *pins["python"]}
+
+    @staticmethod
+    def repository_path(path: Path) -> str:
+        return path.relative_to(REPOSITORY_ROOT).as_posix()
 
     def uncovered(self, jobs: dict) -> dict[str, set[str]]:
         """Per part, the folders its job loads that no digest the plan names for it covers."""
@@ -779,11 +813,11 @@ class PartDigestCoverageTests(unittest.TestCase):
             for digest in digests:
                 kind, _, name = digest.partition(":")
                 if kind == "part":
-                    covered.update(self.promote.PART_DIGEST_FOLDERS[name])
-                    covered.update(path.removesuffix("/action.yml") for path in self.promote.PART_DIGEST_FILES.get(name, ())
-                                   if path.endswith("/action.yml"))
+                    covered.update(self.repository_path(folder) for folder in self.digests.PART_DIGEST_FOLDERS[name])
+                    covered.update(self.repository_path(path.parent) for path in self.digests.PART_DIGEST_FILES.get(name, ())
+                                   if path.name == "action.yml")
                 elif kind == "language":
-                    covered.add(self.promote.LANGUAGE_STEP_FOLDERS[name])
+                    covered.add(self.repository_path(self.digests.LANGUAGE_STEP_FOLDERS[name]))
                 elif kind == "tool":
                     self.assertIn(name, self.pinned_tools)
                 else:

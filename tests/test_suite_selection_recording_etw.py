@@ -260,19 +260,21 @@ class ConsumerStopTests(unittest.TestCase):
         """Run check in this process with ``wait`` seconds in place of the consumer's 60 s, and ``runs`` in place of
         the look at its process when given; return its exit status and standard error."""
         recording = load_recording()
+        etw = recording.platform_recording(etw=True)
         error = io.StringIO()
-        with mock.patch.object(recording, "ETW_WAIT_SECONDS", wait), contextlib.redirect_stderr(error), contextlib.ExitStack() as stack:
+        with mock.patch.object(etw, "ETW_WAIT_SECONDS", wait), contextlib.redirect_stderr(error), contextlib.ExitStack() as stack:
             if runs is not None:
-                stack.enter_context(mock.patch.object(recording, "consumer_runs", side_effect=runs))
+                stack.enter_context(mock.patch.object(etw, "consumer_runs", side_effect=runs))
             status = recording.main(["check", "--root", str(fixture.root), "--output", str(fixture.output),
                                      "--suites", str(fixture.root / "suites.json")])
         return status, error.getvalue()
 
     def test_a_consumer_that_still_runs_after_the_wait_fails_the_check_and_names_its_pid_and_log(self) -> None:
-        self.assertEqual(60, load_recording().ETW_WAIT_SECONDS)
+        etw = load_recording().platform_recording(etw=True)
+        self.assertEqual(60, etw.ETW_WAIT_SECONDS)
         # The test's own process stands in for a consumer that ignores the stop file.
         pid = os.getpid()
-        fixture = consumer_recording(self.addCleanup, "Session started\n", pid, load_recording().process_started(pid))
+        fixture = consumer_recording(self.addCleanup, "Session started\n", pid, etw.process_started(pid))
         began = time.monotonic()
         status, error = self.in_process_check(fixture, 0.5)
         self.assertGreaterEqual(time.monotonic() - began, 0.5)
@@ -291,13 +293,13 @@ class ConsumerStopTests(unittest.TestCase):
         self.assertIn(CRASH, error)
 
     def test_a_process_is_the_consumer_only_under_its_pid_with_its_start_time(self) -> None:
-        recording = load_recording()
-        started = recording.process_started(os.getpid())
+        etw = load_recording().platform_recording(etw=True)
+        started = etw.process_started(os.getpid())
         self.assertIsNotNone(started)
-        self.assertEqual(started, recording.process_started(os.getpid()))
-        self.assertIsNone(recording.process_started(exited_pid()))
-        self.assertTrue(recording.consumer_runs({"consumer": os.getpid(), "consumer_started": started}))
-        self.assertFalse(recording.consumer_runs({"consumer": os.getpid(), "consumer_started": started + 1}))
+        self.assertEqual(started, etw.process_started(os.getpid()))
+        self.assertIsNone(etw.process_started(exited_pid()))
+        self.assertTrue(etw.consumer_runs({"consumer": os.getpid(), "consumer_started": started}))
+        self.assertFalse(etw.consumer_runs({"consumer": os.getpid(), "consumer_started": started + 1}))
 
 
 class AttributionTests(unittest.TestCase):
@@ -478,7 +480,7 @@ class ToolchainProbeTests(unittest.TestCase):
         select = [sys.executable, str(SELECTION), "select", "--root", ".", "--suites", "suites.json", "--base", base, "--head", head]
         selected = subprocess.run(select, cwd=fixture.root, capture_output=True, text=True, encoding="utf-8", check=False)
         self.assertEqual(0, selected.returncode, selected.stderr)
-        self.assertIn("build: run (`tools/NuGet.Config` matches `any existence `tools/NuGet.Config``)", selected.stdout)
+        self.assertIn("build: run (`tools/NuGet.Config` matches the any existence `tools/NuGet.Config`)", selected.stdout)
         # The three MSBuild names that the suite list stated by hand before the rules leave it out.
         fixture.write_suites([suite("build", ["tests/build.py"], paths=["tests/build.py", "tools/consumer/App.csproj"], extra_existence_reads=[
             {"path": f"{directory}{name}", "kind": "any"} for directory in ("", "tools/", "tools/consumer/")
@@ -603,10 +605,10 @@ class UnreportedNodeTests(unittest.TestCase):
             return result.stdout
 
         added = selected(lambda: (fixture.root / "tests" / "js" / "lib" / "other.js").write_text("", encoding="utf-8"))
-        self.assertIn("a: run (`tests/js/lib/other.js` matches `directory membership `tests/js/lib`` of `tests/run.py`; entries: `tests/run.py`)",
+        self.assertIn("a: run (`tests/run.py`: `tests/js/lib/other.js` matches the directory membership `tests/js/lib`; entries: `tests/run.py`)",
                       added)
         removed = selected(lambda: (fixture.root / "tests" / "js" / "lib" / "unused.js").unlink())
-        self.assertIn("a: run (`tests/js/lib/unused.js` matches `directory membership `tests/js/lib`` of `tests/run.py`; entries: `tests/run.py`)",
+        self.assertIn("a: run (`tests/run.py`: `tests/js/lib/unused.js` matches the directory membership `tests/js/lib`; entries: `tests/run.py`)",
                       removed)
         # A directory in which the process opened nothing is the stated limit: a new file there selects nothing.
         unseen = selected(lambda: (fixture.root / "tests" / "other.js").write_text("", encoding="utf-8"))

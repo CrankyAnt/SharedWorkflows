@@ -9,7 +9,6 @@ import json
 import os
 import subprocess
 import sys
-import threading
 from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import dataclass
 from pathlib import Path
@@ -18,6 +17,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from tests import temporary_support
 from tests.pipeline_fixtures import CONFIGURATION, PART_FOLDER, PipelineFixture, write
+from tests.stand_in_server import StandInServer
 
 SCRIPT = PART_FOLDER / "consumer_checks.py"
 import consumer_checks  # noqa: E402  (tests.pipeline_fixtures puts the part folder on the module path)
@@ -84,9 +84,8 @@ class GitHubStandIn:
             def log_message(self, *arguments) -> None:
                 pass
 
-        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.server = StandInServer(Handler)
+        self.url = self.server.url
 
     def issue(self, number: int, state: str = "open", pull_request: bool = False, reason: str | None = None,
               labels: tuple[str, ...] = ()) -> None:
@@ -100,8 +99,7 @@ class GitHubStandIn:
         return url
 
     def close(self) -> None:
-        self.server.shutdown()
-        self.server.server_close()
+        self.server.close()
 
 
 class ConsumerFixture(PipelineFixture):

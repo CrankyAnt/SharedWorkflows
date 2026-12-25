@@ -18,6 +18,7 @@ TOOL = SHARED_FOLDER / "suite-selection"
 if str(TOOL) not in sys.path:
     sys.path.insert(0, str(TOOL))
 
+import landing_lookup  # noqa: E402, F401
 import reuse  # noqa: E402, F401
 import suite_selection  # noqa: E402
 
@@ -38,6 +39,15 @@ SUITES = {
          "command": ["python", "-m", "unittest"], "setups": ["python"], "os": "windows"},
     ],
 }
+
+
+def record_document(run_id: int, commit: str, tree: str, digests: dict[str, str] | None = None, passed: dict[str, int] | None = None,
+                    passed_on_tree: dict[str, int] | None = None) -> dict:
+    """A record of passed results, as ``store`` writes it, whose runs tested trees without ignore files."""
+    return {"version": 3, "run_id": run_id, "commit": commit, "tree": tree, "digests": digests, "passed": passed or {},
+            "passed_on_tree": passed_on_tree or {},
+            "ignore_rules": [{"files": {}, "matched": [], "runs": sorted(set(passed.values()))}] if passed else []}
+
 
 class FixtureRepository(unittest.TestCase):
     """Base test case providing a fresh initialized fixture Git repository copied per test method."""

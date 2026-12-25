@@ -14,7 +14,7 @@ Copy each template to its install target without changing it. A fixed caller equ
 
 Each caller sets `permissions: {}` at the top, holds one job named after its file and runs no step of its own.
 
-- `ci.yml` is the read caller. Its job `ci` holds `actions: read`, `contents: read`, `issues: read` and `pull-requests: read` and passes no secret. The pipeline's verdict reports as the check `ci / verdict`. The part `dependabot-auto-merge` merges with the workflow's own token, and such a merge starts no push run, so it sends a `repository_dispatch` of type `dependabot-merged` with the merged commit: on it the pipeline runs for that commit as for a push of it, after it checked that the commit is on the default branch.
+- `ci.yml` is the read caller. Its job `ci` holds `actions: read`, `contents: read`, `issues: read` and `pull-requests: read` and passes no secret. The pipeline's verdict reports as the check `ci / verdict`. The part `dependabot-auto-merge` merges with the workflow's own token, and such a merge starts no push run, so it sends a `repository_dispatch` of type `dependabot-merged` with the merged commit: on it the pipeline runs for that commit as for a push of it, after it checked that the commit is on the default branch. The title of that run names the commit; every other run keeps the title that GitHub gives it.
 - `automation.yml` is the write caller. Its job holds `actions: read`, `contents: write`, `issues: write` and `pull-requests: write` and passes the secret `PUBLICATION_CHECKS_APP_PRIVATE_KEY` under its own name. [The parts of the automation workflow](#the-parts-of-the-automation-workflow) names what it runs.
 - `release.yml` is the release caller. Its job holds `attestations: write`, `checks: read`, `contents: write` and `id-token: write`. On a manual dispatch from the default branch it passes `PUBLICATION_CHECKS_APP_PRIVATE_KEY` by name for the `local-build` immutability check, and it passes optional `NEXUSMODS_API_KEY` by name for `nexus-release`. Without release configuration it publishes nothing and starts no clone, as [The release part](#the-release-part) says.
 
@@ -57,10 +57,11 @@ The same two files govern the scans of the automation parts that push: `addition
 
 The scan uses the Gitleaks version that `tools.gitleaks.version` in the [pins file](../../repository-hygiene/pins.json) pins at `v1`. A local scan uses that version too, since another version can report other findings.
 
-A run scans the commits it adds: on a pull request the commits since its merge base, on a push the commits that the push lands. The job `repository-hygiene`, whose result `ci / verdict` reports, scans the full history instead, every pushed branch and tag, when:
+A run scans the commits it adds: on a pull request the commits since its merge base, on a push to the default branch every commit since the last commit there that passed. The scan runs in the job `repository-hygiene`, or in the job `plan` when the run starts no other job, and `ci / verdict` reports its result. It covers the full history instead, every pushed branch and tag, when:
 
 - the change touches `.gitleaks.toml` or `.gitleaks-baseline.json`;
 - the default-branch scan marker is missing or differs. A run on the default branch records the marker after a passing full scan, with the Gitleaks version, configuration and baseline it scanned with. A move of `v1` to a new pin therefore makes the next run scan the full history, and every run does so until a run on the default branch records the new marker;
+- a push to the default branch finds no earlier commit there that passed;
 - the added commits or the files they change cannot be determined.
 
 ### The baseline
@@ -79,7 +80,7 @@ To accept a reviewed finding that is no secret:
    ```
 
 3. Review each entry. Add only the reviewed entries, unchanged, to the array in `.gitleaks-baseline.json`.
-4. Scan the same history again, with the command above without the report options; it passes. On the pull request, the job `repository-hygiene` then scans the full history with the changed files, and `ci / verdict` reports the result.
+4. Scan the same history again, with the command above without the report options; it passes. On the pull request, repository hygiene then scans the full history with the changed files, and `ci / verdict` reports the result.
 
 A repository without a baseline file creates `.gitleaks-baseline.json` with its first accepted finding: the report of step 2, written without `--baseline-path`, holds every finding, and the file holds the reviewed entries as a JSON array. Its configuration then allowlists the file, which holds the findings themselves; a repository without a configuration creates `.gitleaks.toml` for it:
 

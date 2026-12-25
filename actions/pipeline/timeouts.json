@@ -1,5 +1,5 @@
 {
-  "plan": 5,
+  "plan": 10,
   "repository-hygiene": 10,
   "custom": 10,
   "dotnet-test": 10,
@@ -11,7 +11,6 @@
   "python-verify": 10,
   "suite-selection-linux": 10,
   "suite-selection-windows": 15,
-  "suite-selection-results": 5,
-  "wait-for-code": 40,
-  "verdict": 5
+  "wait-for-code": 45,
+  "verdict": 12
 }

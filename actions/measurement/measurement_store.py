@@ -11,6 +11,7 @@ import urllib.parse
 from dataclasses import dataclass
 from pathlib import Path
 
+from avoidable_work import valid_work
 from measurement_api import (
     Api,
     MeasurementError,
@@ -21,7 +22,7 @@ from measurement_api import (
 )
 
 SCHEMA_VERSION = 1
-JUDGE_VERSION = 2
+JUDGE_VERSION = 3
 DEFAULT_RETENTION_DAYS = 90
 MEASUREMENT_STORE_ARTIFACT = "measurement-records"
 MEASUREMENT_STORE_FILENAME = "measurement-records.json"
@@ -127,6 +128,7 @@ def make_record(
     unknown_input_parts: list[str] | None = None,
     fixed_cost_outcome: FixedCostOutcome | None = None,
     fixed_cost_sample: dict[str, float] | None = None,
+    work: dict | None = None,
     judged_at: str | None = None,
     judge_version: int | None = None,
 ) -> dict:
@@ -147,6 +149,7 @@ def make_record(
         "unknown_input_parts": list(unknown_input_parts) if unknown_input_parts else [],
         "fixed_cost_outcome": fixed_cost_outcome.value if fixed_cost_outcome is not None else None,
         "fixed_cost_sample": fixed_cost_sample,
+        "work": work,  # the counts of ``avoidable_work.judge_work``; None when the run is not judged on them
         "judged_at": judged_at,
         "judge_version": judge_version,
     }
@@ -333,6 +336,12 @@ def _normalize_record(key: str, raw: object, *, migrating: bool) -> dict:
                     normalized["fixed_cost_sample"] = None
                 else:
                     raise
+        work = raw.get("work")
+        if work is None or valid_work(work):
+            normalized["work"] = work
+        elif not migrating:
+            raise StoreInvalidError(f"verdict record {key} has invalid work")
+
         if normalized["judge_version"] is None:
             normalized["judge_version"] = 0 if migrating else JUDGE_VERSION
     elif parsed_state in FROZEN_STATES and normalized["judge_version"] is None:

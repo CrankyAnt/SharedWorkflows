@@ -7,7 +7,7 @@ from __future__ import annotations
 import re
 import unittest
 
-from tests.ci_policy_support import REPOSITORY_ROOT, action_pin_pattern, read_workflow
+from tests.ci_policy_support import REPOSITORY_ROOT, action_pin_pattern, condition_holds, read_workflow
 
 WORKFLOWS = REPOSITORY_ROOT / ".github" / "workflows"
 FULL_RECORDING = WORKFLOWS / "automation.yml"
@@ -66,7 +66,8 @@ class FullRecordingWorkflowTests(unittest.TestCase):
         self.assertEqual({"suites": f"${{{{ {PLANNED}.config.suites }}}}",
                           "validation-workflow": f"${{{{ {PLANNED}.config.validation-workflow }}}}",
                           "shards": "${{ steps.select.outputs.shards }}", "windows": "${{ steps.select.outputs.windows }}",
-                          "jobs": "${{ steps.select.outputs.jobs }}"}, self.jobs[PART]["outputs"])
+                          "jobs": "${{ steps.select.outputs.jobs }}",
+                          "shared-digests": "${{ steps.digest.outputs.shared-digests }}"}, self.jobs[PART]["outputs"])
 
     def test_job_order_and_runner_labels(self) -> None:
         self.assertEqual([PART, JOBS, CLOSE], list(self.jobs))
@@ -95,12 +96,84 @@ class FullRecordingWorkflowTests(unittest.TestCase):
     def test_the_actions_are_pinned_and_the_recording_step_is_used_by_local_path(self) -> None:
         text = self.text[self.text.index(f"\n  {PART}:\n"):]
         external = sorted({uses.split("@")[0] for uses in re.findall(r"(?m)^\s*(?:- )?uses: ([^$\s]\S*)", text)})
-        self.assertEqual(["actions/checkout", "actions/create-github-app-token", "actions/download-artifact", "actions/upload-artifact"], external)
+        self.assertEqual(["actions/cache/restore", "actions/cache/save", "actions/checkout", "actions/create-github-app-token", "actions/download-artifact", "actions/upload-artifact"], external)
         for action in external:
             pinned = len(re.findall(action_pin_pattern(action).replace(r"^[ \t]*- uses: ", r"^[ \t]*(?:- )?uses: "), text))
             self.assertEqual(text.count(f"uses: {action}@"), pinned, f"every use of {action} is pinned to a SHA with its version")
         self.assertEqual([], re.findall(r"uses: \./", self.text))
-        self.assertNotIn("actions/cache", self.text)
+
+
+def storing_steps_that_run(steps: list[dict], *, branch: str = "main", found: str = "record", stored: str = "true", failing: str = "") -> list[str]:
+    """The ids of the storing steps that run, or the name of the report, when the step ``failing`` fails."""
+    values = {f"steps.{step['id']}.outcome": "skipped" for step in steps if "id" in step}
+    values |= {"github.ref_name": branch, "github.event.repository.default_branch": "main",
+               "steps.default-record.outputs.cache-matched-key": "", "steps.store.outputs.stored": ""}
+    ran = []
+    for step in steps:
+        if not condition_holds(step["if"], values):
+            continue
+        key = step.get("id") or step["name"]
+        ran.append(key)
+        values[f"steps.{key}.outcome"] = "failure" if key == failing else "success"
+        if key == "default-record" and key != failing:
+            values["steps.default-record.outputs.cache-matched-key"] = found
+        if key == "store" and key != failing:
+            values["steps.store.outputs.stored"] = stored
+    return ran
+
+
+class StoredPassesTests(unittest.TestCase):
+    """The steps of the closing job that add the recording's passes to the default-branch record."""
+
+    REPORT = "Report that the passes of the recording could not be stored"
+    STORING = ["same-digests", "default-record", "earlier-passes", "store", "cache-record", "cached-record"]
+
+    def setUp(self) -> None:
+        self.jobs = read_workflow(FULL_RECORDING)[1]["jobs"]
+        steps = self.jobs[CLOSE]["steps"]
+        first = next(index for index, step in enumerate(steps) if step.get("id") == self.STORING[0])
+        self.steps = steps[first:steps.index(named(steps, APPLY_STEP))]
+        self.by_id = {step["id"]: step for step in self.steps if "id" in step}
+
+    def test_only_a_recording_on_the_default_branch_with_a_record_to_add_to_stores_its_passes(self) -> None:
+        for case, state, expected in (
+            ("the default branch", {}, self.STORING),
+            ("another branch", {"branch": "topic"}, []),
+            ("no default-branch record", {"found": ""}, self.STORING[:2]),
+            ("no pass to add", {"stored": "false"}, self.STORING[:4]),
+        ):
+            with self.subTest(case=case):
+                self.assertEqual(expected, storing_steps_that_run(self.steps, **state))
+
+    def test_a_storing_step_that_fails_is_reported_and_leaves_the_recording_as_it_was(self) -> None:
+        digest = next(step for step in self.jobs[PART]["steps"] if step.get("id") == "digest")
+        for step in (digest, *self.steps):
+            with self.subTest(step=step["name"]):
+                self.assertEqual(("true", "1"), (step["continue-on-error"], step["timeout-minutes"]))
+        for index, failing in enumerate(self.STORING):
+            with self.subTest(failing=failing):
+                self.assertEqual([*self.STORING[:index + 1], self.REPORT], storing_steps_that_run(self.steps, failing=failing))
+
+    def test_the_passes_are_stored_under_the_entry_they_were_added_to_and_the_plan_restores_them_only_with_it(self) -> None:
+        matched = "full-recording-passes-${{ steps.default-record.outputs.cache-matched-key }}-"
+        plan = {step["id"]: step for step in read_workflow(WORKFLOWS / "pipeline.yml")[1]["jobs"]["plan"]["steps"] if "id" in step}
+        plan_steps = read_workflow(WORKFLOWS / "pipeline.yml")[1]["jobs"]["plan"]["steps"]
+        with_passes = named(plan_steps, "Restore that record with the passes of a full recording")
+        self.assertEqual(plan_steps.index(plan["default-record"]) + 1, plan_steps.index(with_passes))
+        self.assertEqual("steps.default-record.outputs.cache-matched-key != ''", with_passes["if"])
+        for newest, passes in ((plan["default-record"], with_passes), (self.by_id["default-record"], self.by_id["earlier-passes"])):
+            self.assertEqual("default-branch-record-", newest["with"]["restore-keys"])
+            self.assertEqual(matched, passes["with"]["restore-keys"])
+            self.assertEqual(newest["with"]["path"], passes["with"]["path"])
+        saved = self.by_id["cache-record"]["with"]
+        self.assertEqual({"path": plan["default-record"]["with"]["path"], "key": matched + "${{ github.run_id }}-${{ github.run_attempt }}"}, saved)
+        self.assertEqual({**saved, "lookup-only": "true", "fail-on-cache-miss": "true"}, self.by_id["cached-record"]["with"])
+
+    def test_the_passes_are_keyed_with_the_digests_that_the_recording_started_with_and_only_when_none_moved(self) -> None:
+        digests = "${{ needs.full-recording.outputs.shared-digests }}"
+        self.assertEqual(digests, self.by_id["same-digests"]["env"]["DIGESTS"])
+        self.assertIn('digests.py" --expect "$DIGESTS"', self.by_id["same-digests"]["run"])
+        self.assertEqual((digests, "${{ github.sha }}"), tuple(self.by_id["store"]["env"][name] for name in ("DIGESTS", "RECORDED")))
 
 
 class ClosingJobTests(unittest.TestCase):

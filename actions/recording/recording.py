@@ -36,7 +36,6 @@ suite selected per entry file are the union of its entry files' lists. ``docs/ma
     python3 recording.py check [--output <directory>] --suites <suite list> [--root <repository>] [--summary <file>]
     python3 recording.py keep --additions <additions> <passed list>
     python3 recording.py apply [--root <repository>] [--suites <suite list>] [--expect-job <name>] ... [--keep-lists <selection> | --keep-all-lists] <additions or results> ...
-    python3 recording.py digest [--expect <digest>] [--github-output <file>]
 """
 
 from __future__ import annotations
@@ -44,7 +43,6 @@ from __future__ import annotations
 import argparse
 import concurrent.futures
 import functools
-import hashlib
 import json
 import math
 import os
@@ -52,7 +50,6 @@ import posixpath
 import re
 import shlex
 import shutil
-import signal
 import stat
 import statistics
 import subprocess
@@ -62,40 +59,19 @@ import time
 from collections.abc import Callable, Collection
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from types import ModuleType
 
 SHARED_FOLDER = Path(__file__).resolve().parent.parent  # the folder of the shared CI's parts, in a checkout or a fetched action
-# Where this script's imports resolve first: the folder it inserts into sys.path, then its own folder.
-MODULE_PATH = (SHARED_FOLDER / "suite-selection", Path(__file__).resolve().parent)
-sys.path.insert(0, str(MODULE_PATH[0]))
+sys.path[:0] = [str(SHARED_FOLDER / "suite-selection"), str(Path(__file__).resolve().parent)]
 
-import recording_modules  # noqa: E402
 import suite_list as suite_selection  # noqa: E402
+from recorded_events import (  # noqa: E402
+    ENVIRONMENT, Event, RecordingError, dos_form, normalize, program_name, resolve, unescape_field,
+)
 
-PROCESS_CALLS = ("execve", "execveat", "chdir", "fchdir", "clone", "clone3", "fork", "vfork")
-MID_SET = ("open", "openat", "openat2", "getdents", "getdents64", "access", "faccessat", "faccessat2",
-           "stat", "lstat", "newfstatat", "statx", "readlink", "readlinkat") + PROCESS_CALLS
-WIDE_SET = MID_SET
-TRACE_SETS = {"mid": MID_SET, "wide": WIDE_SET}
-STRACE = ("strace", "-f", "--seccomp-bpf", "-qq", "-y", "-s", "4096")
-# An exec's environment is printed in full, so that check sees the pathspec variables of a git process; exec then keeps
-# only those variables of each environment in the trace.
-FULL_EXEC_ENVIRONMENT = ("-e", "abbrev=!execve,execveat")
-SYSTEM_PREFIXES = ("/usr/", "/lib", "/etc/", "/proc/", "/sys/", "/dev/", "/run/", "/var/", "/bin/", "/sbin/", "/snap/", "/opt/")
-OPENS = frozenset({"open", "openat", "openat2"})
-STATS = frozenset({"stat", "lstat", "newfstatat", "statx"})
-PROBES = frozenset({"access", "faccessat", "faccessat2"})
-READLINKS = frozenset({"readlink", "readlinkat"})
-EXECS = frozenset({"execve", "execveat"})
-FORKS = frozenset({"clone", "clone3", "fork", "vfork"})
-LISTINGS = frozenset({"getdents", "getdents64"})
-AT_CALLS = frozenset({"openat", "openat2", "newfstatat", "statx", "faccessat", "faccessat2", "readlinkat", "execveat"})
-ABSENT_ERRORS = ("ENOENT", "ENOTDIR")
-WRITE_FLAGS = ("O_WRONLY", "O_RDWR", "O_CREAT", "O_TRUNC", "O_APPEND", "O_TMPFILE")
-STRING = re.compile(r'"((?:[^"\\]|\\.)*)"')
 COMMAND_EXTENSIONS = (".ps1", ".exe", ".cmd", ".bat", ".com", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".wsh", ".msc", ".cpl")  # PATHEXT and PowerShell
 POWERSHELL = frozenset({"pwsh", "powershell"})
 NODE = frozenset({"node", "tsc"})  # the programs of a Node process, as program_name gives them
-MAIN_STREAM = "::$DATA"
 # The options that take their value as the next argument: Git's own before the command, git clone's and git worktree add's.
 GIT_OPTIONS_WITH_VALUE = frozenset({"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--super-prefix", "--attr-source"})
 # Global options of Git that do not alter which tracked paths a command reads.
@@ -120,9 +96,6 @@ EVERY_PATH = "**"
 # The options of git ls-files that keep its output to the names of tracked paths.
 LS_FILES_NAME_OPTIONS = frozenset({"-z", "-c", "--cached", "--full-name", "--deduplicate", "--error-unmatch", "--sparse", "--exclude-standard",
                                    "--pathspec-from-file", "--pathspec-file-nul"})
-# The environment variables that change how Git reads pathspecs or replace refs.
-GIT_ENV_VARIABLES = frozenset({"GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS",
-                               "GIT_NO_REPLACE_OBJECTS"})
 # The short magic signs of a pathspec: top, exclude and its other spelling.
 SHORT_MAGIC = "/!^"
 CAT_FILE_MODES = frozenset({"-t", "-s", "-e", "-p"})  # without one, the first operand is the type
@@ -200,23 +173,22 @@ READ_FIELDS = (ReadField("paths", "entry_paths", kept_empty=True),
                ReadField("existence_reads", "entry_existence_reads", kept_empty=False),
                ReadField("directory_memberships", "entry_directory_memberships", kept_empty=False),
                ReadField("lookup_directories", "entry_lookup_directories", kept_empty=False))
-CONSUMER = Path(__file__).resolve().parent / "etw-consumer" / "build" / "EtwConsumer.dll"
-ETW_SESSION = "shared-ci-recording"
-ETW_EVENTS = "events.tsv"
-ETW_WAIT_SECONDS = 60
-ENVIRONMENT = "environment.json"  # the job's environment before its setups, in the output directory
-ETW_SUMMARY = re.compile(r"drained_ms=(\d+) events=(\d+) lines=(\d+) lost=(-?\d+)")
-WILDCARDS = frozenset('*?<>"')
-# The event kinds of the consumer's opens; an attribute-only open, such as CPython's stat, is a stat, as on Linux.
-ETW_KINDS = {"open": "read", "openattr": "stat", "opendir": "diropen", "write": "write", "absent": "absent"}
 TOOLCHAIN_PROBES = Path(__file__).resolve().parent / "toolchain_probes.json"
 LOOKUP_REPORT = Path(__file__).resolve().parent / "shared_lookup_report.py"
 LOOKUP_LINE = "shared-lookups.pth"  # the site directory's file whose import line loads the lookup report
 LOOKUPS = "SHARED_LOOKUPS"  # the variable that names the directory of a unit's lookup reports
 
 
-class RecordingError(Exception):
-    """The recording or its inputs cannot be used; the message says why."""
+def platform_recording(etw: bool) -> ModuleType:
+    """The platform's side of the recording step. Each side is imported only where it records, so that a change to one
+    leaves the digest of the other platform unmoved."""
+    if etw:
+        import etw_recording
+
+        return etw_recording
+    import strace_recording
+
+    return strace_recording
 
 
 # --- the output directory -----------------------------------------------------------------------------------
@@ -274,11 +246,8 @@ def run_start(options: argparse.Namespace) -> int:
     if not windows and not sys.platform.startswith("linux"):
         raise RecordingError("the recording step records on Linux and Windows; this system is " + sys.platform)
     environment = job_environment(options)
-    tool = shutil.which("dotnet" if windows else "strace", path=environment.get("PATH", ""))
-    if not windows and tool is None:
-        raise RecordingError("strace is not on PATH; the recording step needs strace on Linux and installs nothing")
-    if windows and tool is None:
-        raise RecordingError("dotnet is not on PATH; the recording step runs its ETW consumer on the .NET runtime and installs nothing")
+    platform = platform_recording(windows)
+    tool = platform.find_tool(environment)
     output = output_directory(options.output)
     if output.exists() and any(output.iterdir()):
         if not (output / "recording.json").is_file():
@@ -290,66 +259,13 @@ def run_start(options: argparse.Namespace) -> int:
     mode = "full" if options.full else "pull-request"
     settings = {"mode": mode, "trace_set": "wide" if options.full else "mid", "strace": tool}
     if windows:
-        settings = {"mode": mode, "trace_set": "etw", **start_session(output, options.root, tool, environment)}
+        settings = {"mode": mode, **platform.start_session(output, options.root, tool, environment, git_directories(options.root.resolve()))}
     if options.job:
         settings["job"] = options.job
     (output / "recording.json").write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
     recorder = "a live Kernel-File ETW session" if windows else f"the {settings['trace_set']} trace set"
     print(f"Recording into {output} with {recorder} ({settings['mode']} mode).")
     return 0
-
-
-def dos_devices() -> dict[str, str]:
-    """The NT device of every drive letter, such as ``\\Device\\HarddiskVolume3`` for ``D:``."""
-    import ctypes
-
-    kernel = ctypes.windll.kernel32  # type: ignore[attr-defined]
-    devices = {}
-    mask = kernel.GetLogicalDrives()
-    for index in range(26):
-        if mask & (1 << index):
-            drive = chr(ord("A") + index) + ":"
-            buffer = ctypes.create_unicode_buffer(1024)
-            if kernel.QueryDosDeviceW(drive, buffer, len(buffer)):
-                devices[buffer.value] = drive
-    return devices
-
-
-def device_path(path: str, devices: dict[str, str]) -> str:
-    drives = {drive.upper(): device for device, drive in devices.items()}
-    device = drives.get(path[:2].upper())
-    if device is None:
-        raise RecordingError(f"{path} lies on no drive with an NT device")
-    return device + path[2:]
-
-
-def start_session(output: Path, root: Path, dotnet: str, environment: dict[str, str]) -> dict:
-    """Start the ETW consumer on the checkout and the output directory and wait until its session runs. The checkout
-    counts in its given and in its resolved form, since a process names a path in the form it was given."""
-    if not CONSUMER.is_file():
-        raise RecordingError(f"the committed ETW consumer {CONSUMER} is missing")
-    devices = dos_devices()
-    roots = list(dict.fromkeys((os.path.abspath(root), str(root.resolve()))))
-    # A linked worktree's Git directory and common directory lie outside the checkout.
-    outside = [directory for directory in git_directories(root.resolve())
-               if not any(directory.lower().startswith(path.lower() + os.sep) for path in roots)]
-    ready, stop, log = output / "logs" / "etw.ready", output / "logs" / "etw.stop", output / "logs" / "etw.log"
-    command = [dotnet, str(CONSUMER), f"{ETW_SESSION}-{os.getpid()}", str(output / ETW_EVENTS), str(ready), str(stop),
-               *(device_path(path, devices) for path in roots + outside), device_path(str(output), devices)]
-    flags = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS  # type: ignore[attr-defined]
-    with log.open("wb") as handle:
-        process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=handle, stderr=subprocess.STDOUT, creationflags=flags, env=environment)
-    deadline = time.monotonic() + ETW_WAIT_SECONDS
-    while not ready.is_file():
-        if process.poll() is not None:
-            raise RecordingError(f"the ETW consumer exited with {process.returncode} before its session ran; it needs administrator "
-                                 "rights or, without elevation, an account that the one-time setup tests/etw_access.ps1 of "
-                                 f"CrankyAnt/SharedWorkflows prepared: {log.read_text(encoding='utf-8', errors='replace').strip()}")
-        if time.monotonic() > deadline:
-            raise RecordingError(f"the ETW session did not start within {ETW_WAIT_SECONDS} s")
-        time.sleep(0.05)
-    return {"roots": roots, "git_directories": outside, "devices": devices, "events": ETW_EVENTS, "consumer": process.pid,
-            "consumer_started": process_started(process.pid)}
 
 
 # --- exec ---------------------------------------------------------------------------------------------------
@@ -541,79 +457,12 @@ def run_setups(options: argparse.Namespace) -> int:
             if name in pinned:
                 provide(output, name, [pinned[name]], [], [])
         if sys.platform != "win32":
-            snapshot_user_cache(output)
+            platform = platform_recording(etw=False)
+            snapshot = output / platform.USER_CACHE
+            if snapshot.exists():
+                remove_tree(snapshot)
+            platform.snapshot_user_cache(output)
     return 0
-
-
-USER_CACHE = "user-cache"
-
-
-def snapshot_user_cache(output: Path) -> Path:
-    """Snapshot the job's Linux per-user cache into ``output / USER_CACHE`` after the setups finish."""
-    snapshot = output / USER_CACHE
-    if snapshot.exists():
-        remove_tree(snapshot)
-    job_env = json.loads((output / ENVIRONMENT).read_text(encoding="utf-8"))
-    copy_user_cache(user_cache_source(job_env), snapshot, exclude=output)
-    return snapshot
-
-
-def prepare_user_cache(output: Path, work: Path, base: dict[str, str]) -> Path:
-    """Prepare one unit's per-user cache under ``work / USER_CACHE`` from the post-setup snapshot or ``base``."""
-    user_cache = work / USER_CACHE
-    job_env = json.loads((output / ENVIRONMENT).read_text(encoding="utf-8"))
-    snapshot = output / USER_CACHE
-    source = user_cache_source(base)
-    if snapshot.is_dir() and source == user_cache_source(job_env):
-        source = snapshot
-    copy_user_cache(source, user_cache, exclude=output)
-    return user_cache
-
-
-def user_cache_source(environment: dict[str, str]) -> Path | None:
-    """The Linux per-user cache directory for ``environment``: ``XDG_CACHE_HOME`` when set to an absolute path,
-    otherwise ``$HOME/.cache``."""
-    configured = environment.get("XDG_CACHE_HOME", "")
-    if configured and os.path.isabs(configured):
-        return Path(configured)
-    home = environment.get("HOME", "")
-    if home:
-        return Path(home) / ".cache"
-    try:
-        return Path.home() / ".cache"
-    except RuntimeError:
-        return None
-
-
-def copy_user_cache(source: Path | None, destination: Path, *, exclude: Path | None = None) -> None:
-    """Create ``destination`` as an independent copy of ``source`` when it exists as a directory, or an empty
-    directory otherwise. Preserves symlinks and skips non-regular special files and ``exclude`` when it lies inside
-    ``source``."""
-    if source is None or not source.is_dir():
-        destination.mkdir(parents=True, exist_ok=True)
-        return
-    resolved_exclude = exclude.resolve() if exclude is not None else None
-
-    def ignore(directory: str, names: list[str]) -> set[str]:
-        ignored: set[str] = set()
-        current = Path(directory)
-        for name in names:
-            candidate = current / name
-            try:
-                mode = os.lstat(candidate).st_mode
-            except OSError:
-                ignored.add(name)
-                continue
-            if stat.S_ISLNK(mode):
-                continue
-            if not (stat.S_ISREG(mode) or stat.S_ISDIR(mode)):
-                ignored.add(name)
-                continue
-            if resolved_exclude is not None and stat.S_ISDIR(mode) and candidate.resolve() == resolved_exclude:
-                ignored.add(name)
-        return ignored
-
-    shutil.copytree(source, destination, symlinks=True, ignore=ignore, dirs_exist_ok=True)
 
 
 def install_lookup_report(interpreter: str) -> Path:
@@ -654,75 +503,6 @@ def stated_setups(suites: Path, root: Path, entry: str, suite: str | None) -> tu
 TIMEOUT_EXIT_CODE = 124
 
 
-def terminate_process_tree(process: subprocess.Popen) -> None:
-    """Kill ``process`` and every descendant it started."""
-    if sys.platform == "win32":
-        try:
-            subprocess.run(["taskkill", "/F", "/T", "/PID", str(process.pid)], capture_output=True, check=False, timeout=2)
-        except (OSError, subprocess.TimeoutExpired):
-            pass
-        if process.poll() is None:
-            process.kill()
-        return
-    try:
-        os.killpg(process.pid, signal.SIGKILL)
-    except (ProcessLookupError, PermissionError, OSError):
-        if process.poll() is None:
-            process.kill()
-
-
-def process_elapsed_seconds() -> float | None:
-    """Wall seconds elapsed since the OS created this process, or None when unavailable."""
-    if sys.platform == "win32":
-        try:
-            import ctypes
-            from ctypes import wintypes
-
-            kernel32 = ctypes.windll.kernel32
-            kernel32.GetCurrentProcess.restype = wintypes.HANDLE
-            kernel32.GetProcessTimes.argtypes = [
-                wintypes.HANDLE,
-                ctypes.POINTER(wintypes.FILETIME),
-                ctypes.POINTER(wintypes.FILETIME),
-                ctypes.POINTER(wintypes.FILETIME),
-                ctypes.POINTER(wintypes.FILETIME),
-            ]
-            kernel32.GetProcessTimes.restype = wintypes.BOOL
-            kernel32.GetSystemTimePreciseAsFileTime.argtypes = [ctypes.POINTER(wintypes.FILETIME)]
-            creation, exited, kernel, user, now = (
-                wintypes.FILETIME(),
-                wintypes.FILETIME(),
-                wintypes.FILETIME(),
-                wintypes.FILETIME(),
-                wintypes.FILETIME(),
-            )
-            if not kernel32.GetProcessTimes(
-                kernel32.GetCurrentProcess(), ctypes.byref(creation), ctypes.byref(exited), ctypes.byref(kernel), ctypes.byref(user)
-            ):
-                return None
-            kernel32.GetSystemTimePreciseAsFileTime(ctypes.byref(now))
-            created_100ns = (creation.dwHighDateTime << 32) | creation.dwLowDateTime
-            now_100ns = (now.dwHighDateTime << 32) | now.dwLowDateTime
-            return max(0.0, (now_100ns - created_100ns) / 1e7)
-        except (AttributeError, OSError, ValueError):
-            return None
-    if sys.platform.startswith("linux"):
-        try:
-            boottime_clock = getattr(time, "CLOCK_BOOTTIME", None)
-            if boottime_clock is None:
-                return None
-            stat_text = Path("/proc/self/stat").read_text(encoding="utf-8")
-            fields = stat_text[stat_text.rindex(")") + 2:].split()
-            start_ticks = int(fields[19])
-            clk_tck = os.sysconf("SC_CLK_TCK")
-            if clk_tck <= 0:
-                return None
-            return max(0.0, time.clock_gettime(boottime_clock) - start_ticks / clk_tck)
-        except (AttributeError, IndexError, OSError, ValueError):
-            return None
-    return None
-
-
 def run_exec(options: argparse.Namespace) -> int:
     started = time.perf_counter()
     startup = getattr(options, "_process_startup_seconds", 0.0)
@@ -748,15 +528,15 @@ def run_exec(options: argparse.Namespace) -> int:
     lookups.mkdir(parents=True)
     base = dict(base, PYTHONPYCACHEPREFIX=str(cache), **{LOOKUPS: str(lookups)})
     etw = settings["trace_set"] == "etw"
-    user_cache = prepare_user_cache(output, work, base) if not etw and options.entry is not None else None
+    platform = platform_recording(etw)
+    user_cache = platform.prepare_user_cache(output, work, base) if not etw and options.entry is not None else None
     if etw:
         # The live session records every process; check attributes the reads to this unit by its process id.
         recorder: list[str] = []
         environment = dict(base, TMPDIR=str(temporary), TEMP=str(temporary), TMP=str(temporary))
         command[0] = shutil.which(command[0], path=environment["PATH"]) or command[0]
     else:
-        trace_set = TRACE_SETS[settings["trace_set"]]
-        recorder = [settings["strace"], *STRACE[1:], "-o", str(trace), "-e", "trace=" + ",".join("?" + call for call in trace_set), *FULL_EXEC_ENVIRONMENT, "--"]
+        recorder = platform.recorder(settings, trace)
         environment = dict(base, TMPDIR=str(temporary))
         if user_cache is not None:
             environment["XDG_CACHE_HOME"] = str(user_cache)
@@ -780,7 +560,7 @@ def run_exec(options: argparse.Namespace) -> int:
             code = process.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
             timed_out = True
-            terminate_process_tree(process)
+            platform.terminate_process_tree(process)
             try:
                 process.wait(timeout=5)
             except subprocess.TimeoutExpired:
@@ -794,7 +574,7 @@ def run_exec(options: argparse.Namespace) -> int:
         label = f"{unit_name} ({options.suite})" if options.suite else unit_name
         print(f"{label} timed out after {timeout:g} s", file=sys.stderr, flush=True)
     if not etw and trace.is_file():
-        keep_git_env_variables(trace)
+        platform.keep_git_env_variables(trace)
     text = log.decode("utf-8", "replace")
     skipped, deselected, incomplete = skip_count(text)
     (output / "logs" / f"{unit}.log").write_text(text, encoding="utf-8")
@@ -814,7 +594,7 @@ def run_exec(options: argparse.Namespace) -> int:
     if etw:
         record.update(trace=settings["events"], pid=process.pid, launcher=os.getpid(), recorder=["etw"])
     else:
-        record["recorder"] = [*STRACE, *recorder[len(STRACE) + 2:-1]]
+        record["recorder"] = platform.recorder_record(recorder)
     (output / "units" / f"{unit}.json").write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
     if options.setup and code == 0 and options.setup not in provisions(output):
         write_provision(output, options.setup, no_provision())
@@ -905,516 +685,6 @@ def make_writable(name: str) -> None:
 def normalize_entry(entry: str) -> str:
     normalized = posixpath.normpath(entry.replace("\\", "/"))
     return normalized[2:] if normalized.startswith("./") else normalized
-
-
-# --- parsing --------------------------------------------------------------------------------------------------
-
-
-@dataclass(frozen=True)
-class Event:
-    pid: str
-    executable: str  # the base name of the program the process ran when it made the call
-    # read, exec, exec-absent, stat, statdir, exists, absent, diropen, list (one per listing of a directory); on Windows an
-    # enumeration of one literal name that finds it is a stat
-    kind: str
-    path: str  # absolute and normalized
-    cwd: str | None = None  # the working directory the recording knows for the event's process, None where it knows none
-    # Of an exec: the argument vector, its absolute paths in the form of ``path``; None when the recording lacks it.
-    arguments: tuple[str, ...] | None = ()
-    # Of an exec: the entries of its environment that the trace keeps, the pathspec variables; None when the recording
-    # lacks its environment.
-    environment: tuple[str, ...] | None = None
-
-
-def array_spans(text: str) -> list[tuple[int, int]]:
-    """The spans of the arrays in the arguments of a strace call, each from its ``[`` to its ``]`` outside the quoted
-    strings."""
-    spans: list[tuple[int, int]] = []
-    start, quoted, index = None, False, 0
-    while index < len(text):
-        character = text[index]
-        if quoted:
-            if character == "\\":
-                index += 1
-            elif character == '"':
-                quoted = False
-        elif character == '"':
-            quoted = True
-        elif character == "[":
-            start = index
-        elif character == "]" and start is not None:
-            spans.append((start, index + 1))
-            start = None
-        index += 1
-    return spans
-
-
-def with_git_env_variables_only(line: str) -> str:
-    """A strace line with only the Git pathspec and replace-ref variables left in the environment of an exec."""
-    space = line.find(" ")
-    paren = line.find("(", space + 1)
-    if space <= 0 or paren < 0 or line[space + 1:paren].strip() not in EXECS:
-        return line
-    spans = array_spans(line[paren:])
-    if len(spans) < 2:
-        return line
-    start, end = paren + spans[1][0], paren + spans[1][1]
-    kept = [item for item in STRING.findall(line[start:end]) if is_git_env_variable(unescape(item))]
-    return line[:start] + "[" + ", ".join(f'"{item}"' for item in kept) + "]" + line[end:]
-
-
-def is_git_env_variable(entry: str) -> bool:
-    """Whether an environment entry ``<name>=<value>`` sets a kept Git environment variable."""
-    return entry.split("=", 1)[0] in GIT_ENV_VARIABLES
-
-
-def keep_git_env_variables(trace: Path) -> None:
-    """Keep only the Git pathspec and replace-ref variables in the environment of each exec in ``trace``."""
-    kept = trace.with_name(trace.name + ".kept")
-    with trace.open("r", encoding="utf-8", errors="surrogateescape") as source, \
-            kept.open("w", encoding="utf-8", errors="surrogateescape", newline="") as target:
-        for line in source:
-            target.write(with_git_env_variables_only(line))
-    kept.replace(trace)
-
-
-def unescape(text: str) -> str:
-    if "\\" not in text:
-        return text
-    try:
-        return bytes(text, "latin-1").decode("unicode_escape").encode("latin-1").decode("utf-8", "replace")
-    except (UnicodeDecodeError, UnicodeEncodeError):
-        return text
-
-
-def normalize(path: str) -> str:
-    parts: list[str] = []
-    for segment in path.split("/"):
-        if segment in ("", "."):
-            continue
-        if segment == "..":
-            if parts:
-                parts.pop()
-            continue
-        parts.append(segment)
-    return "/" + "/".join(parts)
-
-
-def resolve(base: str, path: str) -> str:
-    return normalize(path if path.startswith("/") else base + "/" + path)
-
-
-def descriptor_path(argument: str) -> str | None:
-    """The path that ``-y`` prints for a descriptor argument such as ``3</dir>`` or ``AT_FDCWD</cwd>``."""
-    start = argument.find("<")
-    if start < 0 or not argument.endswith(">"):
-        return None
-    return argument[start + 1:-1]
-
-
-def fork_parents(trace: Path) -> dict[str, str]:
-    """The parent of each process that a clone or fork in one strace output returns, by the first such return."""
-    parents: dict[str, str] = {}
-    with trace.open("r", encoding="utf-8", errors="replace") as handle:
-        for raw in handle:
-            pid, _, body = raw.partition(" ")
-            body = body.strip()
-            call = body[len("<... "):].split(" ", 1)[0] if body.startswith("<... ") else body.split("(", 1)[0]
-            if pid.isdigit() and call in FORKS and " = " in body:
-                child = body.rsplit(" = ", 1)[1].split(" ", 1)[0]
-                if child.isdigit() and child != "0":
-                    parents.setdefault(child, pid)
-    return parents
-
-
-def parse_trace(trace: Path, keep: tuple[str, ...], start: str) -> list[Event]:
-    """The file events of one strace output, by string operations. Lines whose path lies under a system directory are
-    skipped first, unless the path lies under one of ``keep`` (the checkout and the temporary directory). ``start`` is the
-    working directory of the recorded command. A listing is the first ``getdents`` call on a descriptor since the open
-    that returned it. A process whose own lines come before its parent's clone or fork return starts in the parent's
-    working directory, which the parent cannot change before that return."""
-    skip = tuple(prefix for prefix in SYSTEM_PREFIXES if not any((path + "/").startswith(prefix) for path in keep))
-    parents = fork_parents(trace)
-    cwd: dict[str, str] = {}
-    executable: dict[str, str] = {}
-    pending: dict[str, str] = {}
-    listed: set[tuple[str, str]] = set()  # (process, descriptor) of each listing since the descriptor's open
-    events: list[Event] = []
-    with trace.open("r", encoding="utf-8", errors="replace") as handle:
-        for raw in handle:
-            space = raw.find(" ")
-            pid = raw[:space]
-            if space <= 0 or not pid.isdigit():
-                continue
-            body = raw[space + 1:].strip()
-            if body.endswith("<unfinished ...>"):
-                pending[pid] = body[:-len("<unfinished ...>")].rstrip()
-                continue
-            if body.startswith("<... "):
-                resumed = body.find(" resumed>")
-                if resumed < 0 or pid not in pending:
-                    continue
-                body = pending.pop(pid) + body[resumed + len(" resumed>"):]
-            paren = body.find("(")
-            if paren <= 0:
-                continue
-            call = body[:paren]
-            if call not in OPENS and call not in STATS and call not in PROBES and call not in READLINKS and call not in EXECS \
-                    and call not in FORKS and call not in LISTINGS and call not in ("chdir", "fchdir"):
-                continue
-            rest = body[paren + 1:]
-            if skip and (call in OPENS or call in STATS or call in PROBES):
-                quote = rest.find('"')
-                if quote >= 0 and rest.startswith(skip, quote + 1):
-                    continue
-            equals = rest.rfind(" = ")
-            head = rest[:equals].rstrip() if equals >= 0 else ""
-            if not head.endswith(")"):
-                continue
-            arguments, result = head[:-1], rest[equals + 3:]
-            value = result.split(" ", 1)[0]
-            returned = value[:value.find("<")] if "<" in value else value
-            if not (returned.lstrip("-").isdigit() or returned == "?"):
-                continue
-            ok = returned != "-1"
-            error = result.split(" ", 2)[1] if not ok and " " in result else None
-            if ok and call in OPENS:
-                listed.discard((pid, returned))
-            unplaced, ancestor = [], pid
-            while ancestor not in cwd and ancestor in parents and ancestor not in unplaced:
-                unplaced.append(ancestor)
-                ancestor = parents[ancestor]
-            for child in reversed(unplaced):
-                cwd[child] = cwd.get(parents[child], start)
-                executable.setdefault(child, executable.get(parents[child], "?"))
-            here = cwd.get(pid, start)
-            if call in FORKS:
-                if ok and returned.isdigit() and returned != "0":
-                    # A child whose own lines came first has its place already; otherwise it starts here, whatever
-                    # the parent does after this return.
-                    cwd.setdefault(returned, here)
-                    executable.setdefault(returned, executable.get(pid, "?"))
-                continue
-            if call == "fchdir":
-                path = descriptor_path(arguments.strip())
-                if ok and path:
-                    cwd[pid] = normalize(path)
-                continue
-            first = arguments.split(",", 1)[0].strip()
-            base = None
-            if call in AT_CALLS:
-                base = descriptor_path(first)
-                if base is not None and first.startswith("AT_FDCWD"):
-                    cwd[pid] = here = normalize(base)
-                tail = arguments.split(",", 1)[1] if "," in arguments else ""
-                found = STRING.search(tail)
-                flags = tail
-            else:
-                found = STRING.match(arguments.strip())
-                flags = arguments
-            if call in LISTINGS:
-                path = descriptor_path(first)
-                descriptor = (pid, first.split("<", 1)[0])
-                if ok and path and descriptor not in listed:
-                    listed.add(descriptor)
-                    events.append(Event(pid, executable.get(pid, "?"), "list", normalize(path), cwd=here))
-                continue
-            if found is None:
-                continue
-            name = unescape(found.group(1))
-            if base is None:
-                base = here
-            path = normalize(base) if name == "" and "AT_EMPTY_PATH" in flags else resolve(base, name)
-            if call == "chdir":
-                if ok:
-                    cwd[pid] = path
-                continue
-            if call in EXECS:
-                if ok:
-                    executable[pid] = posixpath.basename(path)
-                    arrays = [arguments[start:end] for start, end in array_spans(arguments)]
-                    argv = [unescape(item) for item in STRING.findall(arrays[0])] if arrays else []
-                    environment = tuple(unescape(item) for item in STRING.findall(arrays[1])) if len(arrays) > 1 else None
-                    events.append(Event(pid, executable[pid], "exec", path, here, tuple(argv), environment))
-                elif error in ABSENT_ERRORS:
-                    events.append(Event(pid, executable.get(pid, "?"), "exec-absent", path, cwd=here))
-                continue
-            program = executable.get(pid, "?")
-            if call in OPENS:
-                is_write = any(flag in flags for flag in WRITE_FLAGS)
-                if ok:
-                    target = descriptor_path(result.strip())
-                    resolved_target = normalize(target) if target is not None and target.startswith("/") and not target.endswith(" (deleted)") else None
-                    if is_write:
-                        events.append(Event(pid, program, "write", path, cwd=here))
-                        if resolved_target is not None and resolved_target != path:
-                            events.append(Event(pid, program, "write", resolved_target, cwd=here))
-                    if not is_write or ("O_RDWR" in flags and "O_TRUNC" not in flags):
-                        kind = "diropen" if "O_DIRECTORY" in flags else "read"
-                        events.append(Event(pid, program, kind, path, cwd=here))
-                        if resolved_target is not None and resolved_target != path:
-                            events.append(Event(pid, program, kind, resolved_target, cwd=here))
-                elif error in ABSENT_ERRORS and not is_write:
-                    events.append(Event(pid, program, "absent", path, cwd=here))
-            elif call in STATS:
-                if ok:
-                    events.append(Event(pid, program, "statdir" if "S_IFDIR" in arguments else "stat", path, cwd=here))
-                elif error in ABSENT_ERRORS:
-                    events.append(Event(pid, program, "absent", path, cwd=here))
-            elif call in PROBES or call in READLINKS:
-                if ok or error == "EINVAL":
-                    events.append(Event(pid, program, "exists", path, cwd=here))
-                elif error in ABSENT_ERRORS:
-                    events.append(Event(pid, program, "absent", path, cwd=here))
-    return events
-
-
-# --- the neutral event file of the ETW consumer -------------------------------------------------------------------
-
-
-@dataclass(frozen=True)
-class EtwLine:
-    pid: str
-    ppid: str
-    operation: str  # start, stop, open, openattr, opendir, write, absent, enum, enum-absent
-    path: str  # an NT device path
-    command: str | None = None  # of a start: the command line, None when the consumer did not receive it
-
-
-ESCAPES = {"\\": "\\", "t": "\t", "n": "\n", "r": "\r"}
-
-
-def unescape_field(text: str) -> str:
-    """A field of the neutral event file or of a lookup report with its escaped backslashes, tabs and line breaks restored."""
-    return re.sub(r"\\(.)", lambda found: ESCAPES.get(found.group(1), found.group(0)), text)
-
-
-def read_events(path: Path) -> list[EtwLine]:
-    """The lines of a neutral event file, in stream order. A start's command line has its backslashes, tabs and line
-    breaks escaped; a start without it has no fifth column."""
-    lines = []
-    with path.open("r", encoding="utf-8", errors="replace") as handle:
-        for raw in handle:
-            parts = raw.rstrip("\n").split("\t", 4)
-            if len(parts) in (4, 5) and parts[0].isdigit():
-                if len(parts) == 5:
-                    parts[4] = unescape_field(parts[4])
-                lines.append(EtwLine(*parts))
-    return lines
-
-
-def windows_argv(command: str) -> list[str]:
-    """The arguments of a Windows command line, split as the C runtime splits it: the program up to a space unless
-    quoted, then arguments separated by spaces or tabs outside quotes, with ``2n`` backslashes before a quote giving
-    ``n`` backslashes and a quote, ``2n + 1`` giving ``n`` backslashes and a literal quote, and ``""`` inside quotes a
-    literal quote."""
-    command = command.lstrip(" \t")
-    if command.startswith('"'):
-        end = command.find('"', 1)
-        end = len(command) if end < 0 else end
-        program, index = command[1:end], end + 1
-    else:
-        end = next((position for position, character in enumerate(command) if character in " \t"), len(command))
-        program, index = command[:end], end
-    arguments = [program] if command else []
-    current: list[str] | None = None
-    quoted = False
-    while index < len(command):
-        character = command[index]
-        if character in " \t" and not quoted:
-            if current is not None:
-                arguments.append("".join(current))
-                current = None
-            index += 1
-            continue
-        current = [] if current is None else current
-        if character == "\\":
-            count = len(command[index:]) - len(command[index:].lstrip("\\"))
-            index += count
-            if command[index:index + 1] == '"':
-                current.append("\\" * (count // 2))
-                if count % 2:
-                    current.append('"')
-                    index += 1
-            else:
-                current.append("\\" * count)
-        elif character == '"':
-            if quoted and command[index + 1:index + 2] == '"':
-                current.append('"')
-                index += 2
-            else:
-                quoted = not quoted
-                index += 1
-        else:
-            current.append(character)
-            index += 1
-    if current is not None:
-        arguments.append("".join(current))
-    return arguments
-
-
-def program_name(path: str) -> str:
-    """The base name of a Windows program as an executable name, without ``.exe``, in lower case."""
-    name = path.replace("\\", "/").rsplit("/", 1)[-1].lower()
-    return name[:-4] if name.endswith(".exe") else name
-
-
-@dataclass
-class WindowsPaths:
-    """Maps the NT device paths of a Windows recording to absolute paths of the form ``/D:/dir/name``, with the recorded
-    checkout replaced by the checkout that ``check`` reads, its paths spelled as Git tracks them."""
-
-    devices: dict[str, str]
-    drive: str  # the drive of the recorded checkout, such as ``D:``
-    recorded_roots: tuple[str, ...]  # the forms of the recorded checkout, as paths of the form above
-    root: str
-    spelling: dict[str, str]  # tracked file or directory in lower case -> its tracked spelling
-    temporary: str = ""  # the temporary directory of the unit whose lines are converted
-
-    @staticmethod
-    def of(settings: dict, root: str, project: Checkout) -> WindowsPaths:
-        spelling = {path.lower(): path for path in project.tracked | project.directories if path}
-        roots = tuple(sorted({dos_form(path) for path in settings["roots"]}, key=len, reverse=True))
-        return WindowsPaths(settings["devices"], settings["roots"][0][:2], roots, root, spelling)
-
-    def dos(self, path: str) -> str:
-        for device, drive in sorted(self.devices.items(), key=lambda item: -len(item[0])):
-            if path[:len(device)].lower() == device.lower() and path[len(device):len(device) + 1] in ("", "\\"):
-                return drive + path[len(device):]
-        return path
-
-    def convert(self, path: str) -> str:
-        """The absolute form of a device or drive path."""
-        form = dos_form(self.dos(path))
-        folded = form.lower()
-        if self.temporary and folded.startswith(self.temporary.lower() + "/"):
-            return self.temporary + form[len(self.temporary):]
-        for base in self.recorded_roots:
-            if folded == base.lower():
-                return self.root
-            if folded.startswith(base.lower() + "/"):
-                return self.root + "/" + self.respell(form[len(base) + 1:])
-        return form
-
-    def respell(self, relative: str) -> str:
-        found = self.spelling.get(relative.lower())
-        if found is not None:
-            return found
-        parts = relative.split("/")
-        for index in range(len(parts) - 1, 0, -1):
-            known = self.spelling.get("/".join(parts[:index]).lower())
-            if known is not None:
-                return known + "/" + "/".join(parts[index:])
-        return relative
-
-
-def dos_form(path: str) -> str:
-    """``D:\\dir\\name`` as ``/D:/dir/name``; a path without a drive keeps its own form with forward slashes."""
-    return normalize("/" + path.replace("\\", "/"))
-
-
-def windows_arguments(command: list[str], convert=dos_form) -> list[str]:
-    """The arguments with forward slashes, each drive-prefixed path (standalone or after ``-C`` / ``--<opt>=``)
-    converted by ``convert``."""
-    converted: list[str] = []
-    for argument in command:
-        if re.match(r"^[A-Za-z]:[\\/]", argument):
-            converted.append(convert(argument))
-        elif argument.startswith("-C") and re.match(r"^[A-Za-z]:[\\/]", argument[2:]):
-            converted.append("-C" + convert(argument[2:]))
-        elif "=" in argument and re.match(r"^[A-Za-z]:[\\/]", argument.split("=", 1)[1]):
-            option, value = argument.split("=", 1)
-            converted.append(option + "=" + convert(value))
-        else:
-            converted.append(argument.replace("\\", "/"))
-    return converted
-
-
-def attribute(lines: list[EtwLine], records: list[dict]) -> dict[str, list[tuple[int, EtwLine]]]:
-    """The lines of each unit, by its unit name. A process belongs to the unit whose root process it descends from,
-    by the latest start of each process id before the line until its stop; a root process whose id no other unit
-    reuses forms its own group even without a start event."""
-    roots = {(str(record["pid"]), str(record["launcher"])): record["unit"] for record in records}
-    pid_counts: dict[str, int] = {}
-    for record in records:
-        pid = str(record["pid"])
-        pid_counts[pid] = pid_counts.get(pid, 0) + 1
-    unstarted = {str(record["pid"]): record["unit"] for record in records if pid_counts[str(record["pid"])] == 1}
-    current: dict[str, str | None] = {}
-    parent_unit: dict[str, str | None] = {}
-    grouped: dict[str, list[tuple[int, EtwLine]]] = {record["unit"]: [] for record in records}
-    for index, line in enumerate(lines):
-        if line.operation == "start":
-            parent = parent_unit[line.ppid] if line.ppid in parent_unit else unstarted.get(line.ppid)
-            unit = roots.get((line.pid, line.ppid), parent)
-            current[line.pid] = parent_unit[line.pid] = unit
-        elif line.operation == "stop":
-            if line.pid in current:
-                current[line.pid] = None
-            elif (line.pid, line.ppid) in roots or (line.pid in unstarted and not line.ppid):
-                current[line.pid] = None
-            continue
-        elif (line.pid, line.ppid) in roots:
-            unit = current[line.pid] = parent_unit[line.pid] = roots[(line.pid, line.ppid)]
-        else:
-            unit = current[line.pid] if line.pid in current else unstarted.get(line.pid)
-        if unit is not None:
-            grouped[unit].append((index, line))
-    return grouped
-
-
-def file_of_main_stream(path: str) -> str | None:
-    """A Windows path without a ``::$DATA`` suffix, which names the file's main stream, or None for a path that names
-    another stream, such as a download's ``<file>:Zone.Identifier``."""
-    if path.upper().endswith(MAIN_STREAM):
-        path = path[:-len(MAIN_STREAM)]
-    return None if ":" in (path[2:] if re.match(r"^[A-Za-z]:", path) else path) else path
-
-
-def windows_events(lines: list[tuple[int, EtwLine]], record: dict, paths: WindowsPaths) -> list[Event]:
-    """The file events of one unit's lines, in the records that ``classify`` takes on Linux. The consumer writes the
-    first enumeration of each open of a directory, so each listing is one event, as on Linux."""
-    executable: dict[str, str] = {}
-    root_program = program_name(record["command"][0])
-    cache = dos_form(record["cache"])
-    paths.temporary = dos_form(record["temporary"])
-    cwd = paths.convert(record["cwd"])
-    root_pid = str(record["pid"])
-    # ETW reports no working directory, so only the unit's root process has one: the working directory of its record.
-    workdirs: dict[str, str | None] = {root_pid: cwd}
-    events = []
-    for _, line in lines:
-        if line.operation == "stop":
-            continue
-        if line.operation != "start":
-            file_path = file_of_main_stream(line.path)
-            if file_path is None:
-                continue  # another stream than the main one is no repository path
-            line = replace(line, path=file_path)
-        if line.operation == "start":
-            executable[line.pid] = program_name(line.path)
-            workdirs[line.pid] = cwd if (line.pid, line.ppid) == (root_pid, str(record["launcher"])) else None
-            arguments = None if line.command is None else tuple(windows_arguments(windows_argv(line.command), paths.convert))
-            events.append(Event(line.pid, executable[line.pid], "exec", paths.convert(line.path), workdirs[line.pid], arguments))
-            continue
-        program = executable.get(line.pid, root_program if line.pid == root_pid else "?")
-        workdir = workdirs.get(line.pid)
-        if line.operation in ("enum", "enum-absent"):
-            directory, _, pattern = line.path.rpartition("\\")
-            if not pattern or WILDCARDS & set(pattern):
-                events.append(Event(line.pid, program, "list", paths.convert(directory), workdir))
-            else:
-                events.append(Event(line.pid, program, "stat" if line.operation == "enum" else "absent", paths.convert(line.path), workdir))
-            continue
-        path = dos_form(paths.dos(line.path))
-        if path.lower().startswith(cache.lower() + "/"):
-            # The bytecode cache mirrors a source path without its drive; give it the checkout's drive and map it.
-            path = cache + paths.convert(paths.drive + path[len(cache):])
-        else:
-            path = paths.convert(line.path)
-        if line.operation in ETW_KINDS:
-            events.append(Event(line.pid, program, ETW_KINDS[line.operation], path, workdir))
-    return events
 
 
 # --- classification -------------------------------------------------------------------------------------------
@@ -2816,11 +2086,11 @@ def recorded_start(record: dict) -> Start:
     return Start(program_name(record["command"][0]), cwd, tuple(resolve(cwd, argument) for argument in non_option_arguments(record["command"])))
 
 
-def recorded_windows_start(record: dict, paths: WindowsPaths) -> Start:
-    """The recorded command of a Windows unit as a start, its paths mapped as ``paths`` maps the event paths."""
-    arguments = tuple(paths.convert(argument if re.match(r"^[A-Za-z]:[\\/]", argument) else record["cwd"] + "\\" + argument)
+def recorded_windows_start(record: dict, convert: Callable[[str], str]) -> Start:
+    """The recorded command of a Windows unit as a start, its paths mapped by ``convert`` as the event paths are."""
+    arguments = tuple(convert(argument if re.match(r"^[A-Za-z]:[\\/]", argument) else record["cwd"] + "\\" + argument)
                       for argument in non_option_arguments(record["command"]))
-    return Start(program_name(record["command"][0]), paths.convert(record["cwd"]), arguments)
+    return Start(program_name(record["command"][0]), convert(record["cwd"]), arguments)
 
 
 # --- the stored lists -------------------------------------------------------------------------------------------
@@ -3010,21 +2280,16 @@ def load_units(output: Path) -> list[dict]:
     return sorted(units, key=lambda unit: (unit["kind"], unit["name"], unit["unit"]))
 
 
-def parse_unit(arguments: tuple[str, tuple[str, ...], str]) -> list[Event]:
-    trace, keep, start = arguments
-    path = Path(trace)
-    return parse_trace(path, keep, start) if path.is_file() else []
-
-
 def classify_units(output: Path, project: Checkout, records: list[dict], settings: dict | None = None) -> list[Unit]:
     if settings is not None and settings["trace_set"] == "etw":
         return classify_etw_units(output, project, records, settings)
+    platform = platform_recording(etw=False)
     jobs = [(str(output / "traces" / record["trace"]), (str(project.root), record["temporary"]), record["cwd"]) for record in records]
     if len(jobs) > 1:
         with concurrent.futures.ProcessPoolExecutor(max_workers=2) as pool:
-            parsed = list(pool.map(parse_unit, jobs))
+            parsed = list(pool.map(platform.parse_unit, jobs))
     else:
-        parsed = [parse_unit(job) for job in jobs]
+        parsed = [platform.parse_unit(job) for job in jobs]
     return [Unit(record, unit_reads(UnitRecording(events, record["temporary"], project, lookups=unit_lookups(output, record, normalize)),
                                     recorded_start(record)),
                  tuple(sorted({event.path for event in events if event.kind == "write"}))) for record, events in zip(records, parsed)]
@@ -3047,82 +2312,9 @@ def unreported_node_memberships(unit: UnitRecording, *, fold: bool = False) -> s
     return {directory or "." for directory in directories - ignored_paths(unit.project, directories, directories, fold=fold)}
 
 
-def process_started(pid: int) -> int | None:
-    """The start time of the running process ``pid``, in the system's own unit, or None when no process runs under it. A
-    process id comes back after its process ends; the start time tells the processes that held it apart."""
-    if sys.platform == "win32":
-        import ctypes
-        from ctypes import wintypes
-
-        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
-        kernel.OpenProcess.restype = wintypes.HANDLE
-        kernel.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
-        kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
-        kernel.GetExitCodeProcess.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD))
-        kernel.GetProcessTimes.argtypes = (wintypes.HANDLE, *(ctypes.POINTER(wintypes.FILETIME),) * 4)
-        handle = kernel.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
-        if not handle:
-            return None
-        try:
-            code, times = wintypes.DWORD(), [wintypes.FILETIME() for _ in range(4)]
-            # An ended process whose handle another process still holds can be opened; its exit code is no longer 259.
-            if not kernel.GetExitCodeProcess(handle, ctypes.byref(code)) or code.value != 259:  # STILL_ACTIVE
-                return None
-            if not kernel.GetProcessTimes(handle, *(ctypes.byref(time) for time in times)):
-                return None
-            return times[0].dwHighDateTime << 32 | times[0].dwLowDateTime
-        finally:
-            kernel.CloseHandle(handle)
-    try:
-        status = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return None
-    fields = status[status.rindex(")") + 2:].split()  # the command name in parentheses may hold spaces
-    return None if fields[0] in ("Z", "X") else int(fields[19])
-
-
-def consumer_runs(settings: dict) -> bool:
-    """Whether the ETW consumer that start stored still runs: a process under its id with its start time."""
-    pid, started = settings.get("consumer"), settings.get("consumer_started")
-    return isinstance(pid, int) and started is not None and process_started(pid) == started
-
-
-def read_log(log: Path) -> tuple[re.Match | None, str]:
-    """The consumer's summary line in its log, None before it wrote one, and the log's text."""
-    text = log.read_text(encoding="utf-8", errors="replace") if log.is_file() else ""
-    return ETW_SUMMARY.search(text), text
-
-
-def quoted_log(log: Path, text: str) -> str:
-    return f"its log {log} reads: {text.strip()}" if text.strip() else f"its log {log} is empty"
-
-
-def stop_session(output: Path, settings: dict) -> tuple[float, re.Match]:
-    """Stop the ETW consumer unless it has stopped, and return the seconds the stop took and its summary line. A consumer
-    whose process is gone without a summary line fails at once; one that still runs fails after the wait."""
-    log, stop = output / "logs" / "etw.log", output / "logs" / "etw.stop"
-    consumer = f"the ETW consumer (process {settings.get('consumer')})"
-    started = time.perf_counter()
-    deadline = None  # set when check writes the stop file
-    while True:
-        found, text = read_log(log)
-        if found is None and not consumer_runs(settings):
-            found, text = read_log(log)  # the summary line may have come just before the consumer ended
-            if found is None:
-                when = "before the stop" if deadline is None else "after the stop without writing its summary line"
-                raise RecordingError(f"{consumer} ended {when}; {quoted_log(log, text)}")
-        if found is not None:
-            return time.perf_counter() - started, found
-        if deadline is None:
-            stop.write_text("stop\n", encoding="utf-8")
-            deadline = time.monotonic() + ETW_WAIT_SECONDS
-        elif time.monotonic() > deadline:
-            raise RecordingError(f"{consumer} still runs {ETW_WAIT_SECONDS} s after the stop; {quoted_log(log, text)}")
-        time.sleep(0.05)
-
-
 def classify_etw_units(output: Path, project: Checkout, records: list[dict], settings: dict) -> list[Unit]:
-    seconds, summary = stop_session(output, settings)
+    platform = platform_recording(etw=True)
+    seconds, summary = platform.stop_session(output, settings)
     drained, events, lines, lost = (int(value) for value in summary.groups())
     if lost:
         raise RecordingError(f"the ETW session lost {lost} events; the recording is incomplete")
@@ -3130,13 +2322,13 @@ def classify_etw_units(output: Path, project: Checkout, records: list[dict], set
     root = str(project.root) if os.sep == "/" else dos_form(str(project.root))
     # Paths under the recorded checkout map to the checked one; a Git directory outside it keeps its recorded form.
     project = replace(project, git_directories=(root + "/.git", *(dos_form(path) for path in settings.get("git_directories", ()))))
-    paths = WindowsPaths.of(settings, root, project)
-    grouped = attribute(read_events(output / settings["events"]), records)
+    paths = platform.WindowsPaths.of(settings, root, project.tracked | project.directories)
+    grouped = platform.attribute(platform.read_events(output / settings["events"]), records)
     units = []
     for record in records:
-        unit_events = windows_events(grouped[record["unit"]], record, paths)
+        unit_events = platform.windows_events(grouped[record["unit"]], record, paths)
         recording = UnitRecording(unit_events, dos_form(record["temporary"]), project, root, unit_lookups(output, record, paths.convert, by_thread=False))
-        units.append(Unit(record, unit_reads(recording, recorded_windows_start(record, paths), fold=True,
+        units.append(Unit(record, unit_reads(recording, recorded_windows_start(record, paths.convert), fold=True,
                                              memberships=unreported_node_memberships(recording, fold=True)),
                           tuple(sorted({event.path for event in unit_events if event.kind == "write"}))))
     settings["etw_note"] = (f"Stopped the ETW session in {seconds:.2f} s (the consumer drained it in {drained} ms: {events} events, "
@@ -3259,23 +2451,7 @@ def granted_write_directories(output: Path, provided: dict[str, dict], suite: su
     return tuple(directories)
 
 
-WINDOWS_SYSTEM_PREFIXES = ("windows", "programdata/microsoft/crypto")
-WINDOWS_USER_CACHE_SUBPATHS = (
-    "/appdata/locallow/microsoft/cryptneturlcache",
-    "/appdata/roaming/microsoft/systemcertificates",
-)
 MAX_DEPARTURES_PER_ENTRY = 10
-
-
-def is_windows_system_path(probe: str, system_root: str | None = None) -> bool:
-    """Whether a lowercased Windows ``dos_form`` path outside the checkout lies in an OS directory or OS-managed cache."""
-    if system_root and (probe == system_root or probe.startswith(system_root + "/")):
-        return True
-    if len(probe) >= 4 and probe[0] == "/" and probe[1].isalpha() and probe[2:4] == ":/":
-        rest = probe[4:]
-        if any(rest == prefix or rest.startswith(prefix + "/") for prefix in WINDOWS_SYSTEM_PREFIXES):
-            return True
-    return any(probe.endswith(subpath) or (subpath + "/") in probe for subpath in WINDOWS_USER_CACHE_SUBPATHS)
 
 
 def write_departures(output: Path, recorded: list[tuple[suite_selection.Suite, Unit, Reads]], root: Path,
@@ -3298,7 +2474,7 @@ def write_departures(output: Path, recorded: list[tuple[suite_selection.Suite, U
             if any(probe == grant or probe.startswith(grant + "/") for grant in folded_grants):
                 continue
             inside_checkout = (probe if etw else path).startswith((folded_root if etw else checkout_root) + "/")
-            if etw and not inside_checkout and is_windows_system_path(probe, system_root):
+            if etw and not inside_checkout and platform_recording(etw).is_windows_system_path(probe, system_root):
                 continue
             if inside_checkout:
                 display = path[len(checkout_root) + 1:]
@@ -3407,7 +2583,7 @@ def run_check(options: argparse.Namespace) -> int:
     report_departures(departures)
     list_path = suite_list_path(root, options.suites)
     if settings["mode"] == "full":
-        return write_full_result(options, output, list_path, recorded, settings, departures)
+        return write_full_result(options, output, list_path, suite_list, recorded, project.tracked, settings, departures)
     document = additions_document(list_path, suite_list, recorded, project.tracked)
     target = options.additions or output / "additions.json"
     target.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
@@ -3527,15 +2703,19 @@ def etw_summary(settings: dict) -> str:
     return f"\n{settings['etw_note']}\n" if "etw_note" in settings else ""
 
 
-def write_full_result(options: argparse.Namespace, output: Path, list_path: str,
-                      recorded: list[tuple[suite_selection.Suite, Unit, Reads]], settings: dict,
+def write_full_result(options: argparse.Namespace, output: Path, list_path: str, suite_list: suite_selection.SuiteList,
+                      recorded: list[tuple[suite_selection.Suite, Unit, Reads]], tracked: frozenset[str], settings: dict,
                       departures: list[tuple[str, str]] = ()) -> int:
+    def has_additions(suite: suite_selection.Suite, entry: str, reads: Reads) -> bool:
+        return not outside(reads, stored_lists(suite, entry, suite_list.always, tracked, suite_list.unit_lookups_map(suite, entry))).empty()
+
     document = {"kind": "full-recording", "suite_list": list_path,
                 **({"job": settings["job"]} if "job" in settings else {}),
                 "entries": [{"suite": suite.name, "entry": unit.record["name"], **({"job": unit.record["job"]} if "job" in unit.record else {}),
                              "exit_code": unit.record["exit_code"], "skipped": unit.record["skipped"],
                              "deselected": unit.record.get("deselected", 0), "incomplete_report": unit.record.get("incomplete_report"),
-                             "seconds": unit.record["seconds"], "reads": reads.document()}
+                             "seconds": unit.record["seconds"], "additions": has_additions(suite, unit.record["name"], reads),
+                             "reads": reads.document()}
                             for suite, unit, reads in recorded]}
     target = options.additions or output / "full-recording.json"
     target.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
@@ -3859,7 +3039,7 @@ def full_recording_problem(document: dict) -> str | None:
         return "job is no string"
     if not isinstance(document.get("entries"), list):
         return "entries is no list"
-    allowed = {"suite", "entry", "job", "exit_code", "skipped", "deselected", "incomplete_report", "seconds", "reads"}
+    allowed = {"suite", "entry", "job", "exit_code", "skipped", "deselected", "incomplete_report", "seconds", "additions", "reads"}
     for index, entry in enumerate(document["entries"]):
         if not isinstance(entry, dict):
             return f"entries[{index}] is no object"
@@ -3887,6 +3067,8 @@ def full_recording_problem(document: dict) -> str | None:
         seconds = entry.get("seconds")
         if isinstance(seconds, bool) or not isinstance(seconds, (int, float)):
             return f"entries[{index}].seconds is no number"
+        if not isinstance(entry.get("additions", False), bool):
+            return f"entries[{index}].additions is no boolean"
         if problem := reads_problem(entry.get("reads"), f"entries[{index}].reads"):
             return problem
     return None
@@ -4332,370 +3514,6 @@ def apply_full(documents: list[dict], raw: suite_selection.SuiteList, resolved: 
     return report
 
 
-# --- the shared digests ----------------------------------------------------------------------------------------
-
-
-def loaded_modules(script: Path) -> list[Path]:
-    """The script and every module of the shared CI that it loads when it runs (``recording_modules.py``), resolved on
-    the search path that this script sets."""
-    def read(path: str) -> str | None:
-        return Path(path).read_text(encoding="utf-8") if Path(path).is_file() else None
-
-    return [Path(path) for path in recording_modules.loaded_modules(script.as_posix(), read, [folder.as_posix() for folder in MODULE_PATH])]
-
-
-SUITE_JOBS = SHARED_FOLDER.parent / ".github" / "workflows" / "suite-jobs.yml"  # the shared workflow that runs the entry files
-PIPELINE_WORKFLOW = SHARED_FOLDER.parent / ".github" / "workflows" / "pipeline.yml"
-TIMEOUTS_FILE = SHARED_FOLDER / "pipeline" / "timeouts.json"
-WINDOWS_ONLY_PARTS = ("etw-consumer/", "etw_consumer_build.py")
-PINS_FILE = SHARED_FOLDER / "repository-hygiene" / "pins.json"
-TOOL_INSTALLER_FILES = (SHARED_FOLDER / "repository-hygiene" / "install_tools.py", SHARED_FOLDER / "repository-hygiene" / "pins.py")
-LANGUAGE_STEP_FOLDERS = {"python": SHARED_FOLDER / "python-language-step"}
-LANGUAGE_STEP_PYTHON_TOOLS = {"python": ("ruff", "mypy")}
-# The shared folders whose files each pipeline part's job runs, apart from the consumer kit, which no job runs; with
-# the part's extra files, its time limit in ``timeouts.json`` and its job in the pipeline workflow (``part_job_text``)
-# they make up its ``part:<name>`` digest. Kept equal to ``PART_DIGEST_FOLDERS`` and ``PART_DIGEST_FILES`` of
-# actions/repository-hygiene/promote_v1.py, as ``SharedDigestScopeTests`` in tests/test_suite_selection_reuse.py checks.
-PART_DIGEST_FOLDERS: dict[str, tuple[Path, ...]] = {
-    "custom": (),
-    "dotnet-test": (SHARED_FOLDER / "dotnet-test",),
-    "dotnet-verify": (SHARED_FOLDER / "dotnet-verify",),
-    "fs25-verify": (SHARED_FOLDER / "fs25-verify",),
-    "node-test": (SHARED_FOLDER / "node-test",),
-    "powershell-test": (SHARED_FOLDER / "powershell-test",),
-    "python-test": (SHARED_FOLDER / "python-tests",),
-    "python-verify": (SHARED_FOLDER / "python-tests",),
-}
-PART_DIGEST_FILES: dict[str, tuple[Path, ...]] = {
-    "custom": (SHARED_FOLDER / "pipeline" / "schema" / "v1" / "setups.json",),
-    "fs25-verify": (SHARED_FOLDER / "repository-hygiene" / "action.yml",),
-}
-PART_EXCLUDED_FOLDERS = ("consumer-kit",)
-HYGIENE_FOLDER = SHARED_FOLDER / "repository-hygiene"
-# Each hygiene check's scripts, tool pins and pipeline workflow block/step; kept equal to ``HYGIENE_DIGEST_*`` of
-# actions/repository-hygiene/promote_v1.py, as ``SharedDigestScopeTests`` in tests/test_suite_selection_reuse.py checks.
-HYGIENE_DIGEST_SCRIPTS: dict[str, tuple[str, ...]] = {
-    "actionlint": ("hygiene.py", "install_tools.py", "pins.py"),
-    "zizmor": ("hygiene.py", "install_tools.py", "pins.py"),
-    "zizmor-policy": ("zizmor-policy.yml",),
-    "packages": ("hygiene.py", "dependabot_coverage.py", "package-ecosystems.json"),
-    "markdown": ("hygiene.py", "link_check.py"),
-    "reuse": ("hygiene.py", "install_tools.py", "pins.py"),
-}
-HYGIENE_DIGEST_PINS: dict[str, tuple[tuple[str, str], ...]] = {
-    "actionlint": (("tools", "actionlint"), ("tools", "shellcheck")),
-    "zizmor": (("tools", "zizmor"),),
-    "reuse": (("python", "reuse"),),
-}
-HYGIENE_DIGEST_WORKFLOW: dict[str, tuple[str, str]] = {
-    "actionlint": ("job", "repository-hygiene"),
-    "zizmor": ("job", "repository-hygiene"),
-    "packages": ("plan-step", "coverage"),
-    "markdown": ("plan-step", "links"),
-    "reuse": ("job", "repository-hygiene"),
-}
-# The line that ends a job's block in the pipeline workflow: the next job (``  <name>:``) or a top-level key.
-JOB_BOUNDARY = re.compile(r"^(?:  )?[A-Za-z_][A-Za-z0-9_-]*:(?:\s|$)")
-
-
-def _canonical_json(value: object) -> bytes:
-    return json.dumps(value, sort_keys=True, separators=(",", ":")).encode("utf-8")
-
-
-def _folder_files(folder: Path) -> list[Path]:
-    return [path for path in folder.rglob("*") if path.is_file() and "__pycache__" not in path.relative_to(folder).parts]
-
-
-def platform_files(platform: str) -> list[Path]:
-    """The files of one platform's recording digest: the recording step's folder (without the Windows-only ETW
-    consumer files on Linux), every module outside it that the recording step loads, and the shared workflow of the
-    suite jobs."""
-    if platform not in suite_selection.OPERATING_SYSTEMS:
-        raise RecordingError(f"unknown platform {platform!r}")
-    folder = Path(__file__).resolve().parent
-    files: set[Path] = set()
-    for path in _folder_files(folder):
-        relative = path.relative_to(folder).as_posix()
-        if platform == "linux" and relative.startswith(WINDOWS_ONLY_PARTS):
-            continue
-        files.add(path)
-    files.update(loaded_modules(Path(__file__).resolve()))
-    if SUITE_JOBS.is_file():
-        files.add(SUITE_JOBS)
-    return sorted(files)
-
-
-def shared_name(path: Path) -> str:
-    """The name of a shared file in a digest: its path from the folder of the shared parts, with ``/`` separators."""
-    return Path(os.path.relpath(path, SHARED_FOLDER)).as_posix()
-
-
-def files_digest(files: Collection[Path], extra_entries: dict[str, bytes] | None = None) -> str:
-    """The SHA-256 over the name and the SHA-256 of the content of every file and extra entry, in code-point order of
-    their names: a Windows path sorts case-insensitively, so ``Path`` order differs between the platforms."""
-    entries = {shared_name(path): path.read_bytes() for path in files}
-    if extra_entries:
-        entries.update(extra_entries)
-    lines = "".join(f"{hashlib.sha256(entries[name]).hexdigest()}  {name}\n" for name in sorted(entries))
-    return hashlib.sha256(lines.encode("utf-8")).hexdigest()
-
-
-def _load_pins_document() -> dict:
-    if not PINS_FILE.is_file():
-        return {}
-    try:
-        document = json.loads(PINS_FILE.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-    return document if isinstance(document, dict) else {}
-
-
-def tool_digests(pins: dict | None = None) -> dict[str, str]:
-    """One digest per pinned tool in ``pins.json``, keyed as ``tool:<name>``."""
-    document = _load_pins_document() if pins is None else pins
-    if not document:
-        return {}
-    installer = [path for path in TOOL_INSTALLER_FILES if path.is_file()]
-    digests: dict[str, str] = {}
-    if isinstance(document.get("node"), dict):
-        digests["tool:node"] = files_digest((), {"pins:node": _canonical_json(document["node"])})
-    for section in ("tools", "python"):
-        entries = document.get(section)
-        if isinstance(entries, dict):
-            for name, entry in sorted(entries.items()):
-                digests[f"tool:{name}"] = files_digest(installer, {f"pins:{section}/{name}": _canonical_json(entry)})
-    return digests
-
-
-def language_step_digests(pins: dict | None = None) -> dict[str, str]:
-    """One digest per shared language step, keyed as ``language:<name>``: the files of its folder outside the consumer
-    kit, which no job runs, the tool installer and the pins of its Python tools."""
-    document = _load_pins_document() if pins is None else pins
-    installer = [path for path in TOOL_INSTALLER_FILES if path.is_file()]
-    python_pins = document.get("python") if isinstance(document.get("python"), dict) else {}
-    digests: dict[str, str] = {}
-    for name, folder in sorted(LANGUAGE_STEP_FOLDERS.items()):
-        if not folder.is_dir():
-            continue
-        files = part_files((folder,)) + installer
-        extra = {f"pins:python/{tool}": _canonical_json(python_pins[tool])
-                 for tool in LANGUAGE_STEP_PYTHON_TOOLS.get(name, ()) if tool in python_pins}
-        digests[f"language:{name}"] = files_digest(files, extra)
-    return digests
-
-
-def part_job_text(workflow: str, job: str) -> str | None:
-    """The lines of the pipeline workflow that a part's job runs under: the workflow's lines before ``jobs:`` and the
-    job's own block, from its ``  <job>:`` line to the next job line or top-level key (``JOB_BOUNDARY``) or the end of
-    the file, without trailing blank lines and trailing comments at the job's indentation or less, so that a comment
-    inside the job keeps the rest of the job in it; None when the workflow has no such job.
-    ``promote_v1.part_job_text`` reads it the same way."""
-    lines = workflow.splitlines()
-    try:
-        jobs = lines.index("jobs:")
-        start = lines.index(f"  {job}:", jobs + 1)
-    except ValueError:
-        return None
-    end = start + 1
-    while end < len(lines) and not JOB_BOUNDARY.match(lines[end]):
-        end += 1
-    block = lines[start:end]
-    while block and (not block[-1].strip() or (block[-1].lstrip().startswith("#") and not block[-1].startswith("   "))):
-        block.pop()
-    return "\n".join(lines[:jobs] + block) + "\n"
-
-
-def plan_step_text(workflow: str, step_id: str) -> str | None:
-    """The lines of the pipeline workflow that one light-check step of ``plan`` runs under: the workflow's lines before
-    ``jobs:`` and that step's block in ``jobs.plan.steps``, identified by ``id: <step_id>``, without trailing blank
-    lines and trailing comments at the step's indentation or less; None when absent.
-    ``promote_v1.plan_step_text`` reads it the same way."""
-    lines = workflow.splitlines()
-    try:
-        jobs = lines.index("jobs:")
-        plan_start = lines.index("  plan:", jobs + 1)
-    except ValueError:
-        return None
-    plan_end = plan_start + 1
-    while plan_end < len(lines) and not JOB_BOUNDARY.match(lines[plan_end]):
-        plan_end += 1
-    try:
-        steps_start = lines.index("    steps:", plan_start + 1, plan_end)
-    except ValueError:
-        return None
-    step_starts = [i for i in range(steps_start + 1, plan_end) if lines[i].startswith("      - ")]
-    for pos, start in enumerate(step_starts):
-        end = step_starts[pos + 1] if pos + 1 < len(step_starts) else plan_end
-        block = lines[start:end]
-        if any(line in (f"        id: {step_id}", f"      - id: {step_id}") for line in block):
-            while block and (not block[-1].strip() or (block[-1].lstrip().startswith("#") and not block[-1].startswith("       "))):
-                block.pop()
-            return "\n".join(lines[:jobs] + block) + "\n"
-    return None
-
-
-def _load_timeouts_document() -> dict[str, int]:
-    """Read and validate ``actions/pipeline/timeouts.json``; fails loudly when missing, unreadable or malformed."""
-    if not TIMEOUTS_FILE.is_file():
-        raise RecordingError(f"{shared_name(TIMEOUTS_FILE)} is missing; part digests cannot be taken")
-    try:
-        document = json.loads(TIMEOUTS_FILE.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as error:
-        raise RecordingError(f"{shared_name(TIMEOUTS_FILE)} cannot be read: {error}") from error
-    if (not isinstance(document, dict)
-            or not all(isinstance(k, str) and k and isinstance(v, int) and not isinstance(v, bool) and v > 0
-                       for k, v in document.items())):
-        raise RecordingError(f"{shared_name(TIMEOUTS_FILE)} must map job names to positive integer minute limits")
-    return document
-
-
-def part_files(folders: Collection[Path]) -> list[Path]:
-    """The files of a part's shared folders that its job runs: every file outside the consumer kit."""
-    files: list[Path] = []
-    for folder in folders:
-        if folder.is_dir():
-            files.extend(path for path in _folder_files(folder) if path.relative_to(folder).parts[0] not in PART_EXCLUDED_FOLDERS)
-    return files
-
-
-def _part_digest_inputs() -> dict[str, tuple[list[Path], dict[str, bytes]]]:
-    """Per pipeline part, its files and extra entries. Fails loudly when the pipeline workflow or a part folder is
-    present while the pipeline workflow, a part's job or a part's folder is missing."""
-    workflow_exists = PIPELINE_WORKFLOW.is_file()
-    any_part_folder = any(folder.is_dir() for folders in PART_DIGEST_FOLDERS.values() for folder in folders)
-    if not workflow_exists and not any_part_folder:
-        return {}
-    if not workflow_exists:
-        raise RecordingError(f"{shared_name(PIPELINE_WORKFLOW)} is missing; part digests cannot be taken")
-    workflow_text = PIPELINE_WORKFLOW.read_text(encoding="utf-8")
-    timeouts = _load_timeouts_document()
-    inputs: dict[str, tuple[list[Path], dict[str, bytes]]] = {}
-    for name, folders in sorted(PART_DIGEST_FOLDERS.items()):
-        files: list[Path] = []
-        for folder in folders:
-            folder_files = part_files((folder,)) if folder.is_dir() else []
-            if not folder_files:
-                raise RecordingError(f"the part folder {shared_name(folder)} for part {name} is missing or empty; its part digest cannot be taken")
-            files.extend(folder_files)
-        files.extend(path for path in PART_DIGEST_FILES.get(name, ()) if path.is_file())
-        text = part_job_text(workflow_text, name)
-        if text is None:
-            raise RecordingError(f"the job of the part {name} cannot be found in {shared_name(PIPELINE_WORKFLOW)} "
-                                 f"as a line `  {name}:` under `jobs:`; its part digest cannot be taken")
-        extra: dict[str, bytes] = {f"{shared_name(PIPELINE_WORKFLOW)}#jobs.{name}": text.encode("utf-8")}
-        if name in timeouts:
-            extra[f"{shared_name(TIMEOUTS_FILE)}#{name}"] = _canonical_json(timeouts[name])
-        inputs[name] = (files, extra)
-    return inputs
-
-
-def part_digests() -> dict[str, str]:
-    """One digest per pipeline part, keyed as ``part:<name>``: the files its job runs, its time limit and its job in
-    the pipeline workflow, so that a README, a schema document or another job leaves it unmoved."""
-    return {f"part:{name}": files_digest(files, extra) for name, (files, extra) in _part_digest_inputs().items()}
-
-
-def _hygiene_digest_inputs(pins: dict) -> dict[str, tuple[list[Path], dict[str, bytes]]]:
-    """Per hygiene check, its scripts, tool pin entries and pipeline workflow job or light-check step."""
-    workflow_text = PIPELINE_WORKFLOW.read_text(encoding="utf-8") if PIPELINE_WORKFLOW.is_file() else None
-    inputs: dict[str, tuple[list[Path], dict[str, bytes]]] = {}
-    for name, scripts in sorted(HYGIENE_DIGEST_SCRIPTS.items()):
-        files = [HYGIENE_FOLDER / script for script in scripts if (HYGIENE_FOLDER / script).is_file()]
-        extra: dict[str, bytes] = {}
-        for section, tool in HYGIENE_DIGEST_PINS.get(name, ()):
-            entries = pins.get(section)
-            if isinstance(entries, dict) and tool in entries:
-                extra[f"pins:{section}/{tool}"] = _canonical_json(entries[tool])
-        if workflow_text is not None and name in HYGIENE_DIGEST_WORKFLOW:
-            kind, target = HYGIENE_DIGEST_WORKFLOW[name]
-            if kind == "job":
-                text = part_job_text(workflow_text, target)
-                if text is None:
-                    raise RecordingError(f"the job {target} for hygiene check {name} cannot be found in {shared_name(PIPELINE_WORKFLOW)} "
-                                         f"as a line `  {target}:` under `jobs:`; its digest cannot be taken")
-                extra[f"{shared_name(PIPELINE_WORKFLOW)}#jobs.{target}"] = text.encode("utf-8")
-            else:
-                text = plan_step_text(workflow_text, target)
-                if text is None:
-                    raise RecordingError(f"the step {target} of plan for hygiene check {name} cannot be found in {shared_name(PIPELINE_WORKFLOW)}; "
-                                         f"its digest cannot be taken")
-                extra[f"{shared_name(PIPELINE_WORKFLOW)}#jobs.plan.steps.{target}"] = text.encode("utf-8")
-        if files or extra:
-            inputs[name] = (files, extra)
-    return inputs
-
-
-def hygiene_digests(pins: dict | None = None) -> dict[str, str]:
-    """One digest per hygiene check, keyed as ``hygiene:<name>``: its scripts, tool pins and pipeline workflow job or
-    light-check step, with ``hygiene:zizmor-policy`` separate so consumers with their own zizmor config ignore it."""
-    document = _load_pins_document() if pins is None else pins
-    return {f"hygiene:{name}": files_digest(files, extra) for name, (files, extra) in _hygiene_digest_inputs(document).items()}
-
-
-def shared_digest_scopes() -> dict[str, list[str]]:
-    """The entry names of every shared CI digest, keyed like ``shared_digests``: each file by ``shared_name`` and each
-    extra entry by its own name. ``SharedDigestScopeTests`` in tests/test_suite_selection_reuse.py ties them to
-    ``promote_v1.commit_digest_scopes``."""
-    pins = _load_pins_document()
-    installer = [path for path in TOOL_INSTALLER_FILES if path.is_file()]
-    scopes: dict[str, list[str]] = {f"platform:{platform}": [shared_name(path) for path in platform_files(platform)]
-                                    for platform in suite_selection.OPERATING_SYSTEMS}
-    if isinstance(pins.get("node"), dict):
-        scopes["tool:node"] = ["pins:node"]
-    for section in ("tools", "python"):
-        entries = pins.get(section)
-        if isinstance(entries, dict):
-            for name in entries:
-                scopes[f"tool:{name}"] = [*(shared_name(path) for path in installer), f"pins:{section}/{name}"]
-    python_pins = pins.get("python") if isinstance(pins.get("python"), dict) else {}
-    for name, folder in LANGUAGE_STEP_FOLDERS.items():
-        if folder.is_dir():
-            scopes[f"language:{name}"] = [*(shared_name(path) for path in part_files((folder,)) + installer),
-                                          *(f"pins:python/{tool}" for tool in LANGUAGE_STEP_PYTHON_TOOLS.get(name, ()) if tool in python_pins)]
-    for name, (files, extra) in _part_digest_inputs().items():
-        scopes[f"part:{name}"] = [*(shared_name(path) for path in files), *extra]
-    for name, (files, extra) in _hygiene_digest_inputs(pins).items():
-        scopes[f"hygiene:{name}"] = [*(shared_name(path) for path in files), *extra]
-    return {name: sorted(entries) for name, entries in sorted(scopes.items())}
-
-
-def shared_digests() -> dict[str, str]:
-    """All shared CI digests: one per platform (``platform:linux``, ``platform:windows``), one per pinned tool
-    (``tool:<name>``), one per language step (``language:<name>``), one per pipeline part (``part:<name>``) and one
-    per hygiene check (``hygiene:<name>``), sorted by key."""
-    pins = _load_pins_document()
-    digests = {f"platform:{platform}": files_digest(platform_files(platform)) for platform in suite_selection.OPERATING_SYSTEMS}
-    digests.update(tool_digests(pins))
-    digests.update(language_step_digests(pins))
-    digests.update(part_digests())
-    digests.update(hygiene_digests(pins))
-    return dict(sorted(digests.items()))
-
-
-def run_digest(options: argparse.Namespace) -> int:
-    digests = shared_digests()
-    rendered = json.dumps(digests, sort_keys=True, separators=(",", ":"))
-    print(f"shared CI digests {rendered}")
-    if options.github_output is not None:
-        with options.github_output.open("a", encoding="utf-8") as handle:
-            handle.write(f"shared-digests={rendered}\n")
-    if options.expect is not None:
-        try:
-            expected = json.loads(options.expect)
-        except json.JSONDecodeError as error:
-            print(f"The expected shared CI digests could not be read as JSON: {error}", file=sys.stderr)
-            return 1
-        if not isinstance(expected, dict) or not expected or not all(isinstance(k, str) and isinstance(v, str) for k, v in expected.items()):
-            print("The expected shared CI digests must be a non-empty JSON object from digest name to hex digest.", file=sys.stderr)
-            return 1
-        mismatched = [name for name, value in sorted(expected.items()) if digests.get(name) != value]
-        if mismatched:
-            details = ", ".join(f"{name} (got {digests.get(name)}, select took {expected[name]})" for name in mismatched)
-            print(f"The shared CI in {SHARED_FOLDER} differs for {details}: v1 moved during the run. Start the whole run again.", file=sys.stderr)
-            return 1
-    return 0
-
-
 # --- the command line -------------------------------------------------------------------------------------------
 
 
@@ -4768,9 +3586,6 @@ def parse_arguments(argv: list[str]) -> argparse.Namespace:
     kept.add_argument("--keep-all-lists", action="store_true", help="add the recorded reads of every entry file to its stored lists: "
                       "the change since the recorded commit could not be selected")
     applying.add_argument("files", type=Path, nargs="+", help="additions or full-recording results")
-    digesting = commands.add_parser("digest", help="print the shared CI digests per platform, tool and language step")
-    digesting.add_argument("--expect", help="the shared CI digests JSON that select took; any difference fails")
-    digesting.add_argument("--github-output", type=Path, help="append a shared-digests= line to this file")
     options = parser.parse_args(argv)
     if options.command == "start" and options.job is not None and not options.full:
         parser.error("--job goes with --full")
@@ -4786,8 +3601,8 @@ def parse_arguments(argv: list[str]) -> argparse.Namespace:
 def main(argv: list[str] | None = None, *, include_process_startup: bool = False) -> int:
     options = parse_arguments(sys.argv[1:] if argv is None else argv)
     if include_process_startup and options.command == "exec":
-        options._process_startup_seconds = process_elapsed_seconds() or 0.0
-    handlers = {"base": run_base, "start": run_start, "exec": run_exec, "provide": run_provide, "setups": run_setups, "check": run_check, "keep": run_keep, "apply": run_apply, "digest": run_digest}
+        options._process_startup_seconds = platform_recording(sys.platform == "win32").process_elapsed_seconds() or 0.0
+    handlers = {"base": run_base, "start": run_start, "exec": run_exec, "provide": run_provide, "setups": run_setups, "check": run_check, "keep": run_keep, "apply": run_apply}
     try:
         return handlers[options.command](options)
     except (RecordingError, suite_selection.SuiteListError, OSError) as error:
