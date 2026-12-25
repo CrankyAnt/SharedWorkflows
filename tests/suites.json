@@ -30524,6 +30524,21 @@
       }
     },
     {
+      "name": "dotnet-build",
+      "entries": [
+        "tests/test_dotnet_build.py"
+      ],
+      "command": [
+        "python3",
+        "-m",
+        "unittest",
+        "-v"
+      ],
+      "setups": [
+        "python"
+      ]
+    },
+    {
       "name": "dotnet-test",
       "entries": [
         "tests/test_dotnet_test.py"

@@ -105,11 +105,13 @@ SUITE_SELECTION_WINDOWS = "suite-selection-windows"
 POWERSHELL_TEST = "powershell-test"
 FS25_VERIFY = "fs25-verify"
 DOTNET_VERIFY = "dotnet-verify"
+DOTNET_BUILD = "dotnet-build"
 DOTNET_TEST = "dotnet-test"
 NODE_TEST = "node-test"
 PYTHON_TEST = "python-test"
 PYTHON_VERIFY = "python-verify"
 DEFAULT_JOB_TIMEOUT_MINUTES = 10
+DEFAULT_RUNNER_LABEL = "ubuntu-26.04"  # of a project job, whose ``runs-on`` in the pipeline states it
 TIMEOUTS_FILE = PART_FOLDER / "timeouts.json"
 
 
@@ -146,6 +148,7 @@ LANGUAGE_STEP_SHARED_INPUTS = (
 PART_SHARED_INPUTS: dict[str, tuple[str, ...]] = {
     PYTHON_VERIFY: ("actions/python-tests/", *LANGUAGE_STEP_SHARED_INPUTS),
     PYTHON_TEST: ("actions/python-tests/", *LANGUAGE_STEP_SHARED_INPUTS),
+    DOTNET_BUILD: ("actions/dotnet-build/", "actions/dotnet-test/msbuild.py"),
     DOTNET_TEST: ("actions/dotnet-test/",),
     DOTNET_VERIFY: ("actions/dotnet-verify/",),
     FS25_VERIFY: ("actions/fs25-verify/",),
@@ -168,6 +171,7 @@ LANGUAGE_STEP_DIGEST = "language:python"
 # language step out for a python-test part that does not run it.
 PART_DIGESTS: dict[str, tuple[str, ...]] = {
     "custom": ("part:custom",),
+    DOTNET_BUILD: ("part:dotnet-build",),
     DOTNET_TEST: ("part:dotnet-test",),
     DOTNET_VERIFY: ("part:dotnet-verify",),
     FS25_VERIFY: ("part:fs25-verify", "tool:luau-compile"),
@@ -524,13 +528,13 @@ def release_kind_problems(kinds: list[dict]) -> list[Problem]:
     return found
 
 
-def dotnet_project_problems(projects: list[dict]) -> list[Problem]:
-    """Reject ambiguous MSBuild assignments in schema-checked .NET project items."""
+def dotnet_project_problems(part: str, projects: list[dict]) -> list[Problem]:
+    """Reject ambiguous MSBuild assignments in the schema-checked project items of a .NET part."""
     found: list[Problem] = []
     for index, item in enumerate(projects):
         seen: set[str] = set()
         for name in item.get("msbuild-properties", {}):
-            path = ("parts", "dotnet-test", "projects", index, "msbuild-properties", name)
+            path = ("parts", part, "projects", index, "msbuild-properties", name)
             key = name.lower()
             if key == "configuration" and "configuration" in item:
                 found.append(Problem(path, "cannot be set with configuration"))
@@ -616,7 +620,8 @@ def checked_configuration(text: str, versions: dict[int, SchemaVersion]) -> tupl
         parts = document.get("parts", {})
         found = release_kind_problems(parts.get("github-release", {}).get("release-kinds", []))
         found += nexus_release_problems(parts)
-        found += dotnet_project_problems(parts.get("dotnet-test", {}).get("projects", []))
+        for name in (DOTNET_BUILD, DOTNET_TEST):
+            found += dotnet_project_problems(name, parts.get(name, {}).get("projects", []))
     if found:
         raise PlanError("\n".join(problem_text(problem, version) for problem in found))
     scripts = document.get("parts", {}).get(POWERSHELL_TEST, {}).get("scripts", [])
@@ -789,12 +794,14 @@ def declared_input_patterns(name: str, config: dict) -> list[str]:
 # The configuration files that a part's tools find by themselves in a project's folder or a parent of it, in lower
 # case: Windows runners ignore the case of a name, and NuGet accepts several spellings on Linux.
 POSTCSS_SCRIPT_EXTENSIONS = ("ts", "cts", "mts", "js", "cjs", "mjs")
+DOTNET_INPUT_NAMES = frozenset({
+    "global.json", "nuget.config", ".editorconfig", ".globalconfig",
+    "directory.build.props", "directory.build.targets", "directory.build.rsp", "directory.packages.props",
+    "directory.solution.props", "directory.solution.targets",
+})
 IMPLIED_INPUT_NAMES: dict[str, frozenset[str]] = {
-    DOTNET_TEST: frozenset({
-        "global.json", "nuget.config", ".editorconfig", ".globalconfig",
-        "directory.build.props", "directory.build.targets", "directory.build.rsp", "directory.packages.props",
-        "directory.solution.props", "directory.solution.targets",
-    }),
+    DOTNET_BUILD: DOTNET_INPUT_NAMES,
+    DOTNET_TEST: DOTNET_INPUT_NAMES,
     PYTHON_TEST: frozenset({
         "pytest.toml", ".pytest.toml", "pytest.ini", ".pytest.ini", "pyproject.toml", "tox.ini", "setup.cfg", "conftest.py",
     }),
@@ -1233,7 +1240,7 @@ def fold_python_projects(verify_projects: list[dict], test_projects: list[dict])
         for test_project in folded:
             if (
                 not test_project.get("verify")
-                and test_project.get("runner-label", "ubuntu-26.04") == "ubuntu-26.04"
+                and test_project.get("runner-label", DEFAULT_RUNNER_LABEL) == DEFAULT_RUNNER_LABEL
                 and test_project.get("python-version") == verify_project.get("python-version")
                 and test_project.get("working-directory", ".") == verify_project.get("working-directory", ".")
                 and verify_project.get("install", "") in ("", test_project.get("install", ""))
@@ -1266,6 +1273,19 @@ def combine_python_projects(decisions: dict) -> list[str]:
     verify["run"] = False
     verify["combined-into"] = PYTHON_TEST
     return [PYTHON_TEST]
+
+
+def dotnet_build_jobs(projects: list[dict]) -> list[dict]:
+    """The jobs of dotnet-build in the order of their first projects: one per SDK version and runner, since the start of a
+    job can cost more than a small build. A job names its runner only when it is not the default one."""
+    jobs: dict[tuple[str, str], dict] = {}
+    for project in projects:
+        sdk_version, runner = project["sdk-version"], project.get("runner-label", DEFAULT_RUNNER_LABEL)
+        job = jobs.setdefault((sdk_version, runner), {"sdk-version": sdk_version, "projects": []})
+        if runner != DEFAULT_RUNNER_LABEL:
+            job["runner-label"] = runner
+        job["projects"].append({name: value for name, value in project.items() if name not in ("sdk-version", "runner-label")})
+    return list(jobs.values())
 
 
 def github_get(api_url: str, repository: str, token: str | None, path: str, timeout: float = API_TIMEOUT) -> object:
@@ -1605,6 +1625,8 @@ def make_plan(root: Path, versions: dict[int, SchemaVersion], base: str | None, 
         verify_jobs = combine_python_projects(decisions)
         if passes is not None:
             passes.keys = {key: verify_jobs if part == PYTHON_VERIFY else [part] for key, part in running.items()}
+        if decisions.get(DOTNET_BUILD, {}).get("run"):
+            decisions[DOTNET_BUILD]["jobs"] = dotnet_build_jobs(parts[DOTNET_BUILD]["projects"])
         if "scripts" in decisions.get(POWERSHELL_TEST, {}):
             summarize_scripts(decisions[POWERSHELL_TEST])
         if workflow == AUTOMATION and event == "schedule" and FULL_RECORDING_JOB in decisions and decisions[FULL_RECORDING_JOB]["run"]:

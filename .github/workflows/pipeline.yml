@@ -438,6 +438,42 @@ jobs:
           SCRIPT: ${{ fromJSON(needs.plan.outputs.plan).parts['custom'].config.script }}
         run: bash -- "$SCRIPT"
 
+  # One job per SDK version and runner, as the plan groups the projects.
+  dotnet-build:
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.outputs.plan != '' && fromJSON(needs.plan.outputs.plan).parts['dotnet-build'].run }}
+    name: dotnet-build (${{ matrix.job['sdk-version'] }}${{ matrix.job['runner-label'] && format(', {0}', matrix.job['runner-label']) || '' }})
+    strategy:
+      fail-fast: false
+      matrix:
+        job: ${{ fromJSON(needs.plan.outputs.plan).parts['dotnet-build'].jobs }}
+    runs-on: ${{ matrix.job['runner-label'] || 'ubuntu-26.04' }}
+    timeout-minutes: ${{ fromJSON(needs.plan.outputs.plan).timeouts['dotnet-build'] }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event_name == 'repository_dispatch' && github.event.client_payload.sha || '' }}
+          persist-credentials: false
+      - name: Set up the .NET SDK
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: ${{ matrix.job['sdk-version'] }}
+      - name: Restore cached NuGet packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/nuget-packages
+          key: nuget-build-${{ runner.os }}-${{ matrix.job['sdk-version'] }}-${{ hashFiles('**/packages.lock.json', '**/Directory.Packages.props', '**/*.csproj', '**/*.fsproj', '**/*.vbproj') }}
+          restore-keys: nuget-build-${{ runner.os }}-${{ matrix.job['sdk-version'] }}-
+      - name: Build the projects
+        uses: $/actions/dotnet-build
+        env:
+          NUGET_PACKAGES: ${{ runner.temp }}/nuget-packages
+        with:
+          sdk-version: ${{ matrix.job['sdk-version'] }}
+          projects: ${{ toJSON(matrix.job['projects']) }}
+
   dotnet-test:
     needs: plan
     if: ${{ !cancelled() && needs.plan.outputs.plan != '' && fromJSON(needs.plan.outputs.plan).parts['dotnet-test'].run }}
@@ -797,7 +833,7 @@ jobs:
           PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" python3 "$RESOURCE_PATH/plan.py" wait-for-code --head "$HEAD" --pull-request "$PULL_REQUEST" --workflow-ref "$WORKFLOW_REF" --run-id "$RUN_ID" --github-output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY"
 
   verdict:
-    needs: [plan, custom, dotnet-test, dotnet-verify, fs25-verify, node-test, powershell-test, python-test, python-verify, repository-hygiene, suite-selection-jobs, wait-for-code]
+    needs: [plan, custom, dotnet-build, dotnet-test, dotnet-verify, fs25-verify, node-test, powershell-test, python-test, python-verify, repository-hygiene, suite-selection-jobs, wait-for-code]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-slim
     timeout-minutes: ${{ fromJSON(needs.plan.outputs.plan || '{}').timeouts['verdict'] || 5 }}

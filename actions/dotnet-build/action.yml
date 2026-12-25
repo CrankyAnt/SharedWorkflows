@@ -1,0 +1,21 @@
+name: Shared .NET build step
+description: Build .NET projects or solutions without running a test or a program, each with an SDK that matches one version, with the .NET SDK that the job installed.
+inputs:
+  sdk-version:
+    description: The .NET SDK version that builds the projects, as the job gave it to actions/setup-dotnet.
+    required: true
+  projects:
+    description: The projects, as a JSON list of objects with project, a path relative to the repository root, and optionally configuration and msbuild-properties.
+    required: true
+runs:
+  using: composite
+  steps:
+    # The checkout is the job's own, so the script may return it to its commit between two builds. MSBuild reads every
+    # environment variable as a property, so the script starts without those of this step.
+    - shell: bash
+      env:
+        RESOURCE_PATH: ${{ github.action_path }}
+        SDK_VERSION: ${{ inputs.sdk-version }}
+        PROJECTS: ${{ inputs.projects }}
+        PYTHON: ${{ runner.os == 'Windows' && 'python' || 'python3' }}
+      run: env -u RESOURCE_PATH -u SDK_VERSION -u PROJECTS -u PYTHON PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" "$PYTHON" "$RESOURCE_PATH/dotnet_build.py" --sdk-version "$SDK_VERSION" --projects "$PROJECTS" --disposable-checkout

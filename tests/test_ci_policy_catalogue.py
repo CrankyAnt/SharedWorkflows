@@ -275,7 +275,7 @@ class PageTests(CatalogueFixture):
     def test_a_page_names_nothing_that_exists_only_in_this_repository(self) -> None:
         for part in self.fragments:
             text = json.dumps(self.entries[part])
-            for own in ("tests/", "python_tests", "dotnet_test", "dotnet_console", "node_test", "maintaining.md", "validate.yml"):
+            for own in ("tests/", "python_tests", "dotnet_build", "dotnet_test", "dotnet_console", "node_test", "maintaining.md", "validate.yml"):
                 with self.subTest(part=part, own=own):
                     self.assertNotIn(own, text)
 
@@ -421,7 +421,8 @@ class DotnetRunsTests(CatalogueFixture):
     def setUp(self) -> None:
         super().setUp()
         self.description = self.entries["dotnet-test"]["runs"]
-        self.module = runpy.run_path(str(REPOSITORY_ROOT / "actions/dotnet-test/dotnet_test.py"))
+        with mock.patch.object(sys, "path", [str(REPOSITORY_ROOT / "actions/dotnet-test"), *sys.path]):
+            self.module = runpy.run_path(str(REPOSITORY_ROOT / "actions/dotnet-test/dotnet_test.py"))
         directory = temporary_support.Directory()
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name).resolve()

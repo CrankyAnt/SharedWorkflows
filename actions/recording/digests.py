@@ -59,6 +59,7 @@ PYTHON_CONTENT = ("version", "build", "packages")
 # The shared folders whose files each pipeline part's job runs, apart from the consumer kit, which no job runs.
 PART_DIGEST_FOLDERS: dict[str, tuple[Path, ...]] = {
     "custom": (),
+    "dotnet-build": (SHARED_FOLDER / "dotnet-build",),
     "dotnet-test": (SHARED_FOLDER / "dotnet-test",),
     "dotnet-verify": (SHARED_FOLDER / "dotnet-verify",),
     "fs25-verify": (SHARED_FOLDER / "fs25-verify",),
@@ -69,6 +70,7 @@ PART_DIGEST_FOLDERS: dict[str, tuple[Path, ...]] = {
 }
 PART_DIGEST_FILES: dict[str, tuple[Path, ...]] = {
     "custom": (SHARED_FOLDER / "pipeline" / "schema" / "v1" / "setups.json",),
+    "dotnet-build": (SHARED_FOLDER / "dotnet-test" / "msbuild.py",),
     "fs25-verify": (HYGIENE_FOLDER / "action.yml",),
 }
 PART_EXCLUDED_FOLDERS = ("consumer-kit",)

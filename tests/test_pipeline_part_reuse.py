@@ -14,7 +14,7 @@ from tests.pipeline_fixtures import CONFIGURATION, SCHEMAS, PipelineFixture, git
 
 import suite_selection  # the plan program put its folder on the path
 
-PARTS = ("custom", "dotnet-test", "dotnet-verify", "fs25-verify", "node-test", "powershell-test", "python-test", "python-verify")
+PARTS = ("custom", "dotnet-build", "dotnet-test", "dotnet-verify", "fs25-verify", "node-test", "powershell-test", "python-test", "python-verify")
 DIGESTS = {name: str(number) * 64 for number, name in enumerate((*(f"part:{part}" for part in PARTS), "language:python"))} | {"tool:luau-compile": "a" * 64}
 CONFIG = """\
     version: 1
@@ -23,6 +23,10 @@ CONFIG = """\
         script: ci/check.sh
         runner-label: windows-2025
         paths: [shared/]
+      dotnet-build:
+        projects:
+          - {sdk-version: "10.0.x", project: tools/server/Server.csproj}
+        paths: [tools/]
       dotnet-test:
         projects:
           - {sdk-version: "10.0.x", project: services/shop/Shop.csproj}
@@ -53,7 +57,7 @@ CONFIG = """\
         paths: [lib/]
     """
 FILES = {CONFIGURATION: CONFIG, **{path: "1\n" for path in (
-    "ci/check.sh", "services/shop/Shop.csproj", "src/App.cs", "mod/modDesc.xml", "web/package.json", "web/index.js", "checks/first.ps1",
+    "ci/check.sh", "tools/server/Server.csproj", "services/shop/Shop.csproj", "src/App.cs", "mod/modDesc.xml", "web/package.json", "web/index.js", "checks/first.ps1",
     "checks/second.ps1", "shared/a.txt", "lib/a.py", "backend/app.py", "README.md")}}
 FIRST, SECOND = "checks/first.ps1", "checks/second.ps1"
 EVERY = {*PARTS, FIRST, SECOND} - {"powershell-test"}
@@ -149,7 +153,7 @@ class PartReuseFixture(PipelineFixture):
         return run
 
 
-EVERY_INPUT = {path: "2\n" for path in ("ci/check.sh", "services/shop/Shop.csproj", "src/App.cs", "mod/modDesc.xml", "web/index.js", FIRST, SECOND, "backend/app.py")}
+EVERY_INPUT = {path: "2\n" for path in ("ci/check.sh", "tools/server/Server.csproj", "services/shop/Shop.csproj", "src/App.cs", "mod/modDesc.xml", "web/index.js", FIRST, SECOND, "backend/app.py")}
 
 
 class PullRequestReuseTests(PartReuseFixture):
@@ -177,8 +181,11 @@ class PullRequestReuseTests(PartReuseFixture):
             ("declared script", {"ci/check.sh": "3\n"}, {}, {"custom"}),
             ("declared package file", {"mod/modDesc.xml": "3\n"}, {}, {"fs25-verify"}),
             ("implied input", {"services/global.json": "{}\n"}, {}, {"dotnet-test"}),
+            ("source of a project without tests", {"tools/server/Program.cs": "1\n"}, {}, {"dotnet-build"}),
+            ("MSBuild configuration", {CONFIGURATION: CONFIG.replace("Server.csproj}", "Server.csproj, configuration: Release}")}, {}, {"dotnet-build"}),
             ("formatted file", {"src/App.cs": "3\n"}, {}, {"dotnet-test", "dotnet-verify"}),
             ("part digest", {}, {"part:node-test": "b" * 64}, {"node-test"}),
+            ("digest of the build part", {}, {"part:dotnet-build": "b" * 64}, {"dotnet-build"}),
             ("language-step digest", {}, {"language:python": "b" * 64}, python),
             ("list of paths with the same inputs", {CONFIGURATION: CONFIG.replace("paths: [lib/]", 'paths: ["lib/*.py", docs/]')}, {}, set()),
         ):

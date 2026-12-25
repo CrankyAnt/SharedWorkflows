@@ -1055,7 +1055,7 @@ class TimeLimitTests(PipelineFixture):
         self.assertEqual(0, outcome.status, outcome.summary)
         timeouts = outcome.plan["timeouts"]
         expected_jobs = {
-            "plan", "custom", "dotnet-test", "dotnet-verify", "fs25-verify", "node-test", "powershell-test", "python-test", "python-verify",
+            "plan", "custom", "dotnet-build", "dotnet-test", "dotnet-verify", "fs25-verify", "node-test", "powershell-test", "python-test", "python-verify",
             "repository-hygiene", "suite-selection-linux", "suite-selection-windows",
             "verdict",
         }
@@ -1121,6 +1121,11 @@ class PartInputsAndDeparturesTests(PipelineFixture):
               custom:
                 script: ci/check.sh
                 paths: [docs/]
+              dotnet-build:
+                projects:
+                  - sdk-version: "10.0.x"
+                    project: tools/Server/Server.csproj
+                paths: [src/]
               dotnet-test:
                 projects:
                   - sdk-version: "10.0.x"
@@ -1149,6 +1154,7 @@ class PartInputsAndDeparturesTests(PipelineFixture):
             "shared/a.txt": "1\n",
             "ci/check.sh": "exit 0\n",
             "tests/Shop.Tests/Shop.Tests.csproj": "<Project />\n",
+            "tools/Server/Server.csproj": "<Project />\n",
             "web/package.json": "{}\n",
             "backend/app.py": "1\n",
             "backend/requirements-dev.txt": "pytest\n",
@@ -1158,6 +1164,8 @@ class PartInputsAndDeparturesTests(PipelineFixture):
         for changed_file, expected_part in (
             ("ci/check.sh", "custom"),
             ("tests/Shop.Tests/Shop.Tests.csproj", "dotnet-test"),
+            ("tools/Server/Server.csproj", "dotnet-build"),
+            ("src/a.cs", "dotnet-build"),
             ("web/package.json", "node-test"),
             ("backend/app.py", "python-test"),
             ("backend/requirements-dev.txt", "python-test"),
@@ -1174,12 +1182,17 @@ class PartInputsAndDeparturesTests(PipelineFixture):
         git(self.repository, "reset", "--quiet", "--hard", base)
         head = self.commit({"README.md": "updated\n"})
         outcome = self.plan("--base", base, "--head", head)
-        for part in ("custom", "dotnet-test", "node-test", "python-test", "python-verify"):
+        for part in ("custom", "dotnet-build", "dotnet-test", "node-test", "python-test", "python-verify"):
             self.assertIs(False, outcome.plan["parts"][part]["run"], part)
 
     IMPLIED_INPUTS_CONFIGURATION = """\
         version: 1
         parts:
+          dotnet-build:
+            projects:
+              - sdk-version: "10.0.x"
+                project: services/shop/Shop.slnx
+            paths: [src/]
           dotnet-test:
             projects:
               - sdk-version: "10.0.x"
@@ -1208,7 +1221,7 @@ class PartInputsAndDeparturesTests(PipelineFixture):
         outcome = self.plan("--base", base, "--head", head)
         self.assertEqual(0, outcome.status, outcome.summary)
         self.assertEqual({}, outcome.plan["unmatched-paths"])
-        parts = {name: outcome.plan["parts"][name] for name in ("dotnet-test", "python-test", "python-verify", "node-test")}
+        parts = {name: outcome.plan["parts"][name] for name in ("dotnet-build", "dotnet-test", "python-test", "python-verify", "node-test")}
         return {name: part["reason"] for name, part in parts.items() if part["run"]}
 
     def test_a_configuration_file_that_a_tool_finds_by_itself_selects_the_parts_that_run_the_tool(self) -> None:
@@ -1224,6 +1237,7 @@ class PartInputsAndDeparturesTests(PipelineFixture):
                           "postcss.config.ts", "postcss.config.cts", "postcss.config.mts", "postcss.config.js", "postcss.config.cjs",
                           "postcss.config.mjs", "postcss.config.json"],
         }
+        names["dotnet-build"] = names["dotnet-test"]
         base = self.commit({CONFIGURATION: self.IMPLIED_INPUTS_CONFIGURATION, "src/a.txt": "1\n"})
         for index in range(max(map(len, names.values()))):
             added = {part: f"services/{files[index]}" for part, files in names.items() if index < len(files)}
@@ -1235,7 +1249,7 @@ class PartInputsAndDeparturesTests(PipelineFixture):
         self.assertEqual({}, self.selected(base, head))
 
     def test_an_implied_input_selects_its_part_from_the_project_s_folder_up_to_the_root_and_nowhere_else(self) -> None:
-        names = {"dotnet-test": "Directory.Build.props", "python-test": "pytest.ini", "python-verify": "ruff.toml", "node-test": ".browserslistrc"}
+        names = {"dotnet-build": "Directory.Build.props", "dotnet-test": "Directory.Build.props", "python-test": "pytest.ini", "python-verify": "ruff.toml", "node-test": ".browserslistrc"}
         base = self.commit({CONFIGURATION: self.IMPLIED_INPUTS_CONFIGURATION, "src/a.txt": "1\n"})
         for folder in ("", "services/", "services/shop/"):
             for change, text in (("added", "1\n"), ("changed", "2\n"), ("removed", None)):
@@ -1256,7 +1270,8 @@ class PartInputsAndDeparturesTests(PipelineFixture):
         ):
             with self.subTest(path=path):
                 head = self.commit({path: "<Project />\n"})
-                self.assertIs(runs, "dotnet-test" in self.selected(base, head))
+                dotnet_parts = {"dotnet-build", "dotnet-test"}
+                self.assertEqual(dotnet_parts if runs else set(), dotnet_parts & set(self.selected(base, head)))
                 base = head
 
     def test_the_python_language_step_selects_a_python_test_part_only_when_that_part_runs_it(self) -> None:
@@ -1313,6 +1328,11 @@ class PartInputsAndDeparturesTests(PipelineFixture):
         config = """\
             version: 1
             parts:
+              dotnet-build:
+                projects:
+                  - sdk-version: "10.0.x"
+                    project: tools/Server.csproj
+                paths: [tools/]
               dotnet-test:
                 projects:
                   - sdk-version: "10.0.x"
@@ -1336,7 +1356,9 @@ class PartInputsAndDeparturesTests(PipelineFixture):
             "tests/App.Tests.csproj": "<Project />\n",
             "web/package.json": "{}\n",
             "src/app.py": "1\n",
+            "actions/dotnet-build/dotnet_build.py": "1\n",
             "actions/dotnet-test/dotnet_test.py": "1\n",
+            "actions/dotnet-test/msbuild.py": "1\n",
             "actions/node-test/node_test.py": "1\n",
             "actions/python-language-step/python_language_step.py": "1\n",
             "actions/repository-hygiene/pins.json": "{}\n",
@@ -1344,7 +1366,9 @@ class PartInputsAndDeparturesTests(PipelineFixture):
             ".github/workflows/pipeline.yml": "name: Pipeline\n",
         })
         for changed_file, expected_running in (
+            ("actions/dotnet-build/dotnet_build.py", {"dotnet-build"}),
             ("actions/dotnet-test/dotnet_test.py", {"dotnet-test"}),
+            ("actions/dotnet-test/msbuild.py", {"dotnet-build", "dotnet-test"}),
             ("actions/node-test/node_test.py", {"node-test"}),
             ("actions/python-language-step/python_language_step.py", {"python-test"}),  # python-verify combines into python-test
             ("actions/repository-hygiene/pins.json", {"python-test"}),
@@ -1364,7 +1388,7 @@ class PartInputsAndDeparturesTests(PipelineFixture):
                 for part in expected_running:
                     self.assertIs(True, outcome.plan["parts"][part]["run"], f"{part} should run for {changed_file}")
                 # Unrelated parts do not run.
-                for part in {"dotnet-test", "node-test", "python-test"} - expected_running:
+                for part in {"dotnet-build", "dotnet-test", "node-test", "python-test"} - expected_running:
                     self.assertIs(False, outcome.plan["parts"][part]["run"], f"{part} should not run for {changed_file}")
 
     def test_a_moved_language_digest_in_shared_lookup_selects_the_python_parts(self) -> None:

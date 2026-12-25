@@ -15,15 +15,19 @@ from tests.workflow_commands import script_invocations
 WORKFLOW = REPOSITORY_ROOT / ".github" / "workflows" / "pipeline.yml"
 
 sys.path.insert(0, str(REPOSITORY_ROOT / "actions" / "python-tests"))
+sys.path.insert(0, str(REPOSITORY_ROOT / "actions" / "dotnet-build"))
 sys.path.insert(0, str(REPOSITORY_ROOT / "actions" / "dotnet-test"))
 sys.path.insert(0, str(REPOSITORY_ROOT / "actions" / "node-test"))
+import dotnet_build  # noqa: E402
 import dotnet_test  # noqa: E402
 import node_test  # noqa: E402
 import python_tests  # noqa: E402
 
 PYTHON_VERIFY = "python-verify"
 PYTHON_TEST = "python-test"
+DOTNET_BUILD = "dotnet-build"
 DOTNET_TEST = "dotnet-test"
+DOTNET_PARTS = (DOTNET_BUILD, DOTNET_TEST)
 NODE_TEST = "node-test"
 
 
@@ -62,6 +66,12 @@ PARTS = {
                  {"python-version": "3.11"}],
         runner_label=True, fixture="python_tests",
         paths=["tests/fixtures/python_tests/", "actions/python-language-step/", "actions/python-tests/"]),
+    DOTNET_BUILD: Part(
+        settings=["configuration", "msbuild-properties", "project", "runner-label", "sdk-version"],
+        required=["project", "sdk-version"], smallest={"sdk-version": "10.0.x", "project": "Shop.sln"},
+        several=[{"sdk-version": "10.0.x", "project": "tools/Server/Server.csproj", "runner-label": "windows-2025"},
+                 {"sdk-version": "9.0.305", "project": "tools/Import/Import.csproj", "configuration": "Release"}],
+        runner_label=True, fixture="dotnet_build", paths=["tests/fixtures/dotnet_build/", "actions/dotnet-build/", "actions/dotnet-test/msbuild.py"]),
     DOTNET_TEST: Part(
         settings=["configuration", "console-runner", "msbuild-properties", "project", "runner-label", "sdk-version"],
         required=["project", "sdk-version"], smallest={"sdk-version": "10.0.x", "project": "Shop.sln"},
@@ -141,7 +151,8 @@ class ProjectListTests(RealSchemaFixture):
             project = entry.smallest
             with self.subTest(part=part):
                 outcome = self.assert_accepted(configuration(part, project))
-                self.assertEqual({"run": True, "reason": "inputs unknown and 1 more cause", "config": {"projects": [project]}}, outcome.plan["parts"][part])
+                planned = {name: value for name, value in outcome.plan["parts"][part].items() if name != "jobs"}
+                self.assertEqual({"run": True, "reason": "inputs unknown and 1 more cause", "config": {"projects": [project]}}, planned)
                 self.assertEqual([{"part": part, "reason": "inputs unknown"}], outcome.plan["departures"])
                 for other in PARTS:
                     if other != part:
@@ -260,24 +271,24 @@ class RejectedProjectTests(RealSchemaFixture):
             ({"python-version": "3.13", "paths": ["src/"]}, "paths: is not a setting here"),
         ))
 
-    def test_a_dotnet_test_project_that_the_job_cannot_run_with_is_rejected_with_the_place_of_the_value(self) -> None:
-        self.assert_each_rejected(DOTNET_TEST, (
-            ({"project": "Shop.sln"}, "sdk-version: is required"),
-            ({"sdk-version": "10.0.x"}, "project: is required"),
-            ({"sdk-version": 10, "project": "Shop.sln"}, "sdk-version: expected a string, found a whole number"),
-            ({"sdk-version": "latest", "project": "Shop.sln"}, "sdk-version: does not match the pattern"),
-            ({"sdk-version": "10.0", "project": "Shop.sln"}, "sdk-version: does not match the pattern"),
-            ({"sdk-version": "10.0.x", "project": ""}, "project: is empty"),
-            ({"sdk-version": "10.0.x", "project": "../Shop.sln"}, "project: does not match the pattern"),
-            ({"sdk-version": "10.0.x", "project": "--version"}, "project: does not match the pattern"),
-            ({"sdk-version": "10.0.x", "project": "Shop.sln", "configuration": 1}, "configuration: expected a string, found a whole number"),
-            ({"sdk-version": "10.0.x", "project": "Shop.sln", "configuration": ""}, "configuration: is empty"),
-            ({"sdk-version": "10.0.x", "project": "Shop.sln", "configuration": " \t"}, "configuration: does not match the pattern"),
-            ({"sdk-version": "10.0.x", "project": "Shop.Checks.csproj", "console-runner": "true"}, "console-runner: expected true or false, found a string"),
-            ({"sdk-version": "10.0.x", "project": "Shop.Checks.csproj", "console-runner": 1}, "console-runner: expected true or false, found a whole number"),
-        ))
+    def test_a_dotnet_project_that_the_job_cannot_run_with_is_rejected_with_the_place_of_the_value(self) -> None:
+        for part in DOTNET_PARTS:
+            self.assert_each_rejected(part, (
+                ({"project": "Shop.sln"}, "sdk-version: is required"),
+                ({"sdk-version": "10.0.x"}, "project: is required"),
+                ({"sdk-version": 10, "project": "Shop.sln"}, "sdk-version: expected a string, found a whole number"),
+                ({"sdk-version": "latest", "project": "Shop.sln"}, "sdk-version: does not match the pattern"),
+                ({"sdk-version": "10.0", "project": "Shop.sln"}, "sdk-version: does not match the pattern"),
+                ({"sdk-version": "10.0.x", "project": ""}, "project: is empty"),
+                ({"sdk-version": "10.0.x", "project": "../Shop.sln"}, "project: does not match the pattern"),
+                ({"sdk-version": "10.0.x", "project": "--version"}, "project: does not match the pattern"),
+                ({"sdk-version": "10.0.x", "project": "Shop.sln", "framework": "net10.0"}, "framework: is not a setting here"),
+                ({"sdk-version": "10.0.x", "project": "Shop.sln", "configuration": 1}, "configuration: expected a string, found a whole number"),
+                ({"sdk-version": "10.0.x", "project": "Shop.sln", "configuration": ""}, "configuration: is empty"),
+                ({"sdk-version": "10.0.x", "project": "Shop.sln", "configuration": " \t"}, "configuration: does not match the pattern"),
+            ))
 
-    def test_console_runner_is_a_setting_of_a_dotnet_test_project_and_not_of_the_part(self) -> None:
+    def test_console_runner_is_a_setting_of_a_dotnet_test_project_alone(self) -> None:
         project = {"sdk-version": "10.0.x", "project": "Shop.Checks.csproj"}
         for value in (True, False):
             with self.subTest(value=value):
@@ -285,41 +296,67 @@ class RejectedProjectTests(RealSchemaFixture):
                 self.assertEqual([{**project, "console-runner": value}], outcome.plan["parts"][DOTNET_TEST]["config"]["projects"], "the value reaches the job")
         self.assert_rejected(configuration(DOTNET_TEST, project, **{"console-runner": True}),
                              f"parts.{DOTNET_TEST}.console-runner: is not a setting of the part {DOTNET_TEST}")
+        self.assert_each_rejected(DOTNET_TEST, (
+            ({**project, "console-runner": "true"}, "console-runner: expected true or false, found a string"),
+            ({**project, "console-runner": 1}, "console-runner: expected true or false, found a whole number"),
+        ))
+        self.assert_each_rejected(DOTNET_BUILD, (({**project, "console-runner": True}, "console-runner: is not a setting here"),))
 
-    def test_the_same_dotnet_project_reaches_the_matrix_with_each_configuration(self) -> None:
-        project = PARTS[DOTNET_TEST].smallest
-        variants = [{**project, "configuration": name} for name in ("Release", "Fault Tests")]
-        outcome = self.assert_accepted(configuration(DOTNET_TEST, *variants))
-        self.assertEqual(variants, outcome.plan["parts"][DOTNET_TEST]["config"]["projects"])
-        self.assert_rejected(configuration(DOTNET_TEST, project, configuration="Release"),
-                             "parts.dotnet-test.configuration: is not a setting of the part dotnet-test")
+    def test_the_same_dotnet_project_reaches_its_part_with_each_configuration(self) -> None:
+        for part in DOTNET_PARTS:
+            with self.subTest(part=part):
+                project = PARTS[part].smallest
+                variants = [{**project, "configuration": name} for name in ("Release", "Fault Tests")]
+                outcome = self.assert_accepted(configuration(part, *variants))
+                self.assertEqual(variants, outcome.plan["parts"][part]["config"]["projects"])
+                self.assert_rejected(configuration(part, project, configuration="Release"),
+                                     f"parts.{part}.configuration: is not a setting of the part {part}")
 
     def test_a_dotnet_project_takes_msbuild_properties_with_names_and_string_values(self) -> None:
-        project = PARTS[DOTNET_TEST].smallest
         properties = {"FixtureVariant": "Fault Tests", "_EmptyValue": "", "SdkVersion-Override": "10"}
-        variant = {**project, "msbuild-properties": properties}
-        outcome = self.assert_accepted(configuration(DOTNET_TEST, project, variant))
-        self.assertEqual([project, variant], outcome.plan["parts"][DOTNET_TEST]["config"]["projects"])
-        self.assert_rejected(configuration(DOTNET_TEST, project, **{"msbuild-properties": properties}),
-                             "parts.dotnet-test.msbuild-properties: is not a setting of the part dotnet-test")
-        self.assert_each_rejected(DOTNET_TEST, (
-            ({**project, "msbuild-properties": []}, "msbuild-properties: expected a mapping, found a list"),
-            ({**project, "msbuild-properties": {"FixtureVariant": True}}, "msbuild-properties.FixtureVariant: expected a string"),
-            ({**project, "msbuild-properties": {"2Variant": "fault"}}, "msbuild-properties.2Variant: does not match the pattern"),
-            ({**project, "msbuild-properties": {"Sdk.Version": "10"}}, "msbuild-properties.Sdk.Version: does not match the pattern"),
-            ({**project, "msbuild-properties": {"Variant=Other": "fault"}}, "msbuild-properties.Variant=Other: does not match the pattern"),
-            ({**project, "msbuild-properties": {"Variant": "fault", "variant": "ordinary"}}, "msbuild-properties.variant: names a property already set"),
-        ))
-        self.assert_rejected(configuration(DOTNET_TEST, {**project, "msbuild-properties": {"Variant\n": "fault"}}), "does not match the pattern")
+        for part in DOTNET_PARTS:
+            project = PARTS[part].smallest
+            variant = {**project, "msbuild-properties": properties}
+            outcome = self.assert_accepted(configuration(part, project, variant))
+            self.assertEqual([project, variant], outcome.plan["parts"][part]["config"]["projects"])
+            self.assert_rejected(configuration(part, project, **{"msbuild-properties": properties}),
+                                 f"parts.{part}.msbuild-properties: is not a setting of the part {part}")
+            self.assert_each_rejected(part, (
+                ({**project, "msbuild-properties": []}, "msbuild-properties: expected a mapping, found a list"),
+                ({**project, "msbuild-properties": {"FixtureVariant": True}}, "msbuild-properties.FixtureVariant: expected a string"),
+                ({**project, "msbuild-properties": {"2Variant": "fault"}}, "msbuild-properties.2Variant: does not match the pattern"),
+                ({**project, "msbuild-properties": {"Sdk.Version": "10"}}, "msbuild-properties.Sdk.Version: does not match the pattern"),
+                ({**project, "msbuild-properties": {"Variant=Other": "fault"}}, "msbuild-properties.Variant=Other: does not match the pattern"),
+                ({**project, "msbuild-properties": {"Variant": "fault", "variant": "ordinary"}}, "msbuild-properties.variant: names a property already set"),
+            ))
+            self.assert_rejected(configuration(part, {**project, "msbuild-properties": {"Variant\n": "fault"}}), "does not match the pattern")
 
     def test_configuration_and_the_configuration_property_cannot_be_set_on_the_same_item(self) -> None:
-        project = PARTS[DOTNET_TEST].smallest
-        for name in ("Configuration", "cOnFiGuRaTiOn"):
-            with self.subTest(name=name):
+        for part, name in ((part, name) for part in DOTNET_PARTS for name in ("Configuration", "cOnFiGuRaTiOn")):
+            with self.subTest(part=part, name=name):
+                project = PARTS[part].smallest
                 variant = {**project, "msbuild-properties": {name: "FaultTests"}}
-                self.assert_accepted(configuration(DOTNET_TEST, {**project, "configuration": "Release"}, variant))
-                self.assert_rejected(configuration(DOTNET_TEST, project, {**variant, "configuration": "Release"}),
-                                     f"parts.dotnet-test.projects[1].msbuild-properties.{name}: cannot be set with configuration")
+                self.assert_accepted(configuration(part, {**project, "configuration": "Release"}, variant))
+                self.assert_rejected(configuration(part, project, {**variant, "configuration": "Release"}),
+                                     f"parts.{part}.projects[1].msbuild-properties.{name}: cannot be set with configuration")
+
+    def test_dotnet_build_projects_with_one_sdk_version_and_one_runner_share_a_job(self) -> None:
+        outcome = self.assert_accepted(configuration(
+            DOTNET_BUILD,
+            {"sdk-version": "10.0.x", "project": "a.csproj"},
+            {"sdk-version": "9.0.x", "project": "b.csproj"},
+            {"sdk-version": "10.0.x", "project": "a.csproj", "configuration": "Release", "msbuild-properties": {"Variant": "fault"}},
+            {"sdk-version": "10.0.x", "project": "c.csproj", "runner-label": "windows-2025"},
+            {"sdk-version": "10.0.x", "project": "d.csproj", "runner-label": "ubuntu-26.04"},
+        ))
+        jobs = [
+            {"sdk-version": "10.0.x", "projects": [{"project": "a.csproj"}, {"project": "a.csproj", "configuration": "Release", "msbuild-properties": {"Variant": "fault"}},
+                                                   {"project": "d.csproj"}]},
+            {"sdk-version": "9.0.x", "projects": [{"project": "b.csproj"}]},
+            {"sdk-version": "10.0.x", "runner-label": "windows-2025", "projects": [{"project": "c.csproj"}]},
+        ]
+        self.assertEqual(jobs, outcome.plan["parts"][DOTNET_BUILD]["jobs"], "a stated ubuntu-26.04 is the runner of an item that states none")
+        self.assertEqual(jobs, json.loads(outcome.outputs["plan"])["parts"][DOTNET_BUILD]["jobs"], "the jobs reach the matrix")
 
     def test_a_node_test_project_that_the_job_cannot_run_with_is_rejected_with_the_place_of_the_value(self) -> None:
         self.assert_each_rejected(NODE_TEST, (
@@ -338,9 +375,9 @@ class RejectedProjectTests(RealSchemaFixture):
         self.assert_rejected(configuration(NODE_TEST, PARTS[NODE_TEST].smallest, scripts=["lint"]), f"parts.{NODE_TEST}.scripts: is not a setting of the part {NODE_TEST}")
 
     def test_the_sdk_version_takes_the_forms_that_name_one_sdk_or_its_newest_patch(self) -> None:
-        for version in ("10.0.403", "10.0.x", "10.x", "10.0.4xx"):
-            with self.subTest(version=version):
-                self.assert_accepted(configuration(DOTNET_TEST, {"sdk-version": version, "project": "Shop.sln"}))
+        for part, version in ((part, version) for part in DOTNET_PARTS for version in ("10.0.403", "10.0.x", "10.x", "10.0.4xx")):
+            with self.subTest(part=part, version=version):
+                self.assert_accepted(configuration(part, {"sdk-version": version, "project": "Shop.sln"}))
 
 
 class RunnerLabelTests(RealSchemaFixture):
@@ -401,6 +438,17 @@ class OwnConfigurationTests(unittest.TestCase):
         self.assertIn("<OutputType>Exe</OutputType>", program)
         self.assertNotIn("PackageReference", program, "a console test program has no test framework")
 
+    def test_the_dotnet_build_part_builds_its_fixture_project_without_tests_in_two_variants_of_one_job(self) -> None:
+        plain, variant = self.parts[DOTNET_BUILD]["projects"]
+        self.assertEqual({"sdk-version": "10.0.x", "project": "tests/fixtures/dotnet_build/Greeting.Server.csproj"}, plain)
+        self.assertEqual(plain, {name: variant[name] for name in plain})
+        self.assertIn(";UnexpectedProperty=assigned", variant["configuration"])
+        self.assertIn(";UnexpectedProperty=assigned", variant["msbuild-properties"]["FixtureLiteral"])
+        project = (REPOSITORY_ROOT / plain["project"]).read_text(encoding="utf-8")
+        for check in ("'$(UnexpectedProperty)' != ''", "NETCoreSdkVersion.StartsWith('10.0.')", "Exists('built.txt')"):
+            self.assertIn(check, project, "the build itself fails on a value that is not literal, another SDK and the output of an earlier build")
+        self.assertNotIn("PackageReference", project, "the project has no test framework")
+
     def test_the_node_part_runs_on_its_fixture_project_with_a_lockfile_a_build_and_a_test(self) -> None:
         (project,) = self.parts[NODE_TEST]["projects"]
         directory = REPOSITORY_ROOT / project["working-directory"]
@@ -446,6 +494,11 @@ class InvocationTests(unittest.TestCase):
             with self.subTest(console_runner=console_runner):
                 options = dotnet_test.build_parser().parse_args(tokens)
                 self.assertEqual(("x", "x", "x", console_runner), (options.project, options.configuration, options.msbuild_properties, options.console_runner))
+
+    def test_the_dotnet_build_step_hands_the_version_and_the_projects_to_its_script_and_gives_up_the_checkout(self) -> None:
+        (tokens,) = script_invocations(REPOSITORY_ROOT / "actions" / "dotnet-build" / "action.yml", "dotnet_build.py")
+        options = dotnet_build.build_parser().parse_args(tokens)
+        self.assertEqual(("x", "x", True), (options.sdk_version, options.projects, options.disposable_checkout))
 
     def test_the_node_step_hands_the_command_and_the_working_directory_to_its_script(self) -> None:
         action = REPOSITORY_ROOT / "actions" / "node-test" / "action.yml"

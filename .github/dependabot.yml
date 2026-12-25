@@ -17,6 +17,7 @@ updates:
   - package-ecosystem: nuget
     directories:
       - /actions/recording/etw-consumer
+      - /tests/fixtures/dotnet_build
       - /tests/fixtures/dotnet_test
       - /tests/fixtures/dotnet_console
       - /tests/fixtures/dotnet_reference
