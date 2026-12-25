@@ -64,6 +64,15 @@ def run_entries(fixture: RecordingFixture, entries: list[str] = ENTRIES) -> None
         assert ran.returncode == 0, ran.stdout + ran.stderr
 
 
+def check_complete(fixture: RecordingFixture) -> subprocess.CompletedProcess[str]:
+    """Check the full recording of ``fixture``, which holds every read of its entry files, and return the check."""
+    checked = fixture.check()
+    assert checked.returncode == 0, checked.stdout + checked.stderr
+    incomplete = {item["entry"]: item["incomplete_recording"] for item in fixture.full_result()["entries"] if item["incomplete_recording"] is not None}
+    assert not incomplete, incomplete
+    return checked
+
+
 def windows_settings(fixture: RecordingFixture) -> None:
     """Write the settings and the job's environment as start writes them on Windows, without the session: exec does not
     talk to the consumer. The job's environment leaves out PYTHONDONTWRITEBYTECODE of the process that runs the tests, as
@@ -151,8 +160,7 @@ class LiveEtwClassificationTests(ClassificationRules, unittest.TestCase):
     def record(cls) -> RecordingFixture:
         fixture = classification_fixture(cls.addClassCleanup, WINDOWS_FILES)
         run_entries(fixture)
-        checked = fixture.check()
-        assert checked.returncode == 0, checked.stdout + checked.stderr
+        check_complete(fixture)
         return fixture
 
     def files(self) -> dict[str, str]:
@@ -172,8 +180,7 @@ class LiveEtwClassificationTests(ClassificationRules, unittest.TestCase):
     def linked(self) -> RecordingFixture:
         fixture = linked_worktree_fixture(self.addCleanup)
         run_entries(fixture, LINKED_ENTRIES)
-        checked = fixture.check()
-        self.assertEqual(0, checked.returncode, checked.stdout + checked.stderr)
+        check_complete(fixture)
         return fixture
 
     def second(self) -> dict:
@@ -198,8 +205,7 @@ class ConcurrentEtwAttributionTests(unittest.TestCase):
                                       stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace") for entry in entries]
         outputs = [process.communicate(timeout=120)[0] for process in processes]
         self.assertEqual([0, 0], [process.returncode for process in processes], outputs)
-        checked = fixture.check()
-        self.assertEqual(0, checked.returncode, checked.stdout + checked.stderr)
+        check_complete(fixture)
         for name, other in (("a", "b"), ("b", "a")):
             paths = fixture.reads_of(f"tests/{name}.py")["paths"]
             self.assertLessEqual({f"tests/{name}.py", f"data/{name}.txt", f"data/{name}-child.txt", f"data/{name}-after.txt"}, set(paths))
@@ -257,8 +263,7 @@ class LiveEtwStatOnlyTests(unittest.TestCase):
         cls.fixture = RecordingFixture(cls.addClassCleanup, STAT_FILES, [suite("stats", STAT_ENTRIES, entry_selection=True, paths=[], setups=["python"],
                                                                                entry_paths={entry: [] for entry in STAT_ENTRIES})])
         run_entries(cls.fixture, STAT_ENTRIES)
-        checked = cls.fixture.check()
-        assert checked.returncode == 0, checked.stdout + checked.stderr
+        check_complete(cls.fixture)
         cls.lines = load_recording().platform_recording(etw=True).read_events(cls.fixture.output / "events.tsv")
 
     def operations(self, name: str) -> set[str]:
@@ -322,8 +327,7 @@ class LiveEtwNotADirectoryAndWriteTests(unittest.TestCase):
                                    [suite("notdir", ["tests/notdir.py"], entry_selection=True, paths=[], setups=["python"],
                                           entry_paths={"tests/notdir.py": []})])
         run_entries(fixture, ["tests/notdir.py"])
-        checked = fixture.check()
-        self.assertEqual(0, checked.returncode, checked.stdout + checked.stderr)
+        check_complete(fixture)
         reads = fixture.reads_of("tests/notdir.py")
         self.assertIn({"path": "data/file.txt/child", "kind": "any"}, reads["existence_reads"])
 
@@ -343,8 +347,7 @@ class LiveEtwNotADirectoryAndWriteTests(unittest.TestCase):
         self.assertEqual(0, provided.returncode, provided.stderr)
         ran = fixture.exec_entry("tests/write.py", *entry_command("tests/write.py", "python"))
         self.assertEqual(0, ran.returncode, ran.stdout + ran.stderr)
-        checked = fixture.check()
-        self.assertEqual(0, checked.returncode, checked.stdout + checked.stderr)
+        checked = check_complete(fixture)
         self.assertIn("Departure:", checked.stdout)
         self.assertIn("`leaked.txt`", checked.stdout)
         self.assertIn("`data/existing.txt`", checked.stdout)

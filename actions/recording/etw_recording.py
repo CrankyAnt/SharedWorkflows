@@ -299,11 +299,16 @@ def windows_arguments(command: list[str], convert=dos_form) -> list[str]:
     return converted
 
 
+def root_units(records: list[dict]) -> dict[tuple[str, str], str]:
+    """The unit of each root process, by its process id and that of the process that started it."""
+    return {(str(record["pid"]), str(record["launcher"])): record["unit"] for record in records}
+
+
 def attribute(lines: list[EtwLine], records: list[dict]) -> dict[str, list[tuple[int, EtwLine]]]:
     """The lines of each unit, by its unit name. A process belongs to the unit whose root process it descends from,
     by the latest start of each process id before the line until its stop; a root process whose id no other unit
     reuses forms its own group even without a start event."""
-    roots = {(str(record["pid"]), str(record["launcher"])): record["unit"] for record in records}
+    roots = root_units(records)
     pid_counts: dict[str, int] = {}
     for record in records:
         pid = str(record["pid"])
@@ -330,6 +335,30 @@ def attribute(lines: list[EtwLine], records: list[dict]) -> dict[str, list[tuple
         if unit is not None:
             grouped[unit].append((index, line))
     return grouped
+
+
+def incomplete_roots(lines: list[EtwLine], records: list[dict]) -> dict[str, str]:
+    """By unit name, why the event file lacks lines of the unit's root process: it has no start of that process, or file
+    events under its process id after its stop and before the next start of that id. ``attribute`` can lose the reads of
+    such a unit, and nothing else in the event file shows it."""
+    roots = root_units(records)
+    ids = {pid for pid, _ in roots}
+    running: dict[str, str | None] = {}  # process id -> the unit whose root process started last under it, if one did
+    started, stopped = set(), set()
+    reasons: dict[str, str] = {}
+    for line in lines:
+        if line.pid not in ids:
+            continue
+        if line.operation == "start":
+            unit = running[line.pid] = roots.get((line.pid, line.ppid))
+            stopped.discard(line.pid)
+            if unit is not None:
+                started.add(unit)
+        elif line.operation == "stop":
+            stopped.add(line.pid)
+        elif line.pid in stopped and (unit := running.get(line.pid)) is not None:
+            reasons[unit] = "the event file has file events of its root process after that process stopped"
+    return reasons | {record["unit"]: "the event file has no start of its root process" for record in records if record["unit"] not in started}
 
 
 def file_of_main_stream(path: str) -> str | None:

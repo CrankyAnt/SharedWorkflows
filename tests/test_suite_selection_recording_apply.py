@@ -550,6 +550,8 @@ class ApplyTests(ApplyFixture):
                 ("unknown entry field", {"kind": "full-recording", "suite_list": "suites.json", "entries": [{**valid_entry, "extra": 1}]}),
                 ("exit_code bool", {"kind": "full-recording", "suite_list": "suites.json", "entries": [{**valid_entry, "exit_code": True}]}),
                 ("seconds string", {"kind": "full-recording", "suite_list": "suites.json", "entries": [{**valid_entry, "seconds": "1.0"}]}),
+                ("incomplete_recording no string", {"kind": "full-recording", "suite_list": "suites.json",
+                                                    "entries": [{**valid_entry, "incomplete_recording": True}]}),
                 ("bad reads", {"kind": "full-recording", "suite_list": "suites.json", "entries": [{**valid_entry, "reads": []}]})):
             with self.subTest(shape=shape):
                 fixture = self.fixture()
@@ -702,6 +704,22 @@ class KeptListTests(unittest.TestCase):
         self.assertNotIn("tests/c3.py", json.dumps(fixture.suites()))
         self.assertEqual({"whole", "per-entry"}, {item["name"] for item in fixture.suites()["suites"]})
 
+    def test_an_entry_file_without_a_stored_list_gets_none_from_an_incomplete_recording(self) -> None:
+        # The entry files of listed have lists except tests/c2.py; the suite new has no stored list at all.
+        lost = {"incomplete_recording": "a reason"}
+        for changed, listed, new in (({}, ["tests/c1.py", "tests/c2.py"], True), (lost, ["tests/c1.py"], False)):
+            with self.subTest(incomplete=bool(changed)):
+                fixture = self.fixture([suite("listed", ["tests/c*.py"], entry_selection=True, paths=["tests/c1.py"], entry_paths={"tests/c1.py": ["tests/c1.py"]}),
+                                        suite("new", ["tests/a.py"])])
+                applied = fixture.apply(self.result(fixture, clean("listed", "tests/c1.py", ["tests/c1.py"]),
+                                                    {**clean("listed", "tests/c2.py", ["tests/c2.py"]), **changed},
+                                                    {**clean("new", "tests/a.py", ["tests/a.py"]), **changed}))
+                self.assertEqual(0, applied.returncode, applied.stderr)
+                self.assertEqual(listed, [entry for entry in fixture.suite("listed")["entry_paths"] if entry in ("tests/c1.py", "tests/c2.py")])
+                self.assertEqual(new, "paths" in fixture.suite("new"))
+                self.assertEqual(["tests/c2.py", "tests/a.py"] if changed else [],
+                                 [entry for entry in ("tests/c2.py", "tests/a.py") if any(entry in line and "a reason" in line for line in applied.stdout.splitlines())])
+
     def test_the_kept_lists_go_with_full_recording_results_only(self) -> None:
         fixture = self.fixture()
         change = self.write(fixture, "additions.json", json.dumps(additions(
@@ -827,6 +845,17 @@ class JobCorrectionTests(unittest.TestCase):
         self.assertIn("linux: kept the estimate of tests/c3.py: it was not recorded", applied.stdout)
         self.assertNotIn("kept the estimate of tests/c1.py", applied.stdout)
         self.assertNotIn("kept the estimate of tests/c4.py", applied.stdout)
+
+    def test_an_incomplete_recording_does_not_count_toward_its_job_factor(self) -> None:
+        # shard-1 ran at 1.2x by tests/c1.py; tests/c2.py ran at 0.1x and would have made the factor 0.65.
+        fixture = self.fixture(dict(self.STORED))
+        path = fixture.base / "shard-1.json"
+        path.write_text(json.dumps({"kind": "full-recording", "suite_list": "suites.json", "entries": [
+            {**clean("linux", entry, [entry], seconds), "job": "shard-1", "incomplete_recording": incomplete}
+            for entry, seconds, incomplete in (("tests/c1.py", 1.2 * 10.0, None), ("tests/c2.py", 0.1 * 20.0, "a reason"), ("tests/c4.py", 1.2 * 7.0, None))]}),
+            encoding="utf-8")
+        self.assertEqual(0, fixture.apply(path).returncode)
+        self.assertEqual(7.0, fixture.suite("linux")["entry_durations"]["tests/c4.py"])
 
     def test_an_exit_zero_entry_with_skips_or_no_report_gets_an_estimate_without_pulling_the_job_factor(self) -> None:
         # shard-1 ran at 1.2x (from clean c1 alone). c2 exited 0 with 1 skip at 0.2x its stored time: it must not pull

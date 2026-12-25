@@ -395,8 +395,12 @@ _Avoid_: Tracer, recorder
 The periodic run that records every entry file of a repository, replaces the stored lists of each clean entry file, and renews the duration estimate of each entry file that exited with 0, while every other entry file keeps its stored lists or estimate; its close fails visibly and opens no pull request when a shard result is missing, applies complete suites, and reports partly recorded suites whose lists stay.
 _Avoid_: Re-seed, seeding, full trace
 
+**Incomplete recording**:
+A Windows recording of a setup or an entry file that shows that reads are missing from it, or one of an entry file whose stated setup has such a recording; it is no evidence about the entry file.
+_Avoid_: Partial recording, lossy recording
+
 **Clean entry file**:
-An entry file that exited with 0 and whose test report in an accepted format (unittest, framed or quiet pytest, or complete TAP) shows no skipped or deselected test; only a clean entry file can replace its stored lists or enter a shard job's speed factor.
+An entry file that exited with 0 and whose test report in an accepted format (unittest, framed or quiet pytest, or complete TAP) shows no skipped or deselected test, and which has no incomplete recording; only a clean entry file can replace its stored lists or enter a shard job's speed factor.
 _Avoid_: Passing entry file, green entry file
 
 **Stored lists**:
