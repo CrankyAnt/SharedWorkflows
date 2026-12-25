@@ -17,6 +17,7 @@ public static class Program
         Check("greets by name", "Hello, CI", Greeting.For("CI"), ref failed);
         var assembly = typeof(Program).Assembly;
         var configuration = assembly.GetCustomAttribute<AssemblyConfigurationAttribute>()?.Configuration;
+        Check("runs in the repository root", "True", File.Exists("tests/fixtures/dotnet_console/Program.cs").ToString(), ref failed);
         Check("built in FaultTests", "FaultTests", configuration ?? "", ref failed);
         var targetDirectory = new DirectoryInfo(AppContext.BaseDirectory);
         Check("uses the property to find the output", "Fault Tests", targetDirectory.Parent?.Name ?? "", ref failed);

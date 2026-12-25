@@ -8,4 +8,9 @@
     <AssemblyMetadata Include="FixtureLiteral" Value="$(FixtureLiteral)" />
     <AssemblyMetadata Include="UnexpectedProperty" Value="$(UnexpectedProperty)" />
   </ItemGroup>
+
+  <!-- The build, dotnet test (VSTest) and dotnet run (ComputeRunArguments) each check the SDK that they use. -->
+  <Target Name="CheckTheSdk" BeforeTargets="BeforeBuild;VSTest;ComputeRunArguments">
+    <Error Condition="!$(NETCoreSdkVersion.StartsWith('10.0.'))" Text="The SDK $(NETCoreSdkVersion) builds or tests the project, and sdk-version names 10.0.x." />
+  </Target>
 </Project>

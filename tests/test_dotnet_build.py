@@ -6,50 +6,21 @@ from __future__ import annotations
 
 import json
 import os
-import stat
 import subprocess
 import sys
 import unittest
 from pathlib import Path
 
-from tests import temporary_support
+from tests import dotnet_support, temporary_support
 
 SCRIPT = Path(__file__).resolve().parents[1] / "actions" / "dotnet-build" / "dotnet_build.py"
 SERVER = "tools/Server/Server.csproj"
 PROBE = "tools/Probe/Probe.csproj"
 OLDER, NEWER = "10.0.101", "11.0.100"
 
-# The stand-in selects an SDK as the real command does: from the nearest global.json at or above its working directory,
-# which selects a version that must be installed or, with rollForward latestMajor, the newest one; without a version there,
-# the newest installed one. STAND_IN_SDKS names the installed SDKs in the order in which the real command lists them.
 # ``dotnet build`` logs the SDK, the project and the other arguments, fails for a project that STAND_IN_FAILING names,
 # leaves a file in the project's folder, and records the files that an earlier build left in the checkout.
-STAND_IN = """\
-import json, os, sys
-
-arguments = sys.argv[1:]
-installed = os.environ["STAND_IN_SDKS"].split()
-if arguments == ["--list-sdks"]:
-    print("\\n".join(version + " [" + os.path.join("C:", "sdk folder") + "]" for version in installed))
-    sys.exit(0)
-folder, selected = os.getcwd(), installed[-1]
-while True:
-    if os.path.isfile(os.path.join(folder, "global.json")):
-        with open(os.path.join(folder, "global.json"), encoding="utf-8") as stream:
-            lines = [line for line in stream if not line.strip().startswith("//")]
-        sdk = json.loads("".join(lines)).get("sdk", {})
-        if "version" in sdk and sdk.get("rollForward") != "latestMajor":
-            selected = sdk["version"]
-        break
-    if os.path.dirname(folder) == folder:
-        break
-    folder = os.path.dirname(folder)
-if selected not in installed:
-    print("A compatible .NET SDK was not found.", file=sys.stderr)
-    sys.exit(155)
-if arguments == ["--version"]:
-    print(selected)
-    sys.exit(0)
+COMMANDS = """\
 root = os.environ["STAND_IN_ROOT"]
 project = os.path.abspath(arguments[1])
 left = sorted(name for _, _, names in os.walk(root) for name in names if name.startswith("built-"))
@@ -78,17 +49,10 @@ class DotnetBuildFixture(unittest.TestCase):
                                                            "-c", "commit.gpgsign=false", "commit", "-q", "-m", "fixture"]):
             subprocess.run(["git", "-C", str(self.repository), *arguments], capture_output=True, check=True)
         self.tools = self.directory / "tools"
-        self.tools.mkdir()
+        dotnet_support.install_stand_in(self.tools, COMMANDS)
         self.temporary = self.directory / "runner-temp"
         self.temporary.mkdir()
         self.log = self.directory / "dotnet.log"
-        (self.tools / "stand_in.py").write_text(STAND_IN, encoding="utf-8")
-        if os.name == "nt":
-            (self.tools / "dotnet.cmd").write_text(f'@"{sys.executable}" "%~dp0stand_in.py" %*\n', encoding="utf-8")
-        else:
-            command = self.tools / "dotnet"
-            command.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{self.tools}/stand_in.py" "$@"\n', encoding="utf-8")
-            command.chmod(command.stat().st_mode | stat.S_IXUSR)
 
     def write(self, path: str, text: str) -> None:
         (self.repository / path).parent.mkdir(parents=True, exist_ok=True)

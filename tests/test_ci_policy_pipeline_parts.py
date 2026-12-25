@@ -228,7 +228,7 @@ class PartJobTests(unittest.TestCase):
         self.assertEqual({"dotnet-version": f"${{{{ {value('sdk-version')} }}}}"}, setup["with"])
         self.assertRegex(cache["uses"], r"^actions/cache@[0-9a-f]{40}$")
         self.assertEqual("$/actions/dotnet-test", step["uses"])
-        self.assertEqual({"project": f"${{{{ {value('project')} }}}}", "configuration": f"${{{{ {value('configuration')} }}}}",
+        self.assertEqual({"sdk-version": f"${{{{ {value('sdk-version')} }}}}", "project": f"${{{{ {value('project')} }}}}", "configuration": f"${{{{ {value('configuration')} }}}}",
                           "msbuild-properties": f"${{{{ {value('msbuild-properties')} && toJSON({value('msbuild-properties')}) || '' }}}}",
                           "console-runner": f"${{{{ {value('console-runner')} == true }}}}"}, step["with"])
         self.assertIn(DOTNET_TEST, self.jobs["verdict"]["needs"], "the verdict takes the result of the entire matrix")
@@ -335,13 +335,15 @@ class DotnetTestStepTests(unittest.TestCase):
 
     def test_the_step_runs_its_script_on_the_job_s_python_with_the_project_and_with_the_console_runner_only_when_its_input_says_so(self) -> None:
         self.assertEqual("composite", self.action["runs"]["using"])
-        self.assertEqual(["project", "configuration", "msbuild-properties", "console-runner"], list(self.action["inputs"]))
-        self.assertEqual("true", str(self.action["inputs"]["project"]["required"]))
+        self.assertEqual(["sdk-version", "project", "configuration", "msbuild-properties", "console-runner"], list(self.action["inputs"]))
+        for name in ("sdk-version", "project"):
+            self.assertEqual("true", str(self.action["inputs"][name]["required"]))
         self.assertEqual("false", str(self.action["inputs"]["configuration"]["required"]).lower())
         self.assertEqual(("false", "false"), (str(self.action["inputs"]["console-runner"]["required"]).lower(), self.action["inputs"]["console-runner"]["default"]),
                          "a caller that names no console-runner builds and tests as before")
         tests, console, unknown = self.action["runs"]["steps"]
-        command = ('PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" "$PYTHON" "$RESOURCE_PATH/dotnet_test.py" --project "$PROJECT" '
+        command = ('env -u RESOURCE_PATH -u SDK_VERSION -u PROJECT -u CONFIGURATION -u MSBUILD_PROPERTIES -u PYTHON PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" '
+                   '"$PYTHON" "$RESOURCE_PATH/dotnet_test.py" --sdk-version "$SDK_VERSION" --project "$PROJECT" '
                    '--configuration="$CONFIGURATION" --msbuild-properties="$MSBUILD_PROPERTIES"')
         self.assertEqual("inputs.console-runner != 'true' && inputs.console-runner != 'false'", unknown["if"], "another value fails the step")
         self.assertIn("exit 2", unknown["run"])
@@ -350,11 +352,12 @@ class DotnetTestStepTests(unittest.TestCase):
             with self.subTest(condition=condition):
                 self.assertEqual(condition, run["if"], "exactly one of the two steps runs")
                 self.assertEqual("bash", run["shell"])
-                self.assertEqual({"RESOURCE_PATH": "${{ github.action_path }}", "PROJECT": "${{ inputs.project }}",
+                self.assertEqual({"RESOURCE_PATH": "${{ github.action_path }}", "SDK_VERSION": "${{ inputs.sdk-version }}", "PROJECT": "${{ inputs.project }}",
                                   "CONFIGURATION": "${{ inputs.configuration }}",
                                   "MSBUILD_PROPERTIES": "${{ inputs.msbuild-properties }}",
                                   "PYTHON": "${{ runner.os == 'Windows' && 'python' || 'python3' }}"}, run["env"])
                 self.assertEqual(line, run["run"])
+                self.assertEqual(set(run["env"]), set(re.findall(r" -u ([A-Z_]+)", run["run"])), "MSBuild reads every variable that reaches the build as a property")
 
     def test_the_step_installs_no_sdk_and_checks_out_nothing(self) -> None:
         for text in ("uses:", "setup-dotnet", "dotnet-version", "checkout"):

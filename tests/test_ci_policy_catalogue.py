@@ -432,7 +432,14 @@ class DotnetRunsTests(CatalogueFixture):
         calls = []
         report = f'<TestRun><Counters executed="{executed}" /></TestRun>' if executed != "bad XML" else executed
 
+        answers = {"--version": "11.0.100", "--list-sdks": "10.0.101 [/sdks]\n11.0.100 [/sdks]"}
+        program = str(Path("/sdks/10.0.101/dotnet.dll"))
+
         def command(arguments, **kwargs):
+            if arguments[1] in answers:
+                return subprocess.CompletedProcess(arguments, 0, answers[arguments[1]])
+            self.assertEqual(program, arguments[1], "the older SDK, which matches, and not the newest")
+            arguments = [arguments[0], *arguments[2:]]
             calls.append(arguments)
             if arguments[1] == "test":
                 results = Path(arguments[arguments.index("--results-directory") + 1])
@@ -443,7 +450,7 @@ class DotnetRunsTests(CatalogueFixture):
               mock.patch("shutil.which", return_value="dotnet"),
               mock.patch("subprocess.run", side_effect=command),
               redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO())):
-            code = self.module["main"](["--root", str(self.root), "--project", "test.csproj", *mode, *options])
+            code = self.module["main"](["--root", str(self.root), "--sdk-version", "10.0.x", "--project", "test.csproj", *mode, *options])
         return code, calls
 
     def test_commands_defaults_and_options_match_both_described_paths(self) -> None:
@@ -457,10 +464,11 @@ class DotnetRunsTests(CatalogueFixture):
                     if "--results-directory" in arguments:
                         arguments[arguments.index("--results-directory") + 1] = "<results>"
                     if options:
-                        self.assertEqual(["--configuration", "Release", "--property:Variant=Fault"], arguments[-3:])
-                        arguments = arguments[:-3]
+                        self.assertEqual(["--property:Configuration=Release", "--property:Variant=Fault"], arguments[-2:])
+                        arguments = arguments[:-2]
                     self.assertIn("`" + " ".join(arguments).replace("test.csproj", "<project>") + "`", self.description)
-        for text in ("Without configuration no configuration argument is passed", "Without msbuild-properties no property arguments are passed", "`--configuration <configuration>`", "`--property:<name>=<value>`"):
+        for text in ("Without configuration no configuration argument is passed", "Without msbuild-properties no other property arguments are passed", "`--property:Configuration=<configuration>`",
+                     "`--property:<name>=<value>`"):
             self.assertIn(text, self.description)
 
     def test_success_conditions_match_both_described_paths(self) -> None:
