@@ -1324,6 +1324,12 @@ LOCAL_NOTES = ("\n\n## Release verification\n\n"
                "The maintainer's signed compatibility claims and tested versions are in `compatibility.intoto.json`.")
 
 
+def repository_notes(body: str) -> str:
+    """The release notes in the body of a published release, without the text and the marker that ``publish`` appends."""
+    before, _, after = body.replace("\r\n", "\n").rpartition(LOCAL_NOTES)
+    return RELEASE_MARKER_END.sub("", before + after)
+
+
 def finish_local_release(part: dict, release_id: int, expected: dict[str, str], repository_url: str, token: str | None) -> dict:
     try:
         release = read_local_release(part, release_id, repository_url, token)

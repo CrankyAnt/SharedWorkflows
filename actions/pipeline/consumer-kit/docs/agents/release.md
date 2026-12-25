@@ -159,7 +159,13 @@ Before switching `parts.nexus-release` on:
 2. Add the personal Nexus Mods API key as the repository secret `NEXUSMODS_API_KEY`. Only the upload step of the `nexus-release` job receives this secret.
 3. Configure `parts.nexus-release` beside `parts.github-release` in `.github/ci-config.yml` with `mod-id` and `targets`. In `release-kinds` mode, list each non-draft `release-kind` that should upload to Nexus Mods.
 
-After GitHub release publication succeeds (for either hosted or `local-build` releases), `nexus-release` reads the published asset bytes and release notes with read-only repository permission, derives the version by stripping a single leading `v`, removes internal workflow HTML markers from the notes, and uploads the new file version and changelog. Unconfigured release kinds and `draft: true` kinds skip the job.
+After GitHub release publication succeeds (for either hosted or `local-build` releases), `nexus-release` reads the published asset bytes and release notes with read-only repository permission, derives the version by stripping a single leading `v`, converts the notes to a changelog, and uploads the new file version and changelog. Unconfigured release kinds and `draft: true` kinds skip the job.
+
+Nexus Mods shows a changelog as plain text and offers no API route to change one, so check the release notes before publication. The conversion leaves the GitHub release as it is and has no setting:
+
+- Each list item, paragraph and line of code becomes one line. Markdown syntax goes and its text stays, a link keeps only its text, and images and HTML comments go. Tables and other raw HTML are not converted.
+- Each line under a heading starts with the text of the nearest heading, such as `Fixed: The gate closes again.` A level 1 heading, a heading that equals the version and `What's Changed` give no prefix.
+- The section "Release verification" that the workflow appends to a `local-build` release is left out. A section with that heading in your own notes stays.
 
 If the Nexus Mods upload or changelog step fails, the published GitHub release stays intact. To complete the remaining step without creating a duplicate file version or duplicate changelog, rerun the failed jobs on the workflow run or run `gh workflow run release.yml --ref main -f tag="$tag"` from the protected default branch.
 

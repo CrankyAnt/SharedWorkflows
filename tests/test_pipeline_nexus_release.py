@@ -601,18 +601,83 @@ class NexusReleaseUploadTests(ReleaseFixture):
         self.assertEqual("Main release file.", created[0]["description"])
         self.assertTrue(created[0]["archive_existing_file"])
         self.assertTrue(created[0]["update_mod_version"])
-        self.assertEqual([{"version": "1.2.3", "entries": ["## Changes\n* feat: add support"]}], self.nexus.changelogs["2760"])
+        self.assertEqual([{"version": "1.2.3", "entries": ["Changes: feat: add support"]}], self.nexus.changelogs["2760"])
 
-    def test_empty_stripped_release_body_skips_changelog_submission(self) -> None:
+    def test_release_body_without_text_skips_changelog_submission(self) -> None:
         rel = self.github.hold_release("v2.0.0", draft=False)
         marker = release.release_marker("stable", rel["id"], {"tag": "v2.0.0", "tag-object": "b" * 40, "commit": "a" * 40})
-        rel["body"] = f"\n\n{marker}\n"
+        rel["body"] = f"## Changes\n\n![screenshot](shot.png)\n\n{marker}\n"
         self.github.hold_asset(rel["id"], "ExampleMod.zip", b"mod-bytes")
         status, stdout, stderr, summary = self.run_upload(self.write_plan(tag="v2.0.0"))
         self.assertEqual(0, status, stdout + stderr + summary)
         self.assertEqual(1, len(self.nexus.versions["9001"]))
         self.assertEqual([], self.nexus.changelogs.get("2760", []))
         self.assertFalse(any(r.method == "POST" and r.path.endswith("/changelogs") for r in self.nexus.requests))
+
+    def test_release_notes_reach_nexus_mods_as_plain_text_with_one_change_per_line(self) -> None:
+        cases = {
+            "worked example": (
+                "First release.\n\n- Move objects, turn them off or\n  copy them to another place.\n\n### Fixed\n\n"
+                "- The **gate** closes again. See the [wiki](https://example.com/wiki).\n",
+                "First release.\nMove objects, turn them off or copy them to another place.\nFixed: The gate closes again. See the wiki.",
+            ),
+            "Windows line endings": ("- One\r\n  more\r\n- Two\r\n", "One more\nTwo"),
+            "byte-order mark": ("\ufeff## Fixed\r\n\r\n- a\r\n", "Fixed: a"),
+            "list markers": ("- a\n* b\n+ c\n\n1. d\n2) e\n- [x] f\n- [ ] g\n", "a\nb\nc\nd\ne\nf\ng"),
+            "nested items": ("- a\n  - b\n    1. c\n       more\n\n       next\n- d\n", "a\nb\nc more\nnext\nd"),
+            "nested items indented with tabs": ("-\ta\n\t- b\n\t\t- c\n", "a\nb\nc"),
+            "blank line with a space in an item": ("- a\n \n  - **b**\n    c\n", "a\nb c"),
+            "lazy continuation": ("- a\nb\n> c\nd\n", "a b\nc d"),
+            "a wrapped line that starts with a number": ("Needs version\n2. or newer.\n", "Needs version 2. or newer."),
+            "hard breaks": ("one  \ntwo\\\nthree\n", "one two three"),
+            "emphasis": ("**a** *b* __c__ _d_ ***e*** **f *g*** ~~h~~ un*frigging*real", "a b c d e f g h unfriggingreal"),
+            "emphasis around a link": ("**[a](https://example.com)** and [*b*](<x y> \"t\")", "a and b"),
+            "characters that are not syntax": (
+                "snake_case 2 * 3 *.dll a ~ b C# 1 < 2 [note] !important `",
+                "snake_case 2 * 3 *.dll a ~ b C# 1 < 2 [note] !important `",
+            ),
+            "two file patterns": ("Loads *.dll and *.exe files", "Loads *.dll and *.exe files"),
+            "escapes and entities": ("\\*a\\* \\_b C:\\Mods R&amp;D &lt;x&gt; AT&T", "*a* _b C:\\Mods R&D <x> AT&T"),
+            "code spans": ("`**a**` ``b ` c`` `[d](e)` `<!-- f -->` `g\\`", "**a** b ` c [d](e) <!-- f --> g\\"),
+            "fenced code": ("```ini\n# a\n\n  *b* = `c`\n```\nafter\n~~~\n- d\n~~~\n", "# a\n  *b* = `c`\nafter\n- d"),
+            "fenced code in an item": ("- a\n  ```\n  **b**\n  ```\n- c\n", "a\n**b**\nc"),
+            "indented code": ("a\n\n    **b**\n\nc\n", "a\n**b**\nc"),
+            "indented code after an empty item": ("-\n\n    - **b**\n", "- **b**"),
+            "quotes": ("> a\n> b\n>\n> - c\n>> d\n", "a b\nc\nd"),
+            "links": (
+                "[a](https://example.com/x_(y)) [b][ref] [ref][] [ref] <https://example.com/_c_> https://example.com/*d*_e_?f=1&amp=2\n\n"
+                "[ref]: https://example.com 'title'\n",
+                "a b ref ref https://example.com/_c_ https://example.com/*d*_e_?f=1&amp=2",
+            ),
+            "emphasised address": ("**Full Changelog**: **https://example.com/a...b**", "Full Changelog: https://example.com/a...b"),
+            "emphasised address in parentheses": (
+                "a (*see https://example.com/b*). (https://example.com/x_(y))",
+                "a (see https://example.com/b). (https://example.com/x_(y))",
+            ),
+            "images": ("![a](b.png)\n\nc ![d][ref] e [![f](g)](h)\n\n- ![i](j)\n\n[ref]: k.png\n", "c e"),
+            "comments": ("a <!-- b --> c\n<!-- d\n\n- e\n-->\n\nf\n<!-- g --> h\n", "a c\nf\nh"),
+            "headings": ("a\n\n## **B** `c` ##\n\nd\n\n- e\n\n### F:\ng\n\nH\n---\ni\n", "a\nB c: d\nB c: e\nF: g\nH: i"),
+            "code under a heading": ("## A\n```\nb\n\nc\n```\n", "A: b\nA: c"),
+            "headings without content": ("## A\n### B\n- c\n## D\n", "B: c"),
+            "headings that end a prefix": (
+                "## A\nb\n# C\nd\n## A\ne\n## v1.2.3\nf\n## A\ng\n## 1.2.3\nh\n## A\ni\n## What's Changed\n* j\n## A\nk\n\nL\n===\nm\n",
+                "A: b\nd\nA: e\nf\nA: g\nh\nA: i\nj\nA: k\nm",
+            ),
+            "other versions": ("## 1.2.2\na\n", "1.2.2: a"),
+            "separators": ("a\n\n---\n* * *\nb\n", "a\nb"),
+            "own release verification section": ("- a\n\n## Release verification\n\nChecked by hand.\n", "a\nRelease verification: Checked by hand."),
+        }
+        for name, (notes, expected) in cases.items():
+            with self.subTest(name):
+                self.nexus.versions["9001"] = [{"id": "1", "version": "1.2.3"}]
+                self.nexus.changelogs["2760"] = []
+                self.github.releases.clear()
+                rel = self.github.hold_release("v1.2.3", draft=False)
+                rel["body"] = notes
+                self.github.hold_asset(rel["id"], "ExampleMod.zip", b"mod-bytes")
+                status, stdout, stderr, summary = self.run_upload(self.write_plan(tag="v1.2.3"))
+                self.assertEqual(0, status, stdout + stderr + summary)
+                self.assertEqual([{"version": "1.2.3", "entries": [expected]}], self.nexus.changelogs["2760"])
 
     def test_multipart_upload_runs_when_asset_exceeds_single_part_limit(self) -> None:
         asset_bytes = bytes(range(40))
@@ -746,7 +811,7 @@ class NexusReleaseUploadTests(ReleaseFixture):
         self.assertEqual([rel], self.github.published)
 
     @unittest.skipUnless(SSH_KEYGEN, "a signed fixture tag needs ssh-keygen")
-    def test_local_build_publication_hands_off_published_asset_and_strips_workflow_marker(self) -> None:
+    def test_local_build_publication_hands_off_published_asset_and_posts_only_the_repository_notes(self) -> None:
         maintainer, allowed = self.key("maintainer")
         tag_name = "v1.8.0"
         kind = {
@@ -756,11 +821,11 @@ class NexusReleaseUploadTests(ReleaseFixture):
             "local-build": {"files": ["ExampleMod.zip"], "archives": {"ExampleMod.zip": ["mod.txt"]}, "claims": ["loads"]},
         }
         nexus_cfg = {"mod-id": "2760", "targets": [{"release-kind": "stable", "file-id": "9001", "asset": "ExampleMod.zip"}]}
-        self.commit({CONFIGURATION: combined_configuration({"allowed-signers": SIGNERS, "release-kinds": [kind]}, nexus_cfg), SIGNERS: allowed, "NOTES.md": "# Local Release\n\n- Works cleanly.\n"})
+        self.commit({CONFIGURATION: combined_configuration({"allowed-signers": SIGNERS, "release-kinds": [kind]}, nexus_cfg), SIGNERS: allowed, "NOTES.md": "# Local Release\n\n- Works cleanly.\n\n## Release verification\n\nChecked by hand.\n"})
         self.publish_main()
         commit_sha = self.repository_head()
         self.github.protected_branch = commit_sha
-        self.github.contents[commit_sha, "NOTES.md"] = b"# Local Release\n\n- Works cleanly.\n"
+        self.github.contents[commit_sha, "NOTES.md"] = b"# Local Release\n\n- Works cleanly.\n\n## Release verification\n\nChecked by hand.\n"
         self.tag(tag_name, key=maintainer)
         tag_object = git(self.repository, "rev-parse", f"refs/tags/{tag_name}")
         self.github.hold_tag(tag_name, commit_sha, tag_object=tag_object)
@@ -842,25 +907,32 @@ class NexusReleaseUploadTests(ReleaseFixture):
         self.assertEqual(0, published.status, published.stdout + published.stderr + published.summary)
         self.assertFalse(draft["draft"])
         self.assertIn("<!-- shared-workflows.github-release.v1:", draft["body"])
+        self.assertEqual(2, draft["body"].count("## Release verification"))
+        published_body = draft["body"]
 
         status, stdout, stderr, summary = self.run_upload(plan_path)
         self.assertEqual(0, status, stdout + stderr + summary)
+        self.assertEqual(published_body, draft["body"])
         self.assertEqual(player, self.nexus.s3_objects["upload-1"])
         self.assertEqual("1.8.0", self.nexus.versions["9001"][0]["version"])
         posted_changelog = self.nexus.changelogs["2760"][0]["entries"][0]
-        self.assertIn("# Local Release", posted_changelog)
-        self.assertIn("Release verification", posted_changelog)
-        self.assertNotIn("<!-- shared-workflows.github-release.v1:", posted_changelog)
+        self.assertEqual("Works cleanly.\nRelease verification: Checked by hand.", posted_changelog)
 
     def test_oversized_release_notes_fail_before_uploading(self) -> None:
         rel = self.github.hold_release("v1.9.0", draft=False)
-        rel["body"] = "x" * 65536
+        rel["body"] = f"## {'x' * 60}\n\n" + "- a\n" * 1500
         self.github.hold_asset(rel["id"], "ExampleMod.zip", b"payload")
         status, stdout, stderr, summary = self.run_upload(self.write_plan(tag="v1.9.0"))
         self.assertEqual(1, status, stdout + stderr + summary)
         self.assertIn("65535", summary)
         self.assertFalse(any(r.method == "POST" for r in self.nexus.requests))
         self.assertEqual([], self.nexus.s3_requests)
+
+        # The limit counts the converted text, so longer notes pass when their text fits.
+        rel["body"] = "<!-- " + "x" * 65536 + " -->\n\n- a\n"
+        status, stdout, stderr, summary = self.run_upload(self.write_plan(tag="v1.9.0"))
+        self.assertEqual(0, status, stdout + stderr + summary)
+        self.assertEqual([{"version": "1.9.0", "entries": ["a"]}], self.nexus.changelogs["2760"])
 
     def test_malformed_changelog_meta_fails_without_writing_and_null_entries_still_posts(self) -> None:
         rel = self.github.hold_release("v1.9.1", draft=False)

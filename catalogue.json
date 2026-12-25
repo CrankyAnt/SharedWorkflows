@@ -272,8 +272,8 @@
     },
     {
       "name": "nexus-release",
-      "runs": "After GitHub release publication succeeds, reads the published non-draft GitHub release asset and release notes with read-only repository permission, derives the version by stripping a single leading `v`, strips internal workflow HTML markers from the notes, checks existing Nexus Mods file versions and changelogs, uploads assets up to 100 MiB through `POST /uploads` with MD5 and larger assets through `POST /uploads/multipart`, creates the file version when missing, and posts the changelog when non-empty and missing.",
-      "purpose": "Uploads a selected published GitHub release asset and its release notes as a new file version on Nexus Mods.",
+      "runs": "After GitHub release publication succeeds, reads the published non-draft GitHub release asset and release notes with read-only repository permission, derives the version by stripping a single leading `v`, converts the notes to a plain-text changelog with one line per list item or paragraph and the nearest heading as its prefix, leaves out the release verification section that the workflow appends, checks existing Nexus Mods file versions and changelogs, uploads assets up to 100 MiB through `POST /uploads` with MD5 and larger assets through `POST /uploads/multipart`, creates the file version when missing, and posts the changelog when non-empty and missing.",
+      "purpose": "Uploads a selected published GitHub release asset as a new file version on Nexus Mods, with its release notes as a plain-text changelog.",
       "configuration": "actions/pipeline/schema/v1/parts/nexus-release.json",
       "workflows": [".github/workflows/release.yml"],
       "steps": ["actions/pipeline"],
