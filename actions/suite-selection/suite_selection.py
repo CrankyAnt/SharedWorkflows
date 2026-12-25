@@ -41,7 +41,7 @@ import subprocess
 import sys
 import tempfile
 import dataclasses
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
@@ -380,10 +380,10 @@ def every_suite(suite_list: SuiteList, *causes: Cause, undetermined: str | None 
                            for suite in suite_list.suites), (), undetermined)
 
 
-def membership_change(root: Path | None, previous_root: Path | None, membership: str, changed: list[str], *,
-                      previous_tracked: frozenset[str] | None = None,
-                      current_tracked: frozenset[str] | None = None) -> str | None:
-    """A changed filename that alters a directory listing or glob result, without treating contents as names."""
+def membership_changes(root: Path | None, previous_root: Path | None, membership: str, changed: list[str], *,
+                       previous_tracked: frozenset[str] | None = None,
+                       current_tracked: frozenset[str] | None = None) -> list[str]:
+    """The changed filenames that alter a directory listing or glob result, without treating contents as names."""
     prefix = "" if membership in ("", ".") else membership.strip("/") + "/"
     tracked = current_tracked
     if tracked is None:
@@ -396,51 +396,45 @@ def membership_change(root: Path | None, previous_root: Path | None, membership:
 
         if previous_tracked is not None:
             different = names(previous_tracked) ^ names(tracked)
-            return next((file for file in changed if any(file == name or file.startswith(name + "/")
-                                                        for name in different)), None)
-        if root is not None:
+        elif root is not None:
             # Both sides are file sets, so that a pattern matches the same names as between two trees: the tracked files
             # before the change, and after it the tracked files that still exist with the changed files that do.
             current = frozenset(path for path in tracked if (root / path).is_file()) | {file for file in changed if (root / file).is_file()}
             previous = (frozenset(path.relative_to(previous_root).as_posix() for path in previous_root.rglob("*") if path.is_file())
                         if previous_root is not None else tracked)
             different = names(previous) ^ names(current)
-            return next((file for file in changed if any(file == name or file.startswith(name + "/")
-                                                        for name in different)), None)
-        return None
-    for file in changed:
-        if not file.startswith(prefix):
-            continue
-        child = file[len(prefix):].split("/", 1)[0]
-        if not child:
-            continue
-        child_path = prefix + child
-        current = root / membership / child if root is not None else None
-        previous = previous_root / membership / child if previous_root is not None else None
+        else:
+            return []
+        return [file for file in changed if any(file[:index] in different for index, char in enumerate(file + "/") if char == "/")]
+
+    @functools.cache
+    def altered(child: str) -> bool:
+        """Whether the change adds or removes the name ``child`` in the directory."""
+        def among(files: frozenset[str]) -> bool:
+            return any(path == prefix + child or path.startswith(prefix + child + "/") for path in files)
+
         if previous_tracked is not None:
-            before = any(path == child_path or path.startswith(child_path + "/") for path in previous_tracked)
-            after = any(path == child_path or path.startswith(child_path + "/") for path in tracked)
-            if before != after:
-                return file
-        elif previous is not None and current is not None:
-            if current.exists() != previous.exists():
-                return file
-        elif current is not None:
-            known = any(path == child_path or path.startswith(child_path + "/") for path in tracked)
-            if not known or (not current.exists() and known):
-                return file
-    return None
+            return among(previous_tracked) != among(tracked)
+        if root is None:
+            return False
+        exists = (root / membership / child).exists()
+        if previous_root is not None:
+            return exists != (previous_root / membership / child).exists()
+        return not exists or not among(tracked)
+
+    children = {file: file[len(prefix):].split("/", 1)[0] for file in changed if file.startswith(prefix)}
+    return [file for file, child in children.items() if child and altered(child)]
 
 
-def existence_change(root: Path | None, previous_root: Path | None, read: ExistenceRead, changed: list[str], *,
-                     system: str, previous_tracked: frozenset[str] | None = None,
-                     current_tracked: frozenset[str] | None = None) -> str | None:
-    """A changed path that changes an exists/is_file/is_dir predicate, using tree names or the filesystem; ``system`` is
-    the operating system of the suite that stores the read."""
+def existence_changes(root: Path | None, previous_root: Path | None, read: ExistenceRead, changed: list[str], *,
+                      system: str, previous_tracked: frozenset[str] | None = None,
+                      current_tracked: frozenset[str] | None = None) -> list[str]:
+    """The changed paths that change an exists/is_file/is_dir predicate, using tree names or the filesystem; ``system``
+    is the operating system of the suite that stores the read."""
     path = read.path_on(system)
     candidates = [file for file in changed if file == path or file.startswith(path + "/") or path.startswith(file + "/")]
     if not candidates:
-        return None
+        return []
 
     def in_tree(files: frozenset[str]) -> bool:
         file = path in files
@@ -458,8 +452,8 @@ def existence_change(root: Path | None, previous_root: Path | None, read: Existe
         before = on_disk(previous_root) if previous_root is not None else in_tree(tracked)
         after = on_disk(root)
     else:
-        return None
-    return candidates[0] if before != after else None
+        return []
+    return candidates if before != after else []
 
 
 def added_files(root: Path | None, previous_root: Path | None, changed: list[str], previous_tracked: frozenset[str] | None,
@@ -473,12 +467,13 @@ def added_files(root: Path | None, previous_root: Path | None, changed: list[str
     return list(changed)
 
 
-def lookup_change(directory: str, names: frozenset[str], added: list[str], existed: Callable[[str], bool]) -> tuple[str, str] | None:
-    """An added file that adds a file or directory in ``directory`` whose module name is one of ``names``, with that
+def lookup_changes(directory: str, names: frozenset[str], added: list[str], existed: Callable[[str], bool]) -> list[tuple[str, str]]:
+    """The added files that add a file or directory in ``directory`` whose module name is one of ``names``, each with that
     name: a file's name up to its first dot, or a new directory's name. A file added in a directory that existed
     before counts only as its ``__init__`` file, which makes the directory a package. ``existed`` tells whether a path
     was a directory before the change."""
     prefix = "" if directory in ("", ".") else directory.strip("/") + "/"
+    found = []
     for file in added:
         if not file.startswith(prefix):
             continue
@@ -490,35 +485,33 @@ def lookup_change(directory: str, names: frozenset[str], added: list[str], exist
         else:
             name = parts[0]
         if name in names:
-            return file, name
-    return None
+            found.append((file, name))
+    return found
 
 
-def ignore_cause_of(root: Path, changed: list[str], previous: str | None, head: str | None, previous_tracked: frozenset[str] | None,
-                    current_tracked: frozenset[str]) -> Cause | None:
-    """Why the change runs every unit through the ignore rules (``ignore_change.affecting_change``), or None. For a list of
-    changed files, whose state before the change is unknown, every changed ignore file does, and every changed path that is
-    tracked counts as added."""
-    from ignore_change import FORCED, affecting_change, ignore_state
+def ignore_causes_of(root: Path, changed: list[str], previous: str | None, head: str | None, previous_tracked: frozenset[str] | None,
+                     current_tracked: frozenset[str]) -> list[Cause]:
+    """Every reason why the change runs every unit through the ignore rules (``ignore_change.affecting_changes``). For a
+    list of changed files, whose state before the change is unknown, every changed ignore file does, and every changed path
+    that is tracked counts as added."""
+    from ignore_change import FORCED, affecting_changes, ignore_state
 
-    rules = next((file for file in changed if is_ignore_file(file)), None)
+    rules = [file for file in changed if is_ignore_file(file)]
     added = {file for file in changed if file in current_tracked} - (previous_tracked or frozenset())
     if previous is None or previous_tracked is None:
-        if rules is not None:
-            return Cause(CHANGED_FILE, rules, "is a tracked ignore file")
-        forced = added & set(ignore_state(root, "HEAD", current_tracked).matched) if added else None
-        return Cause(CHANGED_FILE, min(forced), FORCED) if forced else None
-    if rules is None and not added:
-        return None
-    return affecting_change(ignore_state(root, previous, previous_tracked), ignore_state(root, head or "HEAD", current_tracked),
-                            previous_tracked | current_tracked)
+        forced = added & set(ignore_state(root, "HEAD", current_tracked).matched) if added else set()
+        return [*(Cause(CHANGED_FILE, file, "is a tracked ignore file") for file in rules), *(Cause(CHANGED_FILE, file, FORCED) for file in sorted(forced))]
+    if not rules and not added:
+        return []
+    return list(affecting_changes(ignore_state(root, previous, previous_tracked), ignore_state(root, head or "HEAD", current_tracked),
+                                  previous_tracked | current_tracked, added))
 
 
 def select(suite_list: SuiteList, changed: list[str] | None, undetermined: str | None = None, *,
            root: Path | None = None, definition: list[ci_definition.Item] | None = None,
            previous_root: Path | None = None, workflow_steps: tuple[str, ci_definition.Gate | set[str]] | None = None,
            previous_tracked: frozenset[str] | None = None, current_tracked: frozenset[str] | None = None,
-           ignore_cause: Cause | None = None, unrecorded_causes: dict[EntryFile, list[Cause]] | None = None,
+           ignore_causes: Sequence[Cause] = (), unrecorded_causes: dict[EntryFile, list[Cause]] | None = None,
            started: dict[str, list[Cause]] | None = None) -> Selection:
     """One decision per suite, in suite-file order, and the changed files that no suite reads.
 
@@ -529,7 +522,7 @@ def select(suite_list: SuiteList, changed: list[str] | None, undetermined: str |
     and the suites that read its contents. Ungated control steps do not attribute inputs to product suites.
     ``previous_tracked`` and ``current_tracked`` compare directory membership between Git trees without
     reading historical file contents. Manual changes use the index and current filesystem instead.
-    ``ignore_cause`` tells why the ignore rules run every unit (``ignore_cause_of``). ``unrecorded_causes`` names the
+    ``ignore_causes`` tell why the ignore rules run every unit (``ignore_causes_of``). ``unrecorded_causes`` names the
     entry files whose unrecorded inputs the change alters (``unrecorded.py``), each with its causes; ``started`` the
     language steps a changed step starts, with theirs. A suite without a stored path list runs on every change. Each
     selected entry file names every changed file that selects it.
@@ -553,10 +546,10 @@ def select(suite_list: SuiteList, changed: list[str] | None, undetermined: str |
     looked_in.update(directory for basis in resolved for _, values in basis.entry_lookup_directories for directory in values)
     if (memberships or existence or looked_in) and current_tracked is None and root is not None:
         current_tracked = frozenset(tracked_files(root))
-    membership_changes = {membership: membership_change(root, previous_root, membership, changed,
-                          previous_tracked=previous_tracked, current_tracked=current_tracked) for membership in memberships}
-    existence_changes = {(read, system): existence_change(root, previous_root, read, changed, system=system,
-                         previous_tracked=previous_tracked, current_tracked=current_tracked) for read, system in existence}
+    by_membership = {membership: membership_changes(root, previous_root, membership, changed, previous_tracked=previous_tracked,
+                                                    current_tracked=current_tracked) for membership in memberships}
+    by_existence = {(read, system): existence_changes(root, previous_root, read, changed, system=system, previous_tracked=previous_tracked,
+                                                      current_tracked=current_tracked) for read, system in existence}
     added = added_files(root, previous_root, changed, previous_tracked, current_tracked) if looked_in else []
 
     def existed(path: str) -> bool:
@@ -569,8 +562,8 @@ def select(suite_list: SuiteList, changed: list[str] | None, undetermined: str |
     standard = standard_library_names() if looked_in else frozenset()
 
     @functools.cache
-    def lookup_hit(directory: str, names: frozenset[str]) -> tuple[str, str] | None:
-        return lookup_change(directory, names, added, existed)
+    def lookup_hits(directory: str, names: frozenset[str]) -> list[tuple[str, str]]:
+        return lookup_changes(directory, names, added, existed)
 
     @functools.cache
     def matching(pattern: str) -> tuple[str, ...]:
@@ -589,11 +582,11 @@ def select(suite_list: SuiteList, changed: list[str] | None, undetermined: str |
         """The changed files that alter a stored read of a unit."""
         found = pattern_causes(patterns, "")
         found += [Cause(CHANGED_FILE, file, f"matches the directory membership `{membership}`") for membership in directories
-                  if (file := membership_changes[membership]) is not None]
+                  for file in by_membership[membership]]
         found += [Cause(CHANGED_FILE, file, f"matches the {read.kind} existence `{read.path}`") for read in reads
-                  if (file := existence_changes[read, suite.os]) is not None]
-        found += [Cause(CHANGED_FILE, hit[0], f"matches the module lookup `{hit[1]}` in `{directory}`") for directory in lookups
-                  if (hit := lookup_hit(directory, standard | frozenset(suite_list.unit_lookups_in(suite, entry, directory)))) is not None]
+                  for file in by_existence[read, suite.os]]
+        found += [Cause(CHANGED_FILE, file, f"matches the module lookup `{name}` in `{directory}`") for directory in lookups
+                  for file, name in lookup_hits(directory, standard | frozenset(suite_list.unit_lookups_in(suite, entry, directory)))]
         return merged(found)
 
     decisions: list[Decision] = []
@@ -648,7 +641,7 @@ def select(suite_list: SuiteList, changed: list[str] | None, undetermined: str |
     unread = tuple(file for file in changed if file not in read)
     selection = Selection(tuple(decisions), unread, None, dict(sorted((started or {}).items())))
     forced = pattern_causes(suite_list.always, "the always-run pattern ")
-    return every_suite(suite_list, *forced, *([ignore_cause] if ignore_cause is not None else []), selected=selection) if forced or ignore_cause else selection
+    return every_suite(suite_list, *forced, *ignore_causes, selected=selection) if forced or ignore_causes else selection
 
 
 def with_cause(decision: Decision, suite: Suite, cause: Cause, entries: frozenset[str] | None = None) -> Decision:
@@ -962,8 +955,8 @@ class KeyedUnit(NamedTuple):
     entries: tuple[str, ...]
     context: str
     always: tuple[str, ...]
-    unlisted: bool = False
-    digests: dict[str, str] = {}
+    unlisted: bool
+    digests: dict[str, str]
 
 
 def unit_reads(suite_list: SuiteList, basis: Basis, entries: tuple[str, ...], always: tuple[str, ...], tree, standard: frozenset[str]) -> dict:
@@ -1032,7 +1025,7 @@ def reused_units(root: Path, found: Lookup | None, units: list[KeyedUnit], every
     the selection judges a change from ``previous``, the commit that it compares with. ``keyed_under`` gives the keyed
     ``units``, in their order, under other shared CI digests."""
     import reuse
-    from ignore_change import affecting_change, ignore_state
+    from ignore_change import affecting_changes, ignore_state
     from landing_lookup import moved_digest_names
 
     tested_files = revision_files(root, "HEAD")
@@ -1041,7 +1034,7 @@ def reused_units(root: Path, found: Lookup | None, units: list[KeyedUnit], every
     ran_under: dict = {}
     for record in (default, pull_request):
         ran_under |= record.ran_under if record is not None else {}
-    default, pull_request = (record.admitted(lambda state: affecting_change(state, tested, tracked) is None) if record is not None else None
+    default, pull_request = (record.admitted(lambda state: next(affecting_changes(state, tested, tracked), None) is None) if record is not None else None
                              for record in (default, pull_request))
 
     def affected(base: str, head: str) -> set[str]:
@@ -1349,7 +1342,7 @@ def run_select(options: argparse.Namespace) -> int:
             with options.json_output.open("a", encoding="utf-8") as handle:
                 handle.write(f"language-steps-taken-over={json.dumps(steps_taken_over, separators=(',', ':'))}\n")
     running = payloads = None
-    reused, rules = reuse.ReusedPasses({}, {}), {}
+    reused, rules = reuse.ReusedPasses({}, {}, {}), {}
     units: list[KeyedUnit] = []
     if options.results is not None or options.default_record is not None:
         with record_errors():
@@ -1464,7 +1457,7 @@ def selected_on(options: argparse.Namespace, root: Path, tracked, suite_list: Su
     if changed is not None and previous_tracked is None:
         # A list of changed files is compared with HEAD: an edited tracked .gitignore file is a change to it as well.
         changed = sorted(set(changed) | set(edited_ignore_files(root, current_tracked)))
-    ignore_cause = ignore_cause_of(root, changed, previous, head, previous_tracked, current_tracked) if changed is not None else None
+    ignore_causes = ignore_causes_of(root, changed, previous, head, previous_tracked, current_tracked) if changed is not None else []
     causes, started = unrecorded_changes(options, root, suite_list, changed, previous, head if previous_tracked is not None else None,
                                          previous_tracked, current_tracked)
     relative = list_path(options, root)
@@ -1472,7 +1465,7 @@ def selected_on(options: argparse.Namespace, root: Path, tracked, suite_list: Su
         root, relative, previous, head if previous_tracked is not None else None)
     selection = select(suite_list, [file for file in changed or () if file != relative] if estimates_only else changed, undetermined,
                        root=root, definition=definition, workflow_steps=workflow_steps, previous_tracked=previous_tracked,
-                       current_tracked=current_tracked, ignore_cause=ignore_cause, unrecorded_causes=causes, started=started)
+                       current_tracked=current_tracked, ignore_causes=ignore_causes, unrecorded_causes=causes, started=started)
     if estimates_only:
         # The suite list was left out of the path match, so no suite read it.
         selection = dataclasses.replace(selection, unread=tuple(file for file in changed or () if file in selection.unread or file == relative))

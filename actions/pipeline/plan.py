@@ -955,11 +955,11 @@ def editorconfig_has_custom_formatter(path: Path) -> bool:
     return False
 
 
-def dotnet_verify_config_fallback(root: Path | None, directory: str, tracked: set[str] | None) -> Cause | None:
-    """Return the cause of a conservative fallback if any active CSharpier or EditorConfig file configures a custom formatter
-    or cannot be read, or None when default extension selection is sound."""
+def dotnet_verify_config_fallbacks(root: Path | None, directory: str, tracked: set[str] | None) -> list[Cause]:
+    """The causes of a conservative fallback: each active CSharpier or EditorConfig file that configures a custom formatter
+    or cannot be read. Empty when default extension selection is sound."""
     if root is None or tracked is None:
-        return Cause(UNREADABLE_CONFIGURATION)
+        return [Cause(UNREADABLE_CONFIGURATION)]
     resolved_root = root.resolve()
     ancestors = set(directory_ancestors(directory))
     active = sorted(
@@ -967,20 +967,23 @@ def dotnet_verify_config_fallback(root: Path | None, directory: str, tracked: se
         if path.rpartition("/")[2] in DOTNET_VERIFY_CONFIG_NAMES
         and (path_in_directory(path, directory) or path.rpartition("/")[0] in ancestors)
     )
+    found = []
     for relative in active:
         candidate = root / relative
         try:
             resolved = candidate.resolve()
             if not resolved.is_relative_to(resolved_root) or not resolved.is_file():
-                return Cause(UNREADABLE_CONFIGURATION, relative)
+                found.append(Cause(UNREADABLE_CONFIGURATION, relative))
+                continue
             has_custom = (editorconfig_has_custom_formatter(resolved)
                           if candidate.name == ".editorconfig"
                           else csharpierrc_has_custom_formatter(resolved))
         except (OSError, RuntimeError, UnicodeDecodeError, ValueError, YamlError):
-            return Cause(UNREADABLE_CONFIGURATION, relative)
+            found.append(Cause(UNREADABLE_CONFIGURATION, relative))
+            continue
         if has_custom:
-            return Cause(CUSTOM_FORMATTER, relative)
-    return None
+            found.append(Cause(CUSTOM_FORMATTER, relative))
+    return found
 
 
 def shared_code(name: str, parts: dict) -> tuple[tuple[str, ...], tuple[str, ...]]:
@@ -1040,11 +1043,11 @@ def check_inputs(check: PartCheck, root: Path, paths: Iterable[str]) -> list[str
             or any(expression.fullmatch(path) for expression in expressions)]
 
 
-def unknown_inputs(check: PartCheck, root: Path, tracked: set[str] | None) -> Cause | None:
-    """Why the configuration does not declare all inputs of the check, so that its input is the whole tree, or None."""
+def unknown_inputs(check: PartCheck, root: Path, tracked: set[str] | None) -> list[Cause]:
+    """Why the configuration does not declare all inputs of the check, so that its input is the whole tree; empty when it does."""
     if check.part == DOTNET_VERIFY:
-        return dotnet_verify_config_fallback(root, normalize_path(check.config.get("working-directory", ".")), tracked)
-    return None if check.part == FS25_VERIFY or "paths" in check.config else Cause(UNKNOWN_INPUTS)
+        return dotnet_verify_config_fallbacks(root, normalize_path(check.config.get("working-directory", ".")), tracked)
+    return [] if check.part == FS25_VERIFY or "paths" in check.config else [Cause(UNKNOWN_INPUTS)]
 
 
 def affecting_change(check: PartCheck, change: PartChange, root: Path, tracked: set[str] | None) -> list[Cause]:
@@ -1057,9 +1060,7 @@ def affecting_change(check: PartCheck, change: PartChange, root: Path, tracked: 
         found = [Cause(CHANGED_FILE, CONFIGURATION, f"changed the configuration of the {'part' if check.script is None else 'script'}")] \
             if check.stated_in(change.before) != check.stated_in(change.after) else []
         found += [Cause(CHANGED_FILE, path) for path in (*check_inputs(check, root, change.paths), *changed_shared_inputs(check.shared_inputs, change.paths))]
-    if unknown is None:
-        return found
-    return [unknown, *found] if unknown.kind == UNKNOWN_INPUTS else [*found, unknown]
+    return [*found, *unknown] if check.part == DOTNET_VERIFY else [*unknown, *found]
 
 
 def run_causes(check: PartCheck, change: PartChange, landing: Lookup | None, moved: frozenset[str] | None, root: Path,
@@ -1102,19 +1103,19 @@ class RecordOptions(NamedTuple):
     """The records from which the parts take over passes."""
     results: str | None  # the pull request's
     default: str
-    run_attempt: int
 
 
 def take_over_passes(root: Path, decided: list[tuple[PartCheck, dict]], records: RecordOptions, change: ResolvedChange,
-                     lookup_unreadable: bool, digests: dict[str, str], tracked: set[str] | None) -> tuple[PartPasses, dict[str, tuple[PartCheck, dict]]]:
-    """Switch off each selected check whose pass a record holds, and return those passes with every check by its key."""
+                     re_run: bool, digests: dict[str, str], tracked: set[str] | None) -> tuple[PartPasses, dict[str, tuple[PartCheck, dict]]]:
+    """Switch off each selected check whose pass a record holds, and return those passes with every check by its key. With
+    ``re_run`` no check takes over a pass."""
     import reuse
 
     entries, tree = reuse.tree_entries(root), reuse.tree_id(root, "HEAD")
 
     def key_under(check: PartCheck, digests: dict[str, str]) -> str | None:
         inputs = {path: entries[path] for path in check_inputs(check, root, entries)}
-        return part_key(check, digests, unknown_inputs(check, root, tracked) is not None, inputs, tree)
+        return part_key(check, digests, bool(unknown_inputs(check, root, tracked)), inputs, tree)
 
     keyed: dict[str, tuple[PartCheck, dict]] = {}
     for check, decision in decided:
@@ -1126,10 +1127,12 @@ def take_over_passes(root: Path, decided: list[tuple[PartCheck, dict]], records:
 
     def earlier_keys(earlier: dict[str, str]) -> dict[str, reuse.EarlierKey]:
         """The keys under other digests of the checks whose own shared code did not change: that code is an input of
-        their own in this repository, and only their digest holds it."""
+        their own in this repository, and only their digest holds it. Empty when the changed files are unknown."""
+        if change.changed is None:
+            return {}
         return {key: reuse.EarlierKey(then, [name for name in check.digests if digests[name] != earlier.get(name)])
                 for key, (check, decision) in keyed.items()
-                if (then := key_under(check, earlier)) is not None and not changed_shared_inputs(check.shared_inputs, change.changed or [])}
+                if (then := key_under(check, earlier)) is not None and not changed_shared_inputs(check.shared_inputs, change.changed)}
 
     def affected(base: str, head: str) -> set[str]:
         newer = PartChange(changed_files(root, base, head), stated_parts(base_configuration(root, base)), stated_parts(base_configuration(root, head)))
@@ -1146,7 +1149,7 @@ def take_over_passes(root: Path, decided: list[tuple[PartCheck, dict]], records:
             passes.fallbacks[reason] = detail
     selected = [key for key, (_, decision) in keyed.items() if decision["run"]]
     reused = reuse.reused_passes(root, change.landing, selected, keyed, default, pull_request, affected, digests,
-                                 re_run=records.run_attempt > 1 or lookup_unreadable, earlier_keys=earlier_keys)
+                                 re_run=re_run, earlier_keys=earlier_keys)
     for key, run in reused.taken_over.items():
         keyed[key][1].update({"run": False, "reused": True, "reused-run": run})
     for key, passed in reused.other_digests.items():
@@ -1594,7 +1597,8 @@ def make_plan(root: Path, versions: dict[int, SchemaVersion], base: str | None, 
             decisions[name] = entry
         keyed: dict[str, tuple[PartCheck, dict]] = {}
         if records is not None and shared is not None:
-            passes, keyed = take_over_passes(root, decided, records, change, lookup is not None and change.landing is None, shared.digests, tracked)
+            lookup_unreadable = lookup is not None and change.landing is None
+            passes, keyed = take_over_passes(root, decided, records, change, run_attempt > 1 or lookup_unreadable, shared.digests, tracked)
             if shared.fallback in passes.fallbacks:
                 passes.fallbacks[shared.fallback] = None
         running = {key: check.part for key, (check, decision) in keyed.items() if decision["run"]}
@@ -1723,7 +1727,7 @@ def append(path: str | None, text: str) -> None:
 def run_plan(options: argparse.Namespace) -> int:
     try:
         versions = schema_versions(Path(options.schemas))
-        records = RecordOptions(options.results, options.default_record, options.run_attempt) if options.default_record else None
+        records = RecordOptions(options.results, options.default_record) if options.default_record else None
         plan, passes = make_plan(Path(options.root), versions, options.base, options.head, options.compare,
                                  options.shared_workflow, options.lookup, options.unit_decisions,
                                  options.event, options.event_action, options.iso_week,

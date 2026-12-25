@@ -67,7 +67,6 @@ class Run(NamedTuple):
     reused: dict[str, int]  # each check whose pass was taken over, with the run that the plan names
     plan: dict
     document: dict  # the plan document that the run stored
-    summary: str
     passed: dict[str, int]  # the record that the run stored, by reuse key; empty when it stored none
     head: str = ""
     base: str = ""
@@ -109,9 +108,9 @@ class PartReuseFixture(PipelineFixture):
                 "--run-id", str(number), "--commit", git(self.repository, "rev-parse", "HEAD"), "--tree", git(self.repository, "rev-parse", "HEAD^{tree}"),
                 "--digests", json.dumps(digests), "--output", str(record), "--github-output", str(stored), *(["--default-branch"] if default_branch else [])]))
         written = json.loads(record.read_text(encoding="utf-8"))["passed"] if stored.read_text(encoding="utf-8") == "stored=true\n" else {}
-        ran = {name for name, check in checks.items() if check["run"] or check["reason"] == "combined into python-test"}
+        ran = {name for name, check in checks.items() if check["run"]} | {name for name, part in outcome.document["parts"].items() if "combined-into" in part}
         return Run(number, ran, {name: check["reused-run"] for name, check in checks.items() if check.get("reused")}, outcome.plan,
-                   outcome.document, outcome.summary, written)
+                   outcome.document, written)
 
     def push(self, base: str, files: dict[str, str | None], after: Run | None = None, *, failing: Collection[str] = (), attempt: int = 1,
              digests: dict[str, str] = DIGESTS, previous: dict[str, str] | None = DIGESTS) -> Run:
@@ -161,8 +160,6 @@ class PullRequestReuseTests(PartReuseFixture):
         self.assertEqual(DIGESTS, first.document["digests"], "a later landing reads the digests of this run from its plan")
         second = self.push(self.base, {"README.md": "2\n"}, first)
         self.assertEqual((set(), dict.fromkeys(EVERY, first.number)), (second.ran, second.reused))
-        for name in EVERY:
-            self.assertIn(f"| `{name}` | no (taken over) | takes over the pass of run {first.number} |", second.summary)
         self.assertEqual("plan", second.plan["parts"]["repository-hygiene"]["job"], "a part that takes over its pass starts no job")
         third = self.push(self.base, {"README.md": "3\n"}, second)
         self.assertEqual(dict.fromkeys(EVERY, first.number), third.reused, "the record names the run that earned the pass")
@@ -225,7 +222,7 @@ class PullRequestReuseTests(PartReuseFixture):
     def test_a_python_verification_passes_with_every_job_that_runs_its_projects(self) -> None:
         both = {"python-test", "python-verify"}
         folded = self.push(self.base, {"lib/a.py": "2\n"})
-        self.assertEqual("combined into python-test", folded.plan["parts"]["python-verify"]["reason"])
+        self.assertEqual("python-test", folded.document["parts"]["python-verify"]["combined-into"])
         self.assertEqual((both, 2), (folded.ran, len(folded.passed)))
         self.assertEqual(dict.fromkeys(both, folded.number), self.push(self.base, {}, folded).reused)
         self.assertEqual({}, self.push(self.base, {"lib/a.py": "3\n"}, failing=["python-test"]).passed)
@@ -263,6 +260,9 @@ class PlanDocumentTests(PartReuseFixture):
         """The kind and the subject of each cause of the selected checks."""
         return {name: [(cause["kind"], cause.get("file") or cause.get("digest", "")) for cause in row["causes"]] for name, row in self.rows(run).items() if "causes" in row}
 
+    def passed_under_other_digests(self, run: Run) -> dict[str, dict]:
+        return {name: row["passed-under-other-digests"] for name, row in self.rows(run).items() if "passed-under-other-digests" in row}
+
     def test_a_part_names_every_changed_file_and_moved_digest_that_selects_it_with_its_key(self) -> None:
         main = self.passed_base()
         changed = CONFIG.replace("runner-label: windows-2025", "runner-label: ubuntu-24.04")
@@ -272,7 +272,6 @@ class PlanDocumentTests(PartReuseFixture):
                           SECOND: [("changed-file", "shared/a.txt")], "python-test": library, "python-verify": library}, self.causes(change))
         rows = self.rows(change)
         self.assertEqual(set(change.passed) - set(main.passed), {row["key"] for row in rows.values() if row["run"] or row.get("combined-into") == "python-test"})
-        self.assertEqual("no CSharpier input changed", rows["dotnet-verify"]["reason"])
         self.assertEqual({"from": main.head, "to": change.head}, change.document["commits"])
         self.assertIsNone(change.document["lookup"])
         self.assertEqual({"language:python": {"old": DIGESTS["language:python"], "new": "f" * 64}}, change.document["moved-digests"]["digests"])
@@ -284,6 +283,13 @@ class PlanDocumentTests(PartReuseFixture):
                          self.causes(self.push(base, {"README.md": "2\n"})))
         self.assertEqual({"custom": [("unknown-inputs", ""), ("changed-file", "ci/check.sh")], "dotnet-verify": [("custom-formatter", ".csharpierrc.json")]},
                          self.causes(self.push(base, {"ci/check.sh": "2\n"})))
+
+    def test_dotnet_verify_names_every_configuration_file_that_makes_its_inputs_unknown(self) -> None:
+        base = self.commit({".csharpierrc.json": '{"overrides": [{"files": "*.x", "formatter": "csharp"}]}', "src/.csharpierrc.json": "{invalid"})
+        change = self.push(base, {"README.md": "2\n"})
+        self.assertEqual([("custom-formatter", ".csharpierrc.json"), ("unreadable-configuration", "src/.csharpierrc.json")], self.causes(change)["dotnet-verify"])
+        counted = {reason: count for reason, count in change.plan["fallbacks"].items() if reason.startswith("dotnet-verify")}
+        self.assertEqual({"dotnet-verify-custom-formatter": 1}, counted, "the part falls back once")
 
     def test_a_landing_names_its_lookup_and_the_run_of_each_pass_beside_the_causes(self) -> None:
         first = self.passed_base()
@@ -306,7 +312,19 @@ class PlanDocumentTests(PartReuseFixture):
         ):
             with self.subTest(case=case):
                 second = self.push(self.base, files, first, digests=self.PYTHON_MOVED, attempt=attempt)
-                self.assertEqual(expected, {name: row["passed-under-other-digests"] for name, row in self.rows(second).items() if "passed-under-other-digests" in row})
+                self.assertEqual(expected, self.passed_under_other_digests(second))
+
+    def test_a_part_that_is_not_selected_names_no_pass_under_other_digests(self) -> None:
+        main = self.passed_base()
+        change = self.push(main.head, {"web/index.js": "2\n"}, digests=self.PYTHON_MOVED, previous=self.PYTHON_MOVED)
+        self.assertEqual({"node-test"}, change.ran)
+        self.assertEqual({}, self.passed_under_other_digests(change))
+
+    def test_a_part_names_no_pass_under_other_digests_when_the_changed_files_are_unknown(self) -> None:
+        self.passed_base()
+        run = self.run_pipeline("--base", "", "--head", "", "--compare", "merge-base", failing=(), digests=self.PYTHON_MOVED, previous=DIGESTS)
+        self.assertEqual({"python-test", "python-verify"}, run.ran)
+        self.assertEqual({}, self.passed_under_other_digests(run))
 
     def test_the_hygiene_checks_that_the_run_took_over_name_their_run(self) -> None:
         outcome = self.plan("--base", self.base, "--head", self.base, "--hygiene-taken-over", '{"zizmor": 41}')

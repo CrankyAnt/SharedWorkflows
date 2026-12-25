@@ -210,30 +210,30 @@ class GlobMembershipSelectionTests(unittest.TestCase):
     def test_directory_only_glob_ignores_files_and_tracks_directory_type_changes(self):
         before = frozenset({"existing/one.txt", "replace"})
         for changed, after, expected in (
-            (["LICENSE.txt"], before | {"LICENSE.txt"}, None),
-            (["existing/two.txt"], before | {"existing/two.txt"}, None),
-            (["added/child.txt"], before | {"added/child.txt"}, "added/child.txt"),
-            (["existing/one.txt"], before - {"existing/one.txt"}, "existing/one.txt"),
-            (["replace", "replace/child.txt"], before - {"replace"} | {"replace/child.txt"}, "replace"),
+            (["LICENSE.txt"], before | {"LICENSE.txt"}, []),
+            (["existing/two.txt"], before | {"existing/two.txt"}, []),
+            (["added/child.txt"], before | {"added/child.txt"}, ["added/child.txt"]),
+            (["existing/one.txt"], before - {"existing/one.txt"}, ["existing/one.txt"]),
+            (["replace", "replace/child.txt"], before - {"replace"} | {"replace/child.txt"}, ["replace", "replace/child.txt"]),
         ):
             with self.subTest(changed=changed):
-                self.assertEqual(suite_selection.membership_change(None, None, "*/", changed,
+                self.assertEqual(suite_selection.membership_changes(None, None, "*/", changed,
                                  previous_tracked=before, current_tracked=after), expected)
 
     def test_glob_membership_selects_only_name_changes_in_its_pattern(self):
         pattern = "checks/tasks/*.ps1"
         before = frozenset({"checks/tasks/one.ps1", "checks/tasks/readme.md", "checks/tasks/nested/old.ps1"})
         for changed, after, expected in (
-            (["checks/tasks/one.ps1"], before, None),
-            (["checks/tasks/two.ps1"], before | {"checks/tasks/two.ps1"}, "checks/tasks/two.ps1"),
-            (["checks/tasks/one.ps1"], before - {"checks/tasks/one.ps1"}, "checks/tasks/one.ps1"),
-            (["checks/tasks/guide.md"], before | {"checks/tasks/guide.md"}, None),
-            (["checks/tasks/nested/new.ps1"], before | {"checks/tasks/nested/new.ps1"}, None),
+            (["checks/tasks/one.ps1"], before, []),
+            (["checks/tasks/two.ps1"], before | {"checks/tasks/two.ps1"}, ["checks/tasks/two.ps1"]),
+            (["checks/tasks/one.ps1"], before - {"checks/tasks/one.ps1"}, ["checks/tasks/one.ps1"]),
+            (["checks/tasks/guide.md"], before | {"checks/tasks/guide.md"}, []),
+            (["checks/tasks/nested/new.ps1"], before | {"checks/tasks/nested/new.ps1"}, []),
             (["checks/tasks/one.ps1", "checks/tasks/renamed.ps1"],
-             before - {"checks/tasks/one.ps1"} | {"checks/tasks/renamed.ps1"}, "checks/tasks/one.ps1"),
+             before - {"checks/tasks/one.ps1"} | {"checks/tasks/renamed.ps1"}, ["checks/tasks/one.ps1", "checks/tasks/renamed.ps1"]),
         ):
             with self.subTest(changed=changed):
-                self.assertEqual(suite_selection.membership_change(None, None, pattern, changed,
+                self.assertEqual(suite_selection.membership_changes(None, None, pattern, changed,
                                  previous_tracked=before, current_tracked=after), expected)
 
     def test_manual_glob_membership_compares_names_with_the_index(self):
@@ -243,11 +243,11 @@ class GlobMembershipSelectionTests(unittest.TestCase):
             folder.mkdir(parents=True)
             (folder / "one.ps1").write_text("changed contents", encoding="utf-8")
             tracked = frozenset({"checks/tasks/one.ps1"})
-            self.assertIsNone(suite_selection.membership_change(root, None, "checks/tasks/*.ps1",
-                              ["checks/tasks/one.ps1"], current_tracked=tracked))
+            self.assertEqual([], suite_selection.membership_changes(root, None, "checks/tasks/*.ps1",
+                             ["checks/tasks/one.ps1"], current_tracked=tracked))
             (folder / "two.ps1").write_text("new file", encoding="utf-8")
-            self.assertEqual(suite_selection.membership_change(root, None, "checks/tasks/*.ps1",
-                             ["checks/tasks/two.ps1"], current_tracked=tracked), "checks/tasks/two.ps1")
+            self.assertEqual(suite_selection.membership_changes(root, None, "checks/tasks/*.ps1",
+                             ["checks/tasks/two.ps1"], current_tracked=tracked), ["checks/tasks/two.ps1"])
 
 
 class ExistenceSelectionTests(unittest.TestCase):

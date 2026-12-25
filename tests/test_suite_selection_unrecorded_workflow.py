@@ -79,6 +79,18 @@ class UnrecordedWorkflowTests(UnrecordedFixture):
             with self.subTest(file=path):
                 self.assertRuns(self.head_after({path: "changed\n"}), runs)
 
+    def test_a_language_step_names_every_changed_file_of_its_step(self) -> None:
+        step, action = "uses: $/actions/python-language-step\n", "actions/python-language-step/action.yml"
+        head = self.head_after({self.WORKFLOW: RECORDED_VALIDATE.replace(step, step + "        with:\n          strict: \"true\"\n"),
+                                action: "runs:\n  using: composite\n  steps:\n    - shell: bash\n      run: ruff check --fix\n"})
+        decisions = self.root.parent / "decisions.json"
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(0, suite_selection.main([
+                "select", "--root", str(self.root), "--suites", str(self.root / self.SUITES), "--base", self.base, "--head", head, "--compare", "direct",
+                "--workflow", self.WORKFLOW, "--language-step", "python", "--unit-decisions", str(decisions)]))
+        causes = json.loads(decisions.read_text(encoding="utf-8"))["language-steps"]["python"]["causes"]
+        self.assertEqual([self.WORKFLOW, action], sorted(cause["file"] for cause in causes))
+
     def test_on_concurrency_names_and_comments_select_nothing(self) -> None:
         changes = {
             "on": ("on:\n  pull_request:\n", "on:\n  pull_request:\n  push:\n    branches: [main]\n"),

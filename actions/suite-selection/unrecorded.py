@@ -552,14 +552,14 @@ def parts(side: Side, workflow: str, units: list[EntryUnit]) -> Parts:
 
 def changes(previous: Parts, current: Parts, changed: set[str]) -> tuple[dict[EntryFile, list[Cause]], dict[str, list[Cause]]]:
     """The entry files whose parts differ between the two sides and the language steps whose steps differ, each with its
-    causes; a part counts only when one of its files is among the changed files."""
+    causes: every changed file that the part is made of. A part counts only when one of its files is among the changed files."""
     def differences(before: dict[str, Part], now: dict[str, Part]) -> list[Cause]:
         found = []
         for label in list(now) + [label for label in before if label not in now]:
             if before.get(label) == now.get(label):
                 continue
             files = set((before.get(label) or now[label]).files) | set((now.get(label) or before[label]).files)
-            found += [Cause(CHANGED_FILE, file, f"changed {label}") for file in sorted(files & changed)[:1]]
+            found += [Cause(CHANGED_FILE, file, f"changed {label}") for file in sorted(files & changed)]
         return found
 
     selected = {entry_file: causes for entry_file, now in current.entries.items() if (causes := differences(previous.entries.get(entry_file, {}), now))}

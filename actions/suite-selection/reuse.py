@@ -282,7 +282,7 @@ class ReusedPasses(NamedTuple):
 
     taken_over: dict[str, int]  # of selected checks, which therefore do not run
     carried: dict[str, int]  # of checks that a landing does not select, for the new default-branch record
-    other_digests: dict[str, OtherDigestPass] = {}  # of selected checks that run; it decides nothing and is recorded for the Measurement
+    other_digests: dict[str, OtherDigestPass]  # of selected checks that run; it decides nothing and is recorded for the Measurement
 
 
 def reused_passes(root: Path, found: Lookup | None, selected: Collection[str], every: Collection[str], default: Record | None,
@@ -292,8 +292,8 @@ def reused_passes(root: Path, found: Lookup | None, selected: Collection[str], e
     ``every`` check carries on, each check by its key or name. A re-run and a landing without a last passed commit take
     over nothing. On a landing the newest run that a record names for a pass counts. While the landing base has not
     passed, no pass of the pull request stands for a check that the newer base can affect: ``affected`` gives the checks
-    that the changes between two commits can affect. ``earlier_keys`` gives the keys of the selected checks under the
-    digests of a record; with it, the result also names each pass that only a moved digest keeps from being taken over."""
+    that the changes between two commits can affect. ``earlier_keys`` gives the keys of the checks under the digests of a
+    record; with it, the result also names each pass that only a moved digest keeps a selected check from taking over."""
     tree = tree_id(root, found.head) if found is not None else ""
     newer_base = found is not None and not found.landing_base_passed and found.tested_base != found.landing_base
     blocked = affected(found.tested_base, found.landing_base) if newer_base and pull_request is not None else ()
@@ -319,7 +319,7 @@ def reused_passes(root: Path, found: Lookup | None, selected: Collection[str], e
             if record is None or record.digests is None or record.digests == digests:
                 return None
             earlier = {key: then for key, then in earlier_keys(record.digests).items()
-                       if then.moved and then.key in record.passed and key not in taken_over}
+                       if then.moved and then.key in record.passed and key in selected and key not in taken_over}
             moved.update({(key, record.passed[then.key]): tuple(sorted(then.moved)) for key, then in earlier.items()})
             return dataclasses.replace(record, passed={key: record.passed[then.key] for key, then in earlier.items()}, passed_on_tree={})
 

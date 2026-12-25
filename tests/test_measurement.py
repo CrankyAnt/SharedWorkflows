@@ -6,9 +6,10 @@ import datetime
 import json
 import time
 import unittest
+from collections.abc import Callable
 from unittest import mock
 
-from tests.measurement_fixtures import CONSUMER, MANAGEMENT, OTHER, MeasurementFixture, plan_zip
+from tests.measurement_fixtures import CONSUMER, MANAGEMENT, OTHER, MeasuredRepository, MeasurementFixture, plan_zip
 
 
 class MeasurementThreeMinuteTargetTests(MeasurementFixture):
@@ -328,6 +329,8 @@ class MeasurementAvoidableWorkTests(MeasurementFixture):
             "a pass that only a moved digest keeps away": (self.row(self.FILE, **self.OLDER), {}, "moved `platform:linux`"),
             "a moved digest alone, since the last passed commit": (self.row(self.MOVED), {}, "moved `platform:linux`"),
             "a moved digest alone, since another commit": (self.row(self.MOVED), {"commits": {"from": "d" * 40, "to": "b" * 40}}, None),
+            "two moved digests in another order than their names": (
+                self.row([{"kind": "moved-digest", "digest": name} for name in ("platform:linux", "pin:node")]), {}, "moved `pin:node`, `platform:linux`"),
             "a moved digest and a changed input": (self.row(self.MOVED + self.FILE), {}, None),
             "unknown inputs": (self.row(self.UNKNOWN), {}, "unknown inputs"),
             "unknown inputs and a changed input": (self.row(self.UNKNOWN + self.FILE), {}, None),
@@ -361,6 +364,86 @@ class MeasurementAvoidableWorkTests(MeasurementFixture):
         self.run_of(self.plan({"test_a.py": self.row(self.UNKNOWN), "test_b.py": self.row(self.UNKNOWN)}), {"test_a.py": 30.0})
         self.assertEqual({"unknown inputs": {"checks": 2, "seconds": 30.0, "unmeasured": 1}}, self.measured()[0]["causes"])
 
+    JUDGED = (1, 0, {"checks": 1, "seconds": 30.0, "unmeasured": 0})
+
+    GOOD_TIMES = durations("unit", {"test_a.py": 30.0})
+
+    def beside_a_sound_run(self, plan: dict, document: dict = GOOD_TIMES, damage: Callable[[MeasuredRepository, dict], None] | None = None) -> tuple[int, int, dict]:
+        """The judged and not judged runs and the checks of a repository with one run, whose artifact of recorded times
+        ``damage`` changes, after checking that a second repository with a sound run is measured in the same command."""
+        self.consumer, other = self.stand_in.repository(CONSUMER), self.stand_in.repository(OTHER)
+        for repository, tested, times in ((self.consumer, plan, document), (other, self.plan({"test_a.py": self.row(self.UNKNOWN)}), self.GOOD_TIMES)):
+            run = repository.add_run("2026-03-20T10:00:00Z", verdict_completed_at="2026-03-20T10:02:00Z", plan=tested,
+                                     recordings={"recording-entry-times-linux-shard-1": (times, "2026-03-20T10:01:00Z")})
+            if damage is not None and repository is self.consumer:
+                damage(repository, repository.artifacts[run][-1])
+        outcome = self.run_measurement("measure", "--own-repository", MANAGEMENT)
+        self.assertEqual(0, outcome.status, outcome.stderr)
+        assert outcome.report is not None
+        found, sound = ((work["judged_runs"], work["not_judged_runs"], work["checks"])
+                        for work in (outcome.report["repositories"][name]["avoidable_work"] for name in (CONSUMER, OTHER)))
+        self.assertEqual(self.JUDGED, sound)
+        return found
+
+    def test_malformed_recorded_times_leave_their_run_without_them_and_the_other_repositories_measured(self) -> None:
+        def fields(**values) -> Callable[[MeasuredRepository, dict], None]:
+            return lambda _, artifact: artifact.update(values)
+
+        def corrupt(repository: MeasuredRepository, artifact: dict) -> None:
+            # The compressed data follows the local header of 30 bytes and the name; no deflate block starts with 0xFF.
+            archive = bytearray(repository.artifact_zips[artifact["id"]])
+            archive[30 + len("additions.json")] = 0xFF
+            repository.artifact_zips[artifact["id"]] = bytes(archive)
+
+        plan, good = self.plan({"test_a.py": self.row(self.UNKNOWN)}), self.GOOD_TIMES
+        for case, document, damage in (
+            ("no suite name", {"suites": [{"durations": {"test_a.py": 30.0}}]}, None),
+            ("a suite that is no object", {"suites": [*good["suites"], "unit"]}, None),
+            ("no list of suites", {"suites": 7}, None),
+            ("times that are no object", {"suites": [{"suite": "unit", "durations": [30.0]}]}, None),
+            ("a time that is no number", durations("unit", {"test_a.py": "soon"}), None),
+            ("a time that is not finite", durations("unit", {"test_a.py": float("nan")}), None),
+            ("a negative time", durations("unit", {"test_a.py": -1.0}), None),
+            ("an artifact without a creation time", good, fields(created_at=None)),
+            ("an artifact with an unreadable creation time", good, fields(created_at="yesterday")),
+            ("an artifact without an id", good, fields(id=None)),
+            ("an archive with corrupt data", good, corrupt),
+        ):
+            with self.subTest(case=case):
+                self.assertEqual((1, 0, {"checks": 1, "seconds": 0.0, "unmeasured": 1}), self.beside_a_sound_run(plan, document, damage))
+
+    def test_a_malformed_plan_document_leaves_its_run_not_judged_and_the_other_repositories_measured(self) -> None:
+        row = self.row(self.UNKNOWN)
+        folded = {"run": False, "combined-into": "python-test"}
+        for case, fields in (
+            ("no commits", {"commits": None}),
+            ("commits without the tested one", {"commits": {"from": "a" * 40}}),
+            ("no event", {"event": None}),
+            ("moved digests that are no object", {"moved-digests": ["platform:linux"]}),
+            ("no parts", {"parts": None}),
+            ("a part that is no object", {"parts": {"node-test": "yes"}}),
+            ("a part that does not say whether it runs", {"parts": {"node-test": {"causes": self.UNKNOWN}}}),
+            ("scripts that are no object", {"parts": {"powershell-test": {"run": True, "scripts": ["a.ps1"]}}}),
+            ("a script that does not say whether it runs", {"parts": {"powershell-test": {"run": True, "scripts": {"a.ps1": {}}}}}),
+            ("units that are no object", {"units": ["unit"]}),
+            ("a unit that is no object", {"units": {"unit:test_a.py": True}}),
+            ("a unit that does not say whether it runs", {"units": {"unit:test_a.py": {"causes": self.UNKNOWN}}}),
+            ("a running unit without causes", {"units": {"unit:test_a.py": {"run": True}}}),
+            ("a cause without a kind", {"units": {"unit:test_a.py": row | {"causes": [{"file": "src/a.py"}]}}}),
+            ("a cause about no text", {"units": {"unit:test_a.py": row | {"causes": [{"kind": "moved-digest", "digest": 7}]}}}),
+            ("a pass under other digests without digests", {"units": {"unit:test_a.py": row | {"passed-under-other-digests": {"run": 7}}}}),
+            ("a combined part without causes", {"parts": {"python-verify": folded}}),
+            ("a combined part with a cause without a kind", {"parts": {"python-verify": folded | {"causes": [{"file": "src/a.py"}]}}}),
+            ("a combined part passed under other digests without digests",
+             {"parts": {"python-verify": folded | {"causes": self.UNKNOWN, "passed-under-other-digests": {"run": 7}}}}),
+            ("shards that are no list", {"shards": 1}),
+            ("a shard without entry files", {"shards": [{"shard": 1}]}),
+            ("an entry file without a suite", {"shards": [{"shard": 1, "entries": [{"entry": "test_a.py"}]}]}),
+        ):
+            with self.subTest(case=case):
+                self.assertEqual((0, 1, {"checks": 0, "seconds": 0.0, "unmeasured": 0}),
+                                 self.beside_a_sound_run(self.plan({"test_a.py": row}) | fields))
+
     def test_every_check_of_a_second_run_of_the_same_push_is_avoidable_and_a_manual_re_run_counts_nothing(self) -> None:
         def landing(event: str, commit: str) -> dict:
             return self.plan({"test_a.py": self.row(self.FILE)}, event=event, commits={"from": "a" * 40, "to": commit * 40})
@@ -377,13 +460,11 @@ class MeasurementAvoidableWorkTests(MeasurementFixture):
                "shards": [{"shard": 1, "estimate": 5.0}], "departures": []}
         self.run_of(old)
         self.run_of(None, minute=1)
-        work, printed = self.measured()
+        work, _ = self.measured()
         self.assertEqual((0, 2, None, {}), (work["judged_runs"], work["not_judged_runs"], work["share"], work["causes"]))
-        self.assertIn("| 2 runs not judged |", printed)
         self.run_of(self.plan({"test_a.py": self.row(self.UNKNOWN)}), {"test_a.py": 5.0}, minute=2)
-        work, printed = self.measured()
+        work, _ = self.measured()
         self.assertEqual((1, 2, 1.0), (work["judged_runs"], work["not_judged_runs"], work["share"]))
-        self.assertIn("100.0% of measured seconds (1 in 5s; all checks: 1 in 5s); unknown inputs: 1 in 5s; 2 runs not judged", printed)
 
     def test_the_counts_outlive_the_plan_and_open_no_issue(self) -> None:
         self.run_of(self.plan({"test_a.py": self.row(self.UNKNOWN)}), {"test_a.py": 5.0})

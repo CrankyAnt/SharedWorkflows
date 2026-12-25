@@ -2,7 +2,7 @@
 
 A recording drops the untracked paths that the tracked ``.gitignore`` files match, so the stored lists hold no read of
 them. A change that can reveal such a path, or that hides a tracked one, therefore affects every unit. The selection asks
-``affecting_change`` about two commits, and the takeover of a stored pass about the rules that the pass ran under and those
+``affecting_changes`` about two commits, and the takeover of a stored pass about the rules that the pass ran under and those
 of the tested tree. Git does the matching, in an empty repository without any other ignore source.
 """
 
@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import subprocess
 import tempfile
-from collections.abc import Collection
+from collections.abc import Collection, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -49,26 +49,34 @@ def ignore_state(root: Path, revision: str, tracked: Collection[str]) -> IgnoreS
     return IgnoreState(tuple(files.items()), tuple(sorted(matched_paths(files, tracked))))
 
 
-def affecting_change(before: IgnoreState, after: IgnoreState, tracked: Collection[str]) -> Cause | None:
-    """Why going from one state to another can reveal or hide a file, or None when it only adds patterns without negation
-    that match no path of ``tracked``, the paths tracked before or after the change."""
+def affecting_changes(before: IgnoreState, after: IgnoreState, tracked: Collection[str], added_paths: Collection[str] | None = None) -> Iterator[Cause]:
+    """Every reason why going from one state to another can reveal or hide a file, none when it only adds patterns without
+    negation that match no path of ``tracked``, the paths tracked before or after the change. ``added_paths`` are those
+    tracked only after it: without them, a path that newly added patterns match is named as well. Each reason is worked out
+    when it is asked for, so whoever needs only the decision stops at the first."""
     old, new = dict(before.files), dict(after.files)
     added: Patterns = {}
     for path in sorted(old.keys() | new.keys()):
         extra = _added_patterns(old.get(path, ()), new.get(path, ()))
         if extra is None:
-            return Cause(CHANGED_FILE, path, "is a tracked ignore file: a pattern was removed or moved")
+            yield Cause(CHANGED_FILE, path, "is a tracked ignore file: a pattern was removed or moved")
+            continue
         negation = next((pattern for pattern in extra if pattern.startswith("!")), None)
         if negation is not None:
-            return Cause(CHANGED_FILE, path, f"is a tracked ignore file: the negation `{negation}` was added")
-        if extra:
+            yield Cause(CHANGED_FILE, path, f"is a tracked ignore file: the negation `{negation}` was added")
+        elif extra:
             added[path] = extra
-    # Git and the recording on Windows match without regard to case.
-    hidden = matched_paths(added, tracked) | matched_paths(added, tracked, ignore_case=True)
-    if hidden:
-        return Cause(CHANGED_FILE, next(iter(added)), f"is a tracked ignore file: an added pattern matches the tracked `{min(hidden)}`")
+    if _hidden(added, tracked):
+        for path, extra in added.items():
+            if hidden := _hidden({path: extra}, tracked):
+                yield Cause(CHANGED_FILE, path, f"is a tracked ignore file: an added pattern matches the tracked `{min(hidden)}`")
     forced = set(after.matched) - set(before.matched)
-    return Cause(CHANGED_FILE, min(forced), FORCED) if forced else None
+    yield from (Cause(CHANGED_FILE, path, FORCED) for path in sorted(forced if added_paths is None else forced & set(added_paths)))
+
+
+def _hidden(added: Patterns, tracked: Collection[str]) -> set[str]:
+    # Git and the recording on Windows match without regard to case.
+    return matched_paths(added, tracked) | matched_paths(added, tracked, ignore_case=True)
 
 
 def matched_paths(files: Patterns, paths: Collection[str], *, ignore_case: bool = False) -> set[str]:

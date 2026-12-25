@@ -617,6 +617,20 @@ class IgnoreRuleSelectionTests(TemplateRepoTests):
                     self.assertIn(f"`{path}` was added and is matched by the ignore rules of the head commit", printed, mode)
                 git(self.root, "reset", "-q", "--hard", self.base)
 
+    def test_a_unit_names_every_ignore_file_and_every_added_path_that_runs_it(self) -> None:
+        force_add(self.root, {".gitignore": "*.log\n!keep.log\n/cache\n", "docs/.gitignore": "draft-*\n!draft-1.md\n", "src/.gitignore": "*.py\n",
+                              "lib/.gitignore": "*.tmp\n", "notes.log": "forced\n", "trace.log": "forced\n"})
+        named, harmless = [".gitignore", "docs/.gitignore", "src/.gitignore", "notes.log", "trace.log"], "lib/.gitignore"
+        git(self.root, "commit", "-q", "-m", "change")
+        decisions = self.root.parent / "decisions.json"
+        listed = [argument for path in (*named, harmless) for argument in ("--changed-file", path)]
+        # Without the state before the change every changed ignore file counts. No mode names src/app.py, which only the new rules match.
+        for mode, arguments, expected in (("committed", ["--base", self.base, "--head", "HEAD", "--compare", "direct"], named), ("listed", listed, [*named, harmless])):
+            with self.subTest(mode=mode):
+                self.assertEqual(self.EVERY, self.select(*arguments, "--unit-decisions", str(decisions))[0])
+                causes = json.loads(decisions.read_text(encoding="utf-8"))["units"]["each:checks/test_one.py"]["causes"]
+                self.assertEqual(sorted(expected), sorted(cause["file"] for cause in causes))
+
     def test_an_added_path_that_no_tracked_rule_matches_selects_as_usual(self) -> None:
         # A negated pattern re-includes keep.log, /cache is anchored to the root, draft-* belongs to docs/ alone, and
         # matching is case-sensitive.

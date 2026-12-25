@@ -11,9 +11,10 @@ is the number of its checks without a measured time of their own.
 
 from __future__ import annotations
 
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 
-from causes import INPUTS_UNKNOWN_KINDS, MOVED_DIGEST, read_causes
+from causes import INPUTS_UNKNOWN_KINDS, MOVED_DIGEST, SUBJECTS, read_causes
 
 PLAN_FORMAT = 2  # the first format of the plan document that names every cause
 UNKNOWN_INPUTS_LABEL = "unknown inputs"
@@ -52,21 +53,32 @@ class _TimedChecks:
     rows: list[dict]
 
 
+def _moved_label(digests: Iterable[str]) -> str:
+    """One label for the same digests, in whatever order a plan names them."""
+    return "moved " + ", ".join(f"`{name}`" for name in sorted(digests))
+
+
 def _avoidable_label(row: dict, compared_with_last_passed: bool) -> str | None:
     """The cause that makes a running check avoidable work, or None: only moved shared CI digests kept it from a pass with
     the same inputs of its own, or it started only through unknown inputs."""
     passed = row.get("passed-under-other-digests")
     if passed is not None:
-        return "moved " + ", ".join(f"`{name}`" for name in passed["digests"])
+        return _moved_label(passed["digests"])
     causes = read_causes(row)
     kinds = {cause.kind for cause in causes}
     if kinds == {MOVED_DIGEST} and compared_with_last_passed:
-        return "moved " + ", ".join(f"`{cause.subject}`" for cause in causes)
+        return _moved_label(cause.subject for cause in causes)
     return UNKNOWN_INPUTS_LABEL if kinds and kinds <= INPUTS_UNKNOWN_KINDS else None
 
 
+def _is_judged(row: dict) -> bool:
+    """Whether a row of the plan counts as a check that ran: it runs itself, or in the job of the part that it is combined
+    into. ``can_be_judged`` checks the content of these rows alone, so ``_units`` and ``_parts`` choose theirs here."""
+    return row["run"] or "combined-into" in row
+
+
 def _units(plan: dict, entry_seconds: dict[tuple[str, str], float]) -> list[_TimedChecks]:
-    rows = {name: row for name, row in plan.get("units", {}).items() if row["run"]}
+    rows = {name: row for name, row in plan.get("units", {}).items() if _is_judged(row)}
     entries: dict[str, list[tuple[str, str]]] = {name: [] for name in rows}
     for shard in (*plan.get("shards", ()), *plan.get("windows", ())):
         for item in shard["entries"]:
@@ -87,15 +99,14 @@ def _parts(plan: dict, job_seconds: dict[str, float]) -> list[_TimedChecks]:
         if name in NOT_CHECKS:
             continue
         job = part.get("combined-into", name)
-        rows = [row for row in part["scripts"].values() if row["run"]] if "scripts" in part else [part] if part["run"] or "combined-into" in part else []
-        jobs.setdefault(job, []).extend(rows)
+        jobs.setdefault(job, []).extend(filter(_is_judged, part["scripts"].values() if "scripts" in part else [part]))
     return [_TimedChecks(job_seconds.get(job), rows) for job, rows in jobs.items() if rows]
 
 
 def judge_work(plan: dict | None, job_seconds: dict[str, float], entry_seconds: dict[tuple[str, str], float]) -> dict | None:
-    """The counts of a run, or None when it cannot be judged: it has no plan, or one from before the plan named its causes.
+    """The counts of a run, or None when it cannot be judged (``can_be_judged``).
     ``job_seconds`` holds the time of each part's jobs by part, ``entry_seconds`` that of each entry file by suite and path."""
-    if not names_causes(plan):
+    if not can_be_judged(plan):
         return None
     assert plan is not None
     compared = (plan.get("moved-digests") or {}).get("commit")
@@ -114,8 +125,45 @@ def judge_work(plan: dict | None, job_seconds: dict[str, float], entry_seconds: 
     return {"event": plan["event"], "commit": plan["commits"]["to"], "checks": checks, "avoidable": avoidable}
 
 
-def names_causes(plan: dict | None) -> bool:
-    return plan is not None and isinstance(plan.get("format"), int) and plan["format"] >= PLAN_FORMAT
+def can_be_judged(plan: dict | None) -> bool:
+    """Whether a run has a plan that names its causes, which one from before ``PLAN_FORMAT`` does not, in the form that
+    ``judge_work`` reads."""
+    def mapping(value: object, holds: Callable[[object], bool]) -> bool:
+        return isinstance(value, dict) and all(map(holds, value.values()))
+
+    def listing(value: object, holds: Callable[[object], bool]) -> bool:
+        return isinstance(value, (list, tuple)) and all(map(holds, value))
+
+    def text(value: object) -> bool:
+        return isinstance(value, str)
+
+    def cause(item: object) -> bool:
+        return isinstance(item, dict) and text(item.get("kind")) and text(item.get(SUBJECTS.get(item["kind"], ""), ""))
+
+    def row(value: object) -> bool:
+        if not isinstance(value, dict) or not isinstance(value.get("run"), bool):
+            return False
+        passed = value.get("passed-under-other-digests")
+        return not _is_judged(value) or (listing(value.get("causes"), cause) and value["causes"] != []
+                                         and (passed is None or (isinstance(passed, dict) and listing(passed.get("digests"), text))))
+
+    def part(item: tuple[str, object]) -> bool:
+        name, value = item
+        if name in NOT_CHECKS:
+            return True
+        if not isinstance(value, dict) or not isinstance(value.get("run"), bool) or not text(value.get("combined-into", "")):
+            return False
+        return mapping(value["scripts"], row) if "scripts" in value else row(value)
+
+    def shard(item: object) -> bool:
+        return isinstance(item, dict) and listing(item.get("entries"), lambda entry: isinstance(entry, dict) and text(entry.get("suite")) and text(entry.get("entry")))
+
+    if plan is None or not isinstance(plan.get("format"), int) or plan["format"] < PLAN_FORMAT:
+        return False
+    commits = plan.get("commits")
+    return (text(plan.get("event")) and isinstance(commits, dict) and "from" in commits and isinstance(commits.get("to", 0), (str, type(None)))
+            and isinstance(plan.get("moved-digests"), (dict, type(None))) and isinstance(plan.get("parts"), dict) and all(map(part, plan["parts"].items()))
+            and mapping(plan.get("units", {}), row) and listing(plan.get("shards", ()), shard) and listing(plan.get("windows", ()), shard))
 
 
 def second_runs(records: list[dict]) -> set[int]:
@@ -146,6 +194,8 @@ class WorkTotals:
             self.not_judged_runs += 1
             return
         self.judged_runs += 1
+        if not work["checks"]["checks"]:
+            return
         add_count(self.checks, work["checks"])
         for label, count in ({SECOND_RUN_LABEL: work["checks"]} if second_run else work["avoidable"]).items():
             add_count(self.causes.setdefault(label, empty_count()), count)

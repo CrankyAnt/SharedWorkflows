@@ -39,7 +39,7 @@ for _folder in (_SUITE_SELECTION_DIR, _SCRIPT_DIR):
     if _folder not in sys.path:
         sys.path.insert(0, _folder)
 
-from avoidable_work import WorkTotals, judge_work, names_causes, second_runs  # noqa: E402
+from avoidable_work import WorkTotals, can_be_judged, judge_work, second_runs  # noqa: E402
 from landing_lookup import RUNS_PER_PAGE, CommitVerdict, default_branch_commit, listed, newest_verdict  # noqa: E402
 from measurement_api import (  # noqa: E402
     API_TIMEOUT,
@@ -198,21 +198,24 @@ def current_thresholds() -> FixedCostThresholds:
     )
 
 
+def _created_in_time(item: dict, max_created_at: datetime.datetime) -> datetime.datetime | None:
+    """When a readable artifact was created, or None when it has expired, came after ``max_created_at`` or lacks a valid
+    id or time."""
+    created_raw = item.get("created_at")
+    if item.get("expired") or not isinstance(item.get("id"), int) or not isinstance(created_raw, str):
+        return None
+    try:
+        created_at = moment(created_raw)
+    except ValueError:
+        return None
+    return created_at if created_at <= max_created_at else None
+
+
 def _select_plan_artifact(candidates: list[dict], max_created_at: datetime.datetime) -> dict | None:
     qualified: list[tuple[datetime.datetime, dict]] = []
     for item in candidates:
-        if item.get("name") != PLAN_ARTIFACT_NAME or item.get("expired"):
-            continue
-        if not isinstance(item.get("id"), int):
-            continue
-        created_raw = item.get("created_at")
-        if not isinstance(created_raw, str) or not created_raw:
-            continue
-        try:
-            created_at = moment(created_raw)
-        except ValueError:
-            continue
-        if created_at <= max_created_at:
+        created_at = _created_in_time(item, max_created_at) if item.get("name") == PLAN_ARTIFACT_NAME else None
+        if created_at is not None:
             qualified.append((created_at, item))
     if not qualified:
         return None
@@ -308,19 +311,36 @@ def read_plan_artifact(
     return _download_plan_zip(api, repository, artifact["id"])
 
 
+def _durations(document: object) -> dict[tuple[str, str], float] | None:
+    """The seconds of each entry file in an additions document, by suite and path, or None when it is malformed."""
+    suites = document.get("suites", []) if isinstance(document, dict) else None
+    if not isinstance(suites, list):
+        return None
+    found: dict[tuple[str, str], float] = {}
+    for suite in suites:
+        seconds = suite.get("durations", {}) if isinstance(suite, dict) and isinstance(suite.get("suite"), str) else None
+        if not isinstance(seconds, dict):
+            return None
+        for entry, value in seconds.items():
+            if not isinstance(value, (int, float)) or isinstance(value, bool) or not 0 <= value <= sys.float_info.max:
+                return None
+            found[suite["suite"], entry] = float(value)
+    return found
+
+
 def read_entry_seconds(api: Api, repository: str, run_id: int, max_created_at: datetime.datetime) -> dict[tuple[str, str], float]:
-    """The recorded seconds of each entry file that passed in the first attempt of ``run_id``, by suite and path."""
+    """The recorded seconds of each entry file that passed in the first attempt of ``run_id``, by suite and path. An
+    artifact that is malformed gives no times."""
     found: dict[tuple[str, str], float] = {}
     for item in api.pages(f"repos/{repository}/actions/runs/{run_id}/artifacts", "artifacts", allow_missing=True) or ():
-        if item.get("expired") or not ENTRY_TIMES_ARTIFACT_PATTERN.fullmatch(str(item.get("name"))) or moment(item["created_at"]) > max_created_at:
+        if not ENTRY_TIMES_ARTIFACT_PATTERN.fullmatch(str(item.get("name"))) or _created_in_time(item, max_created_at) is None:
             continue
         raw = api.get_bytes(f"repos/{repository}/actions/artifacts/{item['id']}/zip")
         try:
             document = extract_json_from_zip(raw, "additions.json", error_type=ValueError) if raw else {}
         except ValueError:
             continue
-        for suite in document.get("suites", ()) if isinstance(document, dict) else ():
-            found.update({(suite["suite"], entry): float(seconds) for entry, seconds in suite.get("durations", {}).items()})
+        found.update(_durations(document) or {})
     return found
 
 
@@ -820,7 +840,7 @@ def judge_record(
     unknown_parts = sorted(plan_unknown_input_parts(plan)) if plan is not None else []
     outcome, sample = fixed_cost_of_run(created_at, verdict, jobs or [], plan)
     entry_seconds = (read_entry_seconds(api, repository, run_id, completed_at)
-                     if plan is not None and names_causes(plan) and any(unit["run"] for unit in plan.get("units", {}).values()) else {})
+                     if plan is not None and can_be_judged(plan) and any(unit["run"] for unit in plan.get("units", {}).values()) else {})
 
     updated["state"] = RecordState.VERDICT.value
     updated["verdict_completed_at"] = str(verdict["completed_at"])
