@@ -40,7 +40,7 @@ def named(steps: list[dict], name: str) -> dict:
     return next(step for step in steps if step.get("name") == name)
 
 
-def clean(suite: str, entry: str, paths: list[str], job: str = "shard-1") -> dict:
+def clean(suite: str, entry: str, paths: list[str], job: str = "linux-shard-1") -> dict:
     return {"suite": suite, "entry": entry, "job": job, "exit_code": 0, "skipped": 0, "seconds": 1.0,
             "reads": {"paths": paths, "existence_reads": [], "directory_memberships": []}}
 
@@ -134,26 +134,28 @@ class FullRecordingApplyRunTest(CloseSteps):
         return {item["name"]: item["paths"] for item in suites["suites"]}
 
     def test_the_result_of_one_downloaded_artifact_is_applied_to_the_configured_suite_list(self) -> None:
-        self.downloaded({"full-recording-shard-1": self.result(clean("unit", "checks/test_a.py", ["checks/test_a.py", "lib/data.txt"]),
-                                                                clean("lint", "checks/lint.py", ["checks/lint.py"]))})
+        self.downloaded({"full-recording-linux-shard-1": self.result(clean("unit", "checks/test_a.py", ["checks/test_a.py", "lib/data.txt"]),
+                                                                      clean("lint", "checks/lint.py", ["checks/lint.py"]))})
         self.assertEqual([self.runner_temp / "full-recording" / "full-recording.json"], list((self.runner_temp / "full-recording").iterdir()))
         ran = self.run_step(APPLY_STEP)
         self.assertEqual(0, ran.returncode, ran.stdout + ran.stderr)
         self.assertEqual({"unit": ["checks/test_a.py", "lib/data.txt"], "lint": ["checks/lint.py"]}, self.stored())
 
     def test_the_results_of_several_downloaded_artifacts_are_each_applied(self) -> None:
-        self.downloaded({"full-recording-shard-1": self.result(clean("unit", "checks/test_a.py", ["checks/test_a.py", "lib/data.txt"])),
-                         "full-recording-windows": self.result(clean("lint", "checks/lint.py", ["checks/lint.py"], job="windows"))})
-        ran = self.run_step(APPLY_STEP, WINDOWS='{"entries": [{"suite": "lint", "entry": "checks/lint.py"}]}')
+        self.downloaded({"full-recording-linux-shard-1": self.result(clean("unit", "checks/test_a.py", ["checks/test_a.py", "lib/data.txt"])),
+                         "full-recording-windows-shard-1": self.result(clean("lint", "checks/lint.py", ["checks/lint.py"], job="windows-shard-1"))})
+        ran = self.run_step(APPLY_STEP, WINDOWS='[{"shard": 1, "entries": [{"suite": "lint", "entry": "checks/lint.py"}]}]')
         self.assertEqual(0, ran.returncode, ran.stdout + ran.stderr)
         self.assertEqual({"unit": ["checks/test_a.py", "lib/data.txt"], "lint": ["checks/lint.py"]}, self.stored())
 
-    def test_a_missing_windows_result_fails_visibly_and_changes_nothing(self) -> None:
-        self.downloaded({"full-recording-shard-1": self.result(clean("unit", "checks/test_a.py", ["checks/test_a.py", "lib/data.txt"]))})
-        ran = self.run_step(APPLY_STEP, WINDOWS='{"entries": [{"suite": "lint", "entry": "checks/lint.py"}]}')
+    def test_the_missing_result_of_one_of_two_windows_shards_fails_visibly_and_changes_nothing(self) -> None:
+        self.downloaded({"full-recording-windows-shard-1": self.result(clean("unit", "checks/test_a.py", ["checks/test_a.py", "lib/data.txt"],
+                                                                             job="windows-shard-1"))})
+        ran = self.run_step(APPLY_STEP, WINDOWS='[{"shard": 1, "entries": [{"suite": "unit", "entry": "checks/test_a.py"}]}, '
+                                                '{"shard": 2, "entries": [{"suite": "lint", "entry": "checks/lint.py"}]}]')
         self.assertNotEqual(0, ran.returncode)
         self.assertIn("::error::", ran.stdout)
-        self.assertIn("windows", ran.stdout + ran.stderr)
+        self.assertIn("windows-shard-2", ran.stdout + ran.stderr)
         self.assertEqual("", subprocess.run(["git", "status", "--porcelain"], cwd=self.work, capture_output=True, text=True, check=True).stdout)
 
     def test_a_download_folder_without_a_result_fails_visibly_and_changes_nothing(self) -> None:
@@ -174,7 +176,7 @@ class FullRecordingApplyRunTest(CloseSteps):
     def test_adding_an_unreasoned_whole_tree_disables_auto_merge_and_names_unit_kind_and_command_in_the_report(self) -> None:
         entry = clean("unit", "checks/test_a.py", ["checks/test_a.py", "**"])
         entry["reads"]["whole_tree_commands"] = {"content": ["git status"]}
-        self.downloaded({"full-recording-shard-1": self.result(entry, clean("lint", "checks/lint.py", ["checks/lint.py"]))})
+        self.downloaded({"full-recording-linux-shard-1": self.result(entry, clean("lint", "checks/lint.py", ["checks/lint.py"]))})
         ran = self.run_step(APPLY_STEP)
         self.assertEqual(0, ran.returncode, ran.stdout + ran.stderr)
         output = (self.base / "github-output.txt").read_text(encoding="utf-8")
@@ -189,8 +191,8 @@ class FullRecordingApplyRunTest(CloseSteps):
         suites["suites"][0]["paths"] = ["**", "checks/test_a.py"]
         suites["suites"][0]["whole_tree_reasons"] = {"content": "Previously ran git status"}
         (self.work / SUITES).write_text(json.dumps(suites, indent=2) + "\n", encoding="utf-8")
-        self.downloaded({"full-recording-shard-1": self.result(clean("unit", "checks/test_a.py", ["checks/test_a.py"]),
-                                                                clean("lint", "checks/lint.py", ["checks/lint.py"]))})
+        self.downloaded({"full-recording-linux-shard-1": self.result(clean("unit", "checks/test_a.py", ["checks/test_a.py"]),
+                                                                      clean("lint", "checks/lint.py", ["checks/lint.py"]))})
         ran = self.run_step(APPLY_STEP)
         self.assertEqual(0, ran.returncode, ran.stdout + ran.stderr)
         output = (self.base / "github-output.txt").read_text(encoding="utf-8")

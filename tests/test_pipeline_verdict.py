@@ -277,7 +277,7 @@ class VerdictTests(PipelineFixture):
             "repository-hygiene": {"run": True, "reason": "always runs", "config": {}},
             "suite-selection": {"run": True, "reason": "switched on", "config": {"suites": "tests/suites.json"}},
         })
-        selected_outputs = {"shards": json.dumps([{"shard": 1, "entries": ["tests/a.py"]}]), "windows": ""}
+        selected_outputs = {"shards": json.dumps([{"shard": 1, "entries": ["tests/a.py"]}]), "windows": "[]"}
         passed = needs(outputs=suite_plan, repository_hygiene="success", suite_selection_jobs="success")
         passed["suite-selection"] = {"result": "success", "outputs": selected_outputs}
         self.assertEqual(0, self.verdict(passed).status)
@@ -294,17 +294,17 @@ class VerdictTests(PipelineFixture):
                 self.assertIn(expected, outcome.summary)
 
         missing_jobs = needs(outputs=suite_plan, repository_hygiene="success")
-        missing_jobs["suite-selection"] = {"result": "success", "outputs": {"shards": "[]", "windows": '{"entries":["tests/w.py"]}'}}
+        missing_jobs["suite-selection"] = {"result": "success", "outputs": {"shards": "[]", "windows": '[{"shard":1,"entries":["tests/w.py"]}]'}}
         outcome = self.verdict(missing_jobs)
         self.assertEqual(1, outcome.status)
         self.assertIn("`suite-selection-jobs` never started", outcome.summary)
 
         none_selected = needs(outputs=suite_plan, repository_hygiene="success", suite_selection_jobs="skipped")
-        none_selected["suite-selection"] = {"result": "success", "outputs": {"shards": "[]", "windows": ""}}
+        none_selected["suite-selection"] = {"result": "success", "outputs": {"shards": "[]", "windows": "[]"}}
         self.assertEqual(0, self.verdict(none_selected).status)
 
         unplanned_jobs_ran = needs(outputs=suite_plan, repository_hygiene="success", suite_selection_jobs="failure")
-        unplanned_jobs_ran["suite-selection"] = {"result": "success", "outputs": {"shards": "[]", "windows": ""}}
+        unplanned_jobs_ran["suite-selection"] = {"result": "success", "outputs": {"shards": "[]", "windows": "[]"}}
         self.assertEqual(0, self.verdict(unplanned_jobs_ran).status)
 
         bad_outputs = needs(outputs=suite_plan, repository_hygiene="success", suite_selection_jobs="skipped")
@@ -332,7 +332,7 @@ class VerdictTests(PipelineFixture):
             "repository-hygiene": {"run": True, "reason": "always runs", "config": {}},
             "suite-selection": {"run": True, "reason": "1 Linux shard", "config": {"suites": "tests/suites.json"}},
         })
-        plan_with_shards = {**suite_plan, "shards": json.dumps([{"shard": 1, "entries": ["tests/a.py"]}]), "windows": ""}
+        plan_with_shards = {**suite_plan, "shards": json.dumps([{"shard": 1, "entries": ["tests/a.py"]}]), "windows": "[]"}
         passed = needs(outputs=plan_with_shards, repository_hygiene="success", suite_selection_jobs="success")
         outcome = self.verdict(passed)
         self.assertEqual(0, outcome.status, outcome.stdout + outcome.summary)
@@ -347,7 +347,7 @@ class VerdictTests(PipelineFixture):
             "repository-hygiene": {"run": True, "reason": "always runs", "config": {}},
             "suite-selection": {"run": False, "reused": True, "reason": "2 passed units taken over", "config": {"suites": "tests/suites.json"}},
         })
-        taken_context = needs(outputs={**taken_plan, "shards": "[]", "windows": ""},
+        taken_context = needs(outputs={**taken_plan, "shards": "[]", "windows": "[]"},
                               repository_hygiene="success", suite_selection_jobs="skipped")
         taken_over = self.verdict(taken_context)
         self.assertEqual(0, taken_over.status, taken_over.stdout + taken_over.summary)
@@ -398,11 +398,13 @@ class VerdictSummaryTests(PipelineFixture):
             "suite-selection": {"run": True, "reason": "switched on", "config": {"suites": "tests/suites.json"}},
         })
         for label, sel_outputs, jobs_result, expected_row in (
-            ("ran", {"shards": json.dumps([{"shard": 1}]), "windows": ""}, "success",
+            ("ran", {"shards": json.dumps([{"shard": 1}]), "windows": "[]"}, "success",
              "| `suite-selection-jobs` | ran | success | 1 Linux shard |"),
-            ("skipped", {"shards": "[]", "windows": ""}, "skipped",
+            ("ran-on-both", {"shards": json.dumps([{"shard": 1}]), "windows": json.dumps([{"shard": 1}, {"shard": 2}])}, "success",
+             "| `suite-selection-jobs` | ran | success | 1 Linux shard and 2 Windows shards |"),
+            ("skipped", {"shards": "[]", "windows": "[]"}, "skipped",
              "| `suite-selection-jobs` | skipped | not run | no suites selected |"),
-            ("taken-over-reused", {"shards": "[]", "windows": "", "reused": json.dumps({"tests/a.py": {"run_id": 7}})}, "skipped",
+            ("taken-over-reused", {"shards": "[]", "windows": "[]", "reused": json.dumps({"tests/a.py": {"run_id": 7}})}, "skipped",
              "| `suite-selection-jobs` | taken over | not run | 1 passed unit taken over |"),
         ):
             with self.subTest(case=label):

@@ -594,6 +594,7 @@ class MeasurementFixedCostTests(MeasurementFixture):
         completed_at: str,
         entry_conclusion: str = "success",
         lang_step: tuple[str, str, str] | None = None,
+        name: str = "linux shard",
     ) -> dict:
         steps = [
             {
@@ -614,7 +615,7 @@ class MeasurementFixedCostTests(MeasurementFixture):
                 "completed_at": lang_end,
             })
         return {
-            "name": f"ci / suite-selection-jobs / shard {number}",
+            "name": f"ci / suite-selection-jobs / {name} {number}",
             "status": "completed",
             "conclusion": "success",
             "started_at": started_at,
@@ -710,7 +711,7 @@ class MeasurementFixedCostTests(MeasurementFixture):
                     completed_at="2026-03-22T10:01:00Z",
                 ),
                 {
-                    "name": "ci / suite-selection-jobs / windows",
+                    "name": "ci / suite-selection-jobs / windows shard 2",
                     "status": "completed",
                     "conclusion": "success",
                     "started_at": "2026-03-22T10:00:18Z",
@@ -860,6 +861,32 @@ class MeasurementFixedCostTests(MeasurementFixture):
         self.assertIn("167.0s", outcome.summary)
         self.assertIn("language step p95 5.0s (allowance 15s)", outcome.summary)
         self.assertEqual([], [issue for issue in self.management.issues if "language step" in issue["title"].lower()])
+
+    def test_shard_jobs_are_recognised_under_their_numbered_names_and_the_names_of_older_runs(self) -> None:
+        # Each run has one Linux shard that ends at 10:01:00, the verdict at 10:01:20 and the job that former runs used to
+        # store results at 10:01:10. The Windows job ends at 10:01:05: after the shard, so Windows decided the run.
+        repositories = {name: self.stand_in.repository(name) for name in (CONSUMER, OTHER)}
+        for day, (linux, windows) in enumerate((("linux shard", "windows shard 1"), ("shard", "windows")), start=21):
+            for repository, windows_end in ((CONSUMER, "10:00:50"), (OTHER, "10:01:05")):
+                with self.subTest(linux=linux, windows=windows, windows_end=windows_end):
+                    date = f"2026-03-{day}T"
+                    repositories[repository].add_run(
+                        f"{date}10:00:00Z", plan_completed_at=f"{date}10:00:15Z", verdict_completed_at=f"{date}10:01:20Z",
+                        plan={"version": 1, "units": {"a": {"run": True}}, "shards": [{"shard": 1, "estimate": 20.0}]},
+                        extra_jobs=[
+                            self._shard_job(1, name=linux, started_at=f"{date}10:00:18Z", entry_started_at=f"{date}10:00:30Z",
+                                            entry_completed_at=f"{date}10:00:50Z", completed_at=f"{date}10:01:00Z"),
+                            {"name": f"ci / suite-selection-jobs / {windows}", "status": "completed", "conclusion": "success",
+                             "started_at": f"{date}10:00:18Z", "completed_at": f"{date}{windows_end}Z"},
+                            {"name": "ci / suite-selection-results", "status": "completed", "conclusion": "success",
+                             "started_at": f"{date}10:01:02Z", "completed_at": f"{date}10:01:10Z"},
+                        ])
+        outcome = self.run_measurement("measure", "--own-repository", MANAGEMENT)
+        self.assertEqual(0, outcome.status, outcome.stderr)
+        assert outcome.report is not None
+        counts = {name: [outcome.report["repositories"][name]["fixed_cost"][key] for key in ("runs", "non_shard_decided_runs", "unmatched_runs")]
+                  for name in (CONSUMER, OTHER)}
+        self.assertEqual({CONSUMER: [2, 0, 0], OTHER: [0, 2, 0]}, counts)
 
     def test_language_step_p95_above_allowance_opens_and_deduplicates_finding(self) -> None:
         consumer = self.stand_in.repository(CONSUMER)

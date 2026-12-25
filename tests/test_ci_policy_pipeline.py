@@ -261,7 +261,7 @@ class PipelineTests(unittest.TestCase):
         context = {
             "github": {"event_name": "pull_request"},
             "needs": {"plan": {"result": "failure", "outputs": {
-                "plan": "written", "selection": "success", "shards": "[1]", "windows": "",
+                "plan": "written", "selection": "success", "shards": "[1]", "windows": "[]",
                 "units": '{"a":{}}', "reused": "", "light-links": "failure",
             }}},
         }

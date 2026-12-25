@@ -52,8 +52,8 @@ KEY = re.compile(r"""^("[^"]*"|'[^']*'|[^\s"'#\-\[\]{}][^:]*?)\s*:(?:\s+(.*))?$"
 
 LANGUAGE_TERM = re.compile(r"fromJSON\(\s*(?:inputs|(?:needs|steps)\.[A-Za-z_][A-Za-z0-9_-]*\.outputs)\.language-steps\s*\)\s*\.\s*([a-z0-9-]+)")
 # The terms that ``required_names`` reads: a tool among the job's tools, a pinned tool and a language step that runs.
-TOOL_TERM = re.compile(r"(?:matrix\.[\w.-]+\.tools|fromJSON\(\s*env\.TOOLS\s*\))\.([a-z][a-z0-9-]*)")
-PINNED_TERM = re.compile(r"contains\(\s*(?:matrix\.[\w-]+|fromJSON\(\s*env\.\w+\s*\))\.pinned\s*,\s*'([^']+)'\s*\)")
+TOOL_TERM = re.compile(r"matrix\.[\w.-]+\.tools\.([a-z][a-z0-9-]*)")
+PINNED_TERM = re.compile(r"contains\(\s*matrix\.[\w-]+\.pinned\s*,\s*'([^']+)'\s*\)")
 LANGUAGE_RUN_TERM = re.compile(LANGUAGE_TERM.pattern + r"\s*==\s*'run'")
 
 class WorkflowReadError(Exception):

@@ -364,8 +364,8 @@ class SharedDigestTests(unittest.TestCase):
                   "      - run: entries-linux\n"
                   "      - if: ${{ !cancelled() && matrix.shard.shard == 1 && fromJSON(inputs.language-steps).python == 'run' }}\n        uses: language-linux\n"
                   "  windows:\n    runs-on: windows-2025\n    steps:\n      - uses: checkout-windows\n"
-                  "      - if: fromJSON(env.TOOLS).python\n        uses: python-windows\n"
-                  "      - if: contains(fromJSON(env.WINDOWS).pinned, 'gitleaks')\n        run: gitleaks-windows\n"
+                  "      - if: matrix.shard.tools.python\n        uses: python-windows\n"
+                  "      - if: contains(matrix.shard.pinned, 'gitleaks')\n        run: gitleaks-windows\n"
                   "      - run: entries-windows\n")
 
     def test_a_step_of_the_suite_jobs_moves_the_digest_of_what_its_condition_requires_or_of_its_platform(self) -> None:

@@ -46,7 +46,7 @@ class SelectionConsumerKitTest(unittest.TestCase):
         self.assertIn('"setups": {', self.readme)
 
     def test_the_readme_names_the_checks_and_the_one_required_check(self) -> None:
-        for check in ("`ci / suite-selection`", "`ci / suite-selection-jobs / shard <n>`", "`ci / suite-selection-jobs / windows`",
+        for check in ("`ci / suite-selection`", "`ci / suite-selection-jobs / linux shard <n>`", "`ci / suite-selection-jobs / windows shard <n>`",
                       "`ci / verdict`"):
             with self.subTest(check=check):
                 self.assertIn(check, self.readme)
@@ -158,7 +158,7 @@ class ShardedValidationWorkflowDocumentationTest(unittest.TestCase):
                  "on Linux shard 1, the Python language step", "on a pull request, the list of the entry files that passed"]
         positions = [self.section.index(step) for step in steps]
         self.assertEqual(sorted(positions), positions)
-        for text in ("two at a time", "one after another", "log group", "`suite-jobs.yml`", "`shard <n>`"):
+        for text in ("two at a time", "one after another", "log group", "`suite-jobs.yml`", "`windows shard <n>`"):
             with self.subTest(text=text):
                 self.assertIn(text, self.section)
 

@@ -178,7 +178,7 @@ class CallerRun(unittest.TestCase):
         self.markers.mkdir(exist_ok=True)
         for marker in self.markers.iterdir():
             marker.unlink()
-        self.assertEqual("", inputs["windows"], "the suite list has no Windows suite")
+        self.assertEqual("[]", inputs["windows"], "the suite list has no Windows suite")
         if inputs["shards"] in ("", "[]"):
             return set()
         environment = {**os.environ, "MARKERS": str(self.markers), "PYTHONPYCACHEPREFIX": str(Path(self.repository.parent, "pycache"))}
@@ -244,7 +244,7 @@ class CallerWithoutEntrySelectionTest(CallerRun):
     def test_each_suite_runs_with_every_entry_file_on_run_and_skips_on_skip(self) -> None:
         outputs = self.select(self.change("src/one.txt"))
         self.assertNotIn("entries", outputs)
-        self.assertEqual({"shards": outputs["shards"], "windows": "", "language-steps": "", "shared-digest": ""}, self.inputs(outputs))
+        self.assertEqual({"shards": outputs["shards"], "windows": "[]", "language-steps": "", "shared-digest": ""}, self.inputs(outputs))
         self.assertEqual({"unit": "run", "lint": "skip"}, json.loads(outputs["suites"]))
         self.assertEqual({"one", "two"}, self.run_validation(self.inputs(outputs)))
         outputs = self.select(self.change("src/lint.txt"))

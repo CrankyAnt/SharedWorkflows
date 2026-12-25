@@ -21,7 +21,7 @@ class PinnedNodeWindowsJobTests(unittest.TestCase):
 
     def before(self, fixture: PinnedNodeFixture, job: dict) -> subprocess.CompletedProcess[str]:
         path = str(fixture.installed) + os.pathsep + os.environ["PATH"]
-        environment = fixture.job_environment(PATH=path, WINDOWS=json.dumps(job), TOOLS=json.dumps(job.get("tools", {})), PYTHON_PATH="")
+        environment = fixture.job_environment(PATH=path, SHARD=json.dumps(job), PYTHON_PATH="")
         return subprocess.run(["pwsh", "-NoProfile", "-NonInteractive", "-Command", job_step("windows", BEFORE_STEP)], cwd=fixture.root,
                               capture_output=True, text=True, env=environment)
 

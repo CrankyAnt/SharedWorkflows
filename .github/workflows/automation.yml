@@ -598,16 +598,9 @@ jobs:
             exit 1
           fi
           expected=()
-          if [ -n "${SHARDS:-}" ] && [ "$SHARDS" != "[]" ]; then
-            while IFS= read -r job; do
-              [ -n "$job" ] && expected+=(--expect-job "$job")
-            done < <(jq -r '.[] | select((.entries // []) | length > 0) | "shard-\(.shard)"' <<<"$SHARDS")
-          fi
-          if [ -n "${WINDOWS:-}" ]; then
-            while IFS= read -r job; do
-              [ -n "$job" ] && expected+=(--expect-job "$job")
-            done < <(jq -r 'select((.entries // []) | length > 0) | "windows"' <<<"$WINDOWS")
-          fi
+          planned="$(jq -rn --argjson linux "${SHARDS:-[]}" --argjson windows "${WINDOWS:-[]}" '
+            {$linux, $windows} | to_entries[] | .key as $system | .value[] | select((.entries // []) | length > 0) | "\($system)-shard-\(.shard)"')"
+          for job in $planned; do expected+=(--expect-job "$job"); done
           printf 'The full recording of run %s/%s/actions/runs/%s.\n\n' "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" > "$REPORT"
           # On the default branch the checkout is its tip; when that moved past the recorded commit, the entry files that
           # the change selects keep their stored reads, and all of them when the change cannot be selected.

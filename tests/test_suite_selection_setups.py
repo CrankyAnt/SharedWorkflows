@@ -158,8 +158,7 @@ class FixtureRepository(unittest.TestCase):
     def running(self, *arguments: str) -> list[str]:
         """The entry files that a selection runs, Linux and Windows."""
         outputs = self.outputs(*arguments)
-        entries = [item["entry"] for shard in json.loads(outputs["shards"]) for item in shard["entries"]]
-        return sorted(entries + [item["entry"] for item in json.loads(outputs["windows"] or '{"entries": []}')["entries"]])
+        return sorted(item["entry"] for name in ("shards", "windows") for shard in json.loads(outputs[name]) for item in shard["entries"])
 
 
 class SelectOutputTests(FixtureRepository):
@@ -169,7 +168,7 @@ class SelectOutputTests(FixtureRepository):
         self.assertEqual(len(shards), 1)
         self.assertEqual(shards[0]["setups"], ["python", "linter", "node"])
         self.assertEqual(shards[0]["tools"], {"python": "3.13", "node": "24.1.0"}, "node takes its version from the file that the setup names")
-        self.assertEqual(json.loads(outputs["windows"])["tools"], {"python": "3.13"})
+        self.assertEqual(json.loads(outputs["windows"])[0]["tools"], {"python": "3.13"})
 
     def test_select_gives_the_jobs_with_their_runner_and_fetch_depth(self) -> None:
         self.assertEqual(json.loads(self.outputs("--full")["jobs"]),
@@ -274,7 +273,7 @@ class PinnedToolTests(FixtureRepository):
         self.assertEqual(shards[0]["setups"], ["python", "linter", "gitleaks", "node"])
         self.assertEqual(shards[0]["pinned"], ["node", "gitleaks"])
         self.assertEqual(shards[0]["tools"], {"python": "3.13", "node": "24.9.0"}, "the job installs Node.js at node.version of the pins file")
-        windows = json.loads(outputs["windows"])
+        (windows,) = json.loads(outputs["windows"])
         self.assertEqual((windows["pinned"], windows["tools"]), (["gitleaks"], {"python": "3.13"}),
                          "a job installs only the pinned tools that one of its entry files states")
 
@@ -295,7 +294,7 @@ class PinnedToolTests(FixtureRepository):
         named, plain = self.outputs("--full", "--pinned-tool", "gitleaks"), self.outputs("--full")
         self.assertEqual(named, plain, "a pinned tool that no entry file states changes no output")
         self.assertEqual(set(json.loads(plain["shards"])[0]), {"shard", "estimate", "setups", "tools", "entries"})
-        self.assertEqual(set(json.loads(plain["windows"])), {"estimate", "setups", "tools", "entries"})
+        self.assertEqual(set(json.loads(plain["windows"])[0]), {"shard", "estimate", "setups", "tools", "entries"})
 
     def test_a_setup_of_the_suite_list_named_after_a_pinned_tool_fails_select(self) -> None:
         self.write_suites(self.pinned(setups=PINNED_SETUPS | {"gitleaks": {"script": "ci/setups/linter.sh"}}))
@@ -332,7 +331,7 @@ class PinnedToolTests(FixtureRepository):
         before = self.outputs("--base", self.base, "--head", head, "--compare", "direct", *BOTH)
         self.write_pins({"node": {"version": "25.0.0"}, "tools": {"gitleaks": PINS["tools"]["gitleaks"] | {"version": "9.0.0"}}})
         after = self.outputs("--base", self.base, "--head", head, "--compare", "direct", *BOTH)
-        self.assertEqual((before["shards"], before["windows"]), ("[]", ""))
+        self.assertEqual((before["shards"], before["windows"]), ("[]", "[]"))
         self.assertEqual(after, before)
 
     def test_a_setup_that_becomes_a_pinned_tool_runs_the_entry_files_that_state_it(self) -> None:

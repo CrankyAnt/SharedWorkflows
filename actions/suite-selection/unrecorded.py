@@ -9,13 +9,13 @@ the checkout, or its working tree. An entry file whose part differs between the 
 holds the parts of the tested tree.
 
 - A suite job is a job that runs entry files under the selection. In the shared workflow of the suite jobs, and in a
-  consumer's own validation workflow in that form, it is a Linux shard job or the Windows job; in a consumer's
+  consumer's own validation workflow in that form, it is a Linux or a Windows shard job; in a consumer's
   validation workflow that still gates its jobs per suite, it is a job whose gate names its suites or entry files.
   Every suite job records its entry files, so a job that uses the recording step is a suite job, apart from a job that
   runs ``select``, which loads the recording step only to take the shared digests; a test on the shared workflow shows
   that each of its jobs is one. A job whose condition, strategy or environment reads the ``shards`` output of ``select``
   runs every Linux entry file, one that reads its ``windows`` output every Windows entry file; any other suite job runs
-  the units its gate names, or every unit without a gate. The shard job and the Windows job of the shared workflow read
+  the units its gate names, or every unit without a gate. The two shard jobs of the shared workflow read
   ``shards`` and ``windows`` as inputs of the called workflow and have no gate, so each of them runs every unit: a
   change to either job runs every suite. A repository reaches the shared workflow of the suite jobs in this walk only
   by local path, as the repository that holds the shared CI does; a consumer that calls the pipeline at ``v1`` learns of

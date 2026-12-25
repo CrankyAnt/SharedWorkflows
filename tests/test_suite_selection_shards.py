@@ -97,11 +97,11 @@ class ShardTests(unittest.TestCase):
         outputs, printed, summary = self.run_select(
             [self.suite("unit", {"a": 130, "b": 50, "c": 40})], "--changed-file", "src/app.py", github_actions=True)
         self.assertEqual(self.layout(json.loads(outputs["shards"])), [(130, ["a"]), (50, ["b", "c"])])
-        self.assertIn("Departure: shard 1 exceeds the 90 s bound (130.0 s)", printed)
-        self.assertIn("::warning::Departure: shard 1 exceeds the 90 s bound (130.0 s)", printed)
+        self.assertIn("Departure: linux shard 1 exceeds the 90 s bound (130.0 s)", printed)
+        self.assertIn("::warning::Departure: linux shard 1 exceeds the 90 s bound (130.0 s)", printed)
         self.assertIn("### Departures", summary)
         self.assertIn("| Shard | Over-bound departure |", summary)
-        self.assertIn("| `shard 1` | exceeds the 90 s bound (130.0 s) |", summary)
+        self.assertIn("| `linux shard 1` | exceeds the 90 s bound (130.0 s) |", summary)
 
     def test_an_entry_file_without_a_measured_duration_packs_under_the_assumed_estimate_without_changing_timeout_or_estimate(self) -> None:
         # Assumed estimate is 60 s (180 s floor / 3): 60, 40 and 30 s take 70 s on two workers, so one shard under 90 s.
@@ -112,14 +112,10 @@ class ShardTests(unittest.TestCase):
         self.assertEqual(by_entry["checks/test_b.py"]["timeout"], 180)
         self.assertEqual(by_entry["checks/test_a.py"]["timeout"], 180)
 
-    def test_unmeasured_entry_files_pack_under_the_assumed_estimate_while_windows_stays_unsharded(self) -> None:
-        windows = self.suite("windows", {}, entries=["checks/test_a.py", "checks/test_b.py"], os="windows", paths=["docs/**"],
-                             entry_durations={"checks/test_a.py": 300})
-        outputs = self.outputs([self.suite("unit", {"a": 40, "b": None, "c": None}, paths=["docs/**"]), windows],
-                               "--changed-file", "docs/guide.md")
-        # Packing weights 60, 60 and 40 s take 100 s in one shard (> 90 s), so two shards: [b, a] (60 s) and [c] (60 s).
-        self.assertEqual(self.layout(json.loads(outputs["shards"])), [(40, ["b", "a"]), (0, ["c"])])
-        self.assertEqual(json.loads(outputs["windows"])["estimate"], 300, "Windows is not sharded and sums its measured estimates")
+    def test_unmeasured_windows_entry_files_pack_under_the_assumed_estimate_on_one_worker(self) -> None:
+        # Assumed 60 s each: two take 120 s one after another, over the 80 s bound, where one Linux shard holds both.
+        outputs = self.outputs([self.windows_suite({"a": None, "b": None, "c": 20})], "--changed-file", "docs/guide.md")
+        self.assertEqual(self.layout(json.loads(outputs["windows"])), [(20, ["a", "c"]), (0, ["b"])])
 
     def test_unmeasured_entry_files_pack_two_per_shard_on_normal_runs_and_six_on_full_recordings(self) -> None:
         shards = self.shards([self.suite("unit", {"a": None, "b": None, "c": None})])
@@ -141,11 +137,11 @@ class ShardTests(unittest.TestCase):
         outputs, printed, summary = self.run_select(
             [self.suite("unit", {}, entries=entries)], "--changed-file", "src/app.py", github_actions=True)
         shards = json.loads(outputs["shards"])
-        self.assertEqual(len(shards), suite_selection.MAX_LINUX_SHARDS)
+        self.assertEqual(len(shards), suite_selection.MAX_SHARDS)
         self.assertEqual(sorted(item["entry"] for shard in shards for item in shard["entries"]), entries)
         sizes = sorted(len(shard["entries"]) for shard in shards)
         self.assertEqual(sizes, [2] * 15 + [3] * 5)
-        self.assertEqual(printed.count("::warning::Departure: shard "), 5)
+        self.assertEqual(printed.count("::warning::Departure: linux shard "), 5)
         self.assertIn("### Departures", summary)
         self.assertIn("| Shard | Over-bound departure |", summary)
 
@@ -168,8 +164,8 @@ class ShardTests(unittest.TestCase):
         outputs, printed, summary = self.run_select(
             [self.suite("unit", {"a": 80, "b": 80})], "--changed-file", "src/app.py", "--language-step", "python")
         self.assertEqual(self.layout(json.loads(outputs["shards"])), [(80, ["a", "b"])])
-        self.assertIn("Departure: shard 1 exceeds the 90 s bound (80.0 s + 15 s language step = 95.0 s)", printed)
-        self.assertIn("| `shard 1` | exceeds the 90 s bound (80.0 s + 15 s language step = 95.0 s) |", summary)
+        self.assertIn("Departure: linux shard 1 exceeds the 90 s bound (80.0 s + 15 s language step = 95.0 s)", printed)
+        self.assertIn("| `linux shard 1` | exceeds the 90 s bound (80.0 s + 15 s language step = 95.0 s) |", summary)
         # When the language step is skipped, the allowance does not apply and [80, 10] stays in one shard.
         shards = self.shards([self.suite("unit", {"a": 80, "b": 10}, paths=["docs/**"])],
                              "--changed-file", "docs/guide.md", "--language-step", "python")
@@ -184,24 +180,42 @@ class ShardTests(unittest.TestCase):
         self.assertEqual(self.layout(shards), [(10, ["a"])])
         self.assertEqual(shards[0]["setups"], ["python", "node"])
 
-    def test_the_selected_windows_entry_files_are_listed_for_the_windows_job_and_not_sharded(self) -> None:
-        windows = self.suite("windows", {}, entries=["checks/test_win.py"], os="windows", paths=["docs/**"], setups=["python"],
-                             entry_durations={"checks/test_win.py": 80})
+    def windows_suite(self, durations: dict[str, float | None], **extra) -> dict:
+        return self.suite("windows", durations, **{"os": "windows", "paths": ["docs/**"], **extra})
+
+    def test_windows_entry_files_run_one_at_a_time_in_the_fewest_shards_of_80_s(self) -> None:
+        # The bound is 80 s: the 180 s goal minus the 100 s that a Windows job is assumed to cost beside its entry files.
+        for label, durations, expected in (
+                ("work on the bound stays together", {"a": 50, "b": 30}, [(80, ["a", "b"])]),
+                ("two workers would hold this in one shard", {"a": 50, "b": 31}, [(50, ["a"]), (31, ["b"])]),
+                ("longest first over the fewest shards", {"a": 60, "b": 40, "c": 30, "d": 20}, [(80, ["a", "d"]), (70, ["b", "c"])]),
+                ("an entry file over the bound stands alone", {"a": 130, "b": 40, "c": 40}, [(130, ["a"]), (80, ["b", "c"])])):
+            with self.subTest(case=label):
+                outputs = self.outputs([self.windows_suite(durations)], "--changed-file", "docs/guide.md")
+                windows = json.loads(outputs["windows"])
+                self.assertEqual(self.layout(windows), expected)
+                self.assertEqual([shard["shard"] for shard in windows], list(range(1, len(expected) + 1)))
+
+    def test_each_platform_gets_its_own_shards_of_one_form_and_a_platform_without_entry_files_gets_none(self) -> None:
         linux = self.suite("unit", {"a": 10})
+        windows = self.windows_suite({"win": 80})
         outputs = self.outputs([linux, windows], "--changed-file", "docs/guide.md")
-        self.assertEqual(json.loads(outputs["windows"]), {"estimate": 80, "setups": ["python"], "entries": [
-            {"suite": "windows", "entry": "checks/test_win.py", "command": ["python", "-m", "unittest"], "timeout": 240}]})
+        self.assertEqual(json.loads(outputs["windows"]), [{"shard": 1, "estimate": 80, "setups": ["python"], "entries": [
+            {"suite": "windows", "entry": "checks/test_win.py", "command": ["python", "-m", "unittest"], "timeout": 240}]}])
         self.assertEqual(json.loads(outputs["shards"]), [], "no Linux suite is selected")
         outputs = self.outputs([linux, windows], "--changed-file", "src/app.py")
-        self.assertEqual(outputs["windows"], "", "no Windows entry file is selected, so the Windows job has nothing to start")
+        self.assertEqual(json.loads(outputs["windows"]), [], "no Windows entry file is selected, so no Windows job starts")
         self.assertEqual(self.layout(json.loads(outputs["shards"])), [(10, ["a"])])
+        both = self.outputs([linux, windows], "--changed-file", "docs/guide.md", "--changed-file", "src/app.py")
+        self.assertEqual([json.loads(both[name])[0].keys() for name in ("shards", "windows")],
+                         [json.loads(outputs["shards"])[0].keys()] * 2)
 
-    def test_the_windows_estimate_is_the_sum_of_its_entry_files_as_the_job_runs_them_one_after_another(self) -> None:
-        # On two workers 80, 50 and 30 s would take 80 s; the Windows job runs them one after another.
-        windows = self.suite("windows", {}, entries=["checks/test_a.py", "checks/test_b.py", "checks/test_c.py"], os="windows",
-                             paths=["docs/**"], entry_durations={"checks/test_a.py": 80, "checks/test_b.py": 50, "checks/test_c.py": 30})
-        outputs = self.outputs([windows], "--changed-file", "docs/guide.md")
-        self.assertEqual(json.loads(outputs["windows"])["estimate"], 160)
+    def test_a_language_step_reserves_no_time_and_starts_no_shard_on_windows(self) -> None:
+        outputs = self.outputs([self.windows_suite({"a": 80})], "--changed-file", "docs/guide.md", "--changed-file", "tools/lint.py",
+                               "--language-step", "python")
+        self.assertEqual(self.layout(json.loads(outputs["windows"])), [(80, ["a"])])
+        outputs = self.outputs([self.windows_suite({"a": 80})], "--changed-file", "tools/lint.py", "--language-step", "python")
+        self.assertEqual((json.loads(outputs["windows"]), len(json.loads(outputs["shards"]))), ([], 1))
 
     def test_a_selected_python_language_step_without_a_linux_suite_gets_one_shard_without_suites(self) -> None:
         suites = [self.suite("unit", {"a": 10}, paths=["src/**"])]
@@ -233,15 +247,11 @@ class ShardTests(unittest.TestCase):
         shards = json.loads(self.outputs([self.suite("unit", {"a": 250, "b": 180, "c": 150})], "--full")["shards"])
         self.assertEqual(self.layout(shards), [(250, ["a"]), (180, ["b", "c"])])
 
-    def test_the_full_recording_lists_every_windows_entry_file(self) -> None:
-        windows = self.suite("windows", {}, entries=["checks/test_win.py"], os="windows", paths=["docs/**"],
-                             entry_durations={"checks/test_win.py": 80})
-        per_entry = self.suite("per-entry", {"a": 10, "b": 10}, entry_selection=True,
-                               entry_paths={"checks/test_a.py": ["docs/**"], "checks/test_b.py": ["docs/**"]})
-        outputs = self.outputs([per_entry, windows], "--full")
-        self.assertEqual([item["entry"] for item in json.loads(outputs["windows"])["entries"]], ["checks/test_win.py"])
-        self.assertEqual(json.loads(outputs["windows"])["estimate"], 80, "the Windows job records under its one ETW session")
-        self.assertEqual(self.layout(json.loads(outputs["shards"])), [(10, ["a", "b"])])
+    def test_the_full_recording_runs_every_windows_entry_file_in_shards_under_its_larger_bound(self) -> None:
+        # 150, 120, 100 and 80 s fit one Linux shard of the full recording; one after another they take 450 s, so two shards.
+        outputs = self.outputs([self.windows_suite({"a": 150, "b": 120, "c": 100, "d": 80})], "--full")
+        self.assertEqual(self.layout(json.loads(outputs["windows"])), [(230, ["a", "d"]), (220, ["b", "c"])])
+        self.assertEqual(json.loads(outputs["shards"]), [])
 
     def test_the_full_recording_takes_no_changed_files(self) -> None:
         suites_path = write(self.scratch, "suites.json", json.dumps({"always": [], "suites": [self.suite("unit", {"a": 10})]}))

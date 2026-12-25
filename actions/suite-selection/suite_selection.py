@@ -5,9 +5,9 @@ A repository states its suites in a suite list: one entry per suite with its nam
 duration estimate per entry file, and its stored path list; plus the always-run patterns. The selection compares the
 changed files of a pull request or a push with the stored lists alone and answers ``run`` or ``skip`` per suite, each
 with its reason; a suite without a stored path list runs on every change. It assigns
-the selected Linux entry files to as few shards as keep each shard's estimated time on two workers under the bound,
-lists the selected Windows entry files, and writes GitHub step outputs and Markdown for the job summary. With the calling
-workflow named, files read only by gated steps run those suites. ``docs/maintaining.md`` documents
+the selected entry files of each platform to as few shards as keep each shard's estimated time under that platform's
+bound, on two workers on Linux and one on Windows, and writes GitHub step outputs and Markdown for the job summary. With
+the calling workflow named, files read only by gated steps run those suites. ``docs/maintaining.md`` documents
 the file format, the rules and the commands.
 
     python suite_selection.py select --root <repository> --suites <suite list> --base <sha> --head <sha> \\
@@ -105,22 +105,35 @@ if TYPE_CHECKING:
 
 SELECTION_JOB = "select"
 GOAL_SECONDS = 180.0
-FIXED_COST_SECONDS = 90.0
+FIXED_COST_SECONDS = 90.0  # assumed time of a run outside the entry-file step of its last Linux shard
+WINDOWS_FIXED_COST_SECONDS = 100.0  # the same for its last Windows shard
 LANGUAGE_STEP_ALLOWANCE_SECONDS = 15.0  # reserved in shard 1 when a language step runs after the entry-file step
-SHARD_BOUND = GOAL_SECONDS - FIXED_COST_SECONDS  # seconds of estimated entry-file step time per Linux shard on its workers
-FULL_SHARD_BOUND = 300.0  # seconds of estimated entry-file step time per Linux shard of the full recording
+FULL_SHARD_BOUND = 300.0  # seconds of estimated entry-file step time per shard of the full recording, on either platform
 ENTRY_TIMEOUT_FLOOR = 180  # minimum per-entry timeout in seconds for normal runs
 FULL_ENTRY_TIMEOUT_FLOOR = 300  # minimum per-entry timeout in seconds for full recordings
 ENTRY_TIMEOUT_MULTIPLIER = 3
 ASSUMED_ESTIMATE_SECONDS = ENTRY_TIMEOUT_FLOOR / ENTRY_TIMEOUT_MULTIPLIER  # packing weight for unmeasured entries on normal runs
 FULL_ASSUMED_ESTIMATE_SECONDS = FULL_ENTRY_TIMEOUT_FLOOR / ENTRY_TIMEOUT_MULTIPLIER  # packing weight for unmeasured entries on full runs
-MAX_LINUX_SHARDS = 20  # hard cap on Linux shards, within GitHub's 256-job matrix limit and at the lowest concurrent-job limit of a GitHub personal plan
+MAX_SHARDS = 20  # hard cap on the shards of one platform, within GitHub's 256-job matrix limit and at the lowest concurrent-job limit of a GitHub personal plan
 FULL_REASON = "the full recording runs every entry file"
-SHARD_WORKERS = 2
 LANGUAGE_STEPS = {
     "python": ("**/*.py", "**/*.pyi", "**/pyproject.toml", "**/setup.cfg", "**/ruff.toml", "**/.ruff.toml", "**/mypy.ini", "**/.mypy.ini"),
 }
 RECORDING_SCRIPT = Path(__file__).resolve().parent.parent / "recording" / "recording.py"  # its apply keys a run under its additions
+
+
+class ShardSize(NamedTuple):
+    """How many entry files a shard of a platform runs at a time, and the seconds of estimated entry-file step time it holds."""
+
+    workers: int
+    bound: float
+
+
+SHARD_SIZES = {
+    "linux": ShardSize(2, GOAL_SECONDS - FIXED_COST_SECONDS),
+    "windows": ShardSize(1, GOAL_SECONDS - WINDOWS_FIXED_COST_SECONDS),
+}
+Units = list[tuple[Suite, str, float | None]]  # entry files with their suite and their duration estimate, if measured
 
 
 class VerdictError(Exception):
@@ -684,12 +697,12 @@ def language_steps(names: list[str], selection: Selection, changed: list[str] | 
             or first_match(LANGUAGE_STEPS[name], changed) else "skip" for name in names}
 
 
-def two_worker_time(estimates: list[float]) -> float:
-    """The estimated time of a shard that runs its entry files on two workers, each next file on the worker free first."""
-    workers = [0.0] * SHARD_WORKERS
+def shard_time(estimates: list[float], workers: int) -> float:
+    """The estimated time of a shard that runs its entry files on ``workers`` workers, each next file on the worker free first."""
+    loads = [0.0] * workers
     for estimate in sorted(estimates, reverse=True):
-        workers[workers.index(min(workers))] += estimate
-    return max(workers)
+        loads[loads.index(min(loads))] += estimate
+    return max(loads)
 
 
 def entry_timeout(estimate: float | None, full: bool = False) -> int:
@@ -702,30 +715,28 @@ def _packing_weight(unit: tuple[Suite, str, float | None], assumed: float) -> fl
     return unit[2] if unit[2] is not None else assumed
 
 
-def assign_shards(units: list[tuple[Suite, str, float | None]], bound: float = SHARD_BOUND, *,
-                  assumed: float = ASSUMED_ESTIMATE_SECONDS, language_allowance: float = 0.0,
-                  max_shards: int = MAX_LINUX_SHARDS) -> list[list[tuple[Suite, str, float | None]]]:
-    """As few shards (up to ``max_shards``) as keep each shard's two-worker time within ``bound``, filled longest first
-    by estimate (unmeasured entry files pack with ``assumed`` while keeping ``None`` in the unit). A single entry file
-    over ``bound`` stays allowed. When ``language_allowance`` is positive, the least-loaded measured shard becomes
-    shard 1 (falling back to the least-loaded shard only when no shard has a measured entry) and its two-worker time
-    plus ``language_allowance`` fits within ``bound`` wherever splitting can reduce it. Beyond ``max_shards``, remaining
+def assign_shards(units: Units, size: ShardSize, *, assumed: float = ASSUMED_ESTIMATE_SECONDS,
+                  language_allowance: float = 0.0) -> list[Units]:
+    """As few shards (up to ``MAX_SHARDS``) as keep each shard's time on its workers within the bound of ``size``, filled
+    longest first by estimate (unmeasured entry files pack with ``assumed`` while keeping ``None`` in the unit). A single
+    entry file over the bound stays allowed. When ``language_allowance`` is positive, the least-loaded measured shard
+    becomes shard 1 (falling back to the least-loaded shard only when no shard has a measured entry) and its time plus
+    ``language_allowance`` fits within the bound wherever splitting can reduce it. Beyond ``MAX_SHARDS``, remaining
     entry files spread across the existing shards."""
     if not units:
         return []
     ordered = sorted(units, key=lambda unit: (-_packing_weight(unit, assumed), unit[2] is None))
     measured_units = [unit for unit in ordered if unit[2] is not None]
     min_shard_1_weight = _packing_weight(measured_units[-1] if measured_units else ordered[-1], assumed)
-    limit = min(len(ordered), max(1, max_shards))
-    shards: list[list[tuple[Suite, str, float | None]]] = []
-    for count in range(1, limit + 1):
+    shards: list[Units] = []
+    for count in range(1, min(len(ordered), MAX_SHARDS) + 1):
         shards = [[] for _ in range(count)]
         loads = [0.0] * count
         for unit in ordered:
             target = loads.index(min(loads))
             shards[target].append(unit)
             loads[target] += _packing_weight(unit, assumed)
-        times = [two_worker_time([_packing_weight(item, assumed) for item in shard]) for shard in shards]
+        times = [shard_time([_packing_weight(item, assumed) for item in shard], size.workers) for shard in shards]
         if language_allowance > 0:
             measured_indices = [index for index, shard in enumerate(shards) if any(item[2] is not None for item in shard)]
             candidates = measured_indices if measured_indices else range(count)
@@ -733,9 +744,9 @@ def assign_shards(units: list[tuple[Suite, str, float | None]], bound: float = S
             if lightest != 0:
                 shards = [shards[lightest], *shards[:lightest], *shards[lightest + 1:]]
                 times = [times[lightest], *times[:lightest], *times[lightest + 1:]]
-        shard_1_limit = max(bound - language_allowance, min_shard_1_weight) if language_allowance > 0 else bound
+        shard_1_limit = max(size.bound - language_allowance, min_shard_1_weight) if language_allowance > 0 else size.bound
         fits = all(
-            len(shard) == 1 or (time <= bound and (index > 0 or time <= shard_1_limit))
+            len(shard) == 1 or (time <= size.bound and (index > 0 or time <= shard_1_limit))
             for index, (shard, time) in enumerate(zip(shards, times))
         )
         if fits:
@@ -743,66 +754,63 @@ def assign_shards(units: list[tuple[Suite, str, float | None]], bound: float = S
     return shards
 
 
-def shard_departures(shards: list[list[tuple[Suite, str, float | None]]], bound: float, *,
-                     assumed: float = ASSUMED_ESTIMATE_SECONDS, language_allowance: float = 0.0) -> list[tuple[int, str]]:
-    """One ``(shard number, detail)`` pair for every planned Linux shard whose two-worker packing time (plus
-    language-step allowance on shard 1) exceeds ``bound``."""
-    departures: list[tuple[int, str]] = []
-    for index, shard in enumerate(shards):
-        time = two_worker_time([_packing_weight(item, assumed) for item in shard])
-        allowance = language_allowance if index == 0 else 0.0
-        effective = time + allowance
-        if effective > bound:
-            if allowance > 0:
-                departures.append((index + 1, f"exceeds the {bound:g} s bound ({time:.1f} s + {allowance:g} s language step = {effective:.1f} s)"))
-            else:
-                departures.append((index + 1, f"exceeds the {bound:g} s bound ({time:.1f} s)"))
+def shard_departures(system: str, shards: list[Units], size: ShardSize, *, assumed: float = ASSUMED_ESTIMATE_SECONDS,
+                     language_allowance: float = 0.0) -> list[tuple[str, str]]:
+    """One ``(shard job, detail)`` pair for every planned shard whose packing time (plus language-step allowance on
+    shard 1) exceeds the bound of ``size``."""
+    departures: list[tuple[str, str]] = []
+    for number, shard in enumerate(shards, start=1):
+        time = shard_time([_packing_weight(item, assumed) for item in shard], size.workers)
+        allowance = language_allowance if number == 1 else 0.0
+        if time + allowance > size.bound:
+            step = f" + {allowance:g} s language step = {time + allowance:.1f} s" if allowance > 0 else ""
+            departures.append((f"{system} shard {number}", f"exceeds the {size.bound:g} s bound ({time:.1f} s{step})"))
     return departures
 
 
-def report_shard_departures(departures: list[tuple[int, str]]) -> None:
+def report_shard_departures(departures: list[tuple[str, str]]) -> None:
     """Print each shard-bound departure and emit a warning annotation on a runner."""
-    for number, detail in departures:
-        message = f"Departure: shard {number} {detail}"
+    for name, detail in departures:
+        message = f"Departure: {name} {detail}"
         print(message)
         if os.environ.get("GITHUB_ACTIONS") == "true":
             escaped = message.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
             print(f"::warning::{escaped}", flush=True)
 
 
-def shard_departures_summary(departures: list[tuple[int, str]]) -> str:
+def shard_departures_summary(departures: list[tuple[str, str]]) -> str:
     if not departures:
         return ""
     lines = ["", "### Departures", "", "| Shard | Over-bound departure |", "| --- | --- |"]
-    lines += [f"| `shard {number}` | {detail} |" for number, detail in departures]
+    lines += [f"| `{name}` | {detail} |" for name, detail in departures]
     return "\n".join(lines) + "\n"
 
 
-def shard_document(units: list[tuple[Suite, str, float | None]], estimate: float, suite_list: SuiteList | None = None,
-                   tools: dict[str, str] | None = None, *, full: bool = False) -> dict:
-    """The estimate, the setups and the entry files with their suite's command and time limit of one job; for a suite
+def shard_document(number: int, units: Units, workers: int, suite_list: SuiteList, tools: dict[str, str], *, full: bool = False) -> dict:
+    """The number, the estimate over the measured entry files, the setups and the entry files with their suite's command and time limit of one job; for a suite
     list that states its setups as data, also the tools that the job's setups name, each with its version from
     ``tools``; and the pinned tools among the job's setups, when it has any."""
     setups: list[str] = []
     for suite, entry, _ in units:
         setups += [setup for setup in suite.setups_of(entry) if setup not in setups]
     named: dict = {}
-    pinned = [tool.name for tool in suite_list.pinned if tool.name in setups] if suite_list is not None else []
-    if suite_list is not None and (suite_list.setups is not None or pinned):
-        named = {"tools": {tool: (tools or {})[tool] for tool in suite_list.tools_of(setups) if tool in (tools or {})}}
+    pinned = [tool.name for tool in suite_list.pinned if tool.name in setups]
+    if suite_list.setups is not None or pinned:
+        named = {"tools": {tool: tools[tool] for tool in suite_list.tools_of(setups) if tool in tools}}
     if pinned:
         named["pinned"] = pinned
-    return {"estimate": estimate, "setups": setups, **named,
+    estimate = shard_time([duration for _, _, duration in units if duration is not None], workers)
+    return {"shard": number, "estimate": estimate, "setups": setups, **named,
             "entries": [{"suite": suite.name, "entry": entry, "command": list(suite.command) if suite.command is not None else None,
                          "timeout": entry_timeout(duration, full)}
                         for suite, entry, duration in units]}
 
 
-def selected_units(selection: Selection, suite_list: SuiteList, operating_system: str) -> list[tuple[Suite, str, float | None]]:
+def selected_units(selection: Selection, suite_list: SuiteList, operating_system: str) -> Units:
     """The selected entry files of one operating system with their duration estimates, or None when an entry file has no
     stored estimate yet."""
     by_name = {suite.name: suite for suite in suite_list.suites}
-    units: list[tuple[Suite, str, float | None]] = []
+    units: Units = []
     for decision in selection.decisions:
         suite = by_name[decision.suite]
         if decision.run and suite.os == operating_system:
@@ -812,40 +820,33 @@ def selected_units(selection: Selection, suite_list: SuiteList, operating_system
     return units
 
 
-def plan_linux_shards(selection: Selection, suite_list: SuiteList, steps: dict[str, str],
-                      full: bool = False) -> tuple[list[list[tuple[Suite, str, float | None]]], list[tuple[int, str]]]:
-    """The planned Linux shards and any shard-bound departures for ``selection``."""
-    bound = FULL_SHARD_BOUND if full else SHARD_BOUND
+class PlannedShards(NamedTuple):
+    """The shard objects of each platform, the matrix of its jobs, and the shards over their bound."""
+
+    documents: dict[str, list[dict]]
+    departures: list[tuple[str, str]]
+
+
+def plan_shards(selection: Selection, suite_list: SuiteList, steps: dict[str, str], tools: dict[str, str], full: bool = False) -> PlannedShards:
+    """The shards of ``selection`` on every platform. Linux shard 1 runs the language steps, so Linux gets one shard
+    without entry files when only a language step runs. The full recording runs no language step."""
     assumed = FULL_ASSUMED_ESTIMATE_SECONDS if full else ASSUMED_ESTIMATE_SECONDS
-    allowance = 0.0 if full or "run" not in steps.values() else LANGUAGE_STEP_ALLOWANCE_SECONDS
-    units = selected_units(selection, suite_list, "linux")
-    assigned = assign_shards(units, bound, assumed=assumed, language_allowance=allowance)
-    return assigned, shard_departures(assigned, bound, assumed=assumed, language_allowance=allowance)
+    planned = PlannedShards({}, [])
+    for system, normal in SHARD_SIZES.items():
+        size = normal._replace(bound=FULL_SHARD_BOUND) if full else normal
+        language_step = system == "linux" and "run" in steps.values()
+        allowance = LANGUAGE_STEP_ALLOWANCE_SECONDS if language_step and not full else 0.0
+        assigned = assign_shards(selected_units(selection, suite_list, system), size, assumed=assumed, language_allowance=allowance)
+        planned.departures.extend(shard_departures(system, assigned, size, assumed=assumed, language_allowance=allowance))
+        planned.documents[system] = [shard_document(number, units, size.workers, suite_list, tools, full=full)
+                                     for number, units in enumerate(assigned or ([[]] if language_step else []), start=1)]
+    return planned
 
 
-def _shards_document(assigned: list[list[tuple[Suite, str, float | None]]], suite_list: SuiteList, steps: dict[str, str],
-                     full: bool = False, tools: dict[str, str] | None = None) -> list[dict]:
-    shards = [shard_document(shard, two_worker_time([estimate for _, _, estimate in shard if estimate is not None]), suite_list, tools, full=full)
-              for shard in assigned]
-    if not shards and "run" in steps.values():
-        shards = [shard_document([], 0.0, suite_list, tools, full=full)]
-    return [{"shard": number, **shard} for number, shard in enumerate(shards, start=1)]
-
-
-def shards_json(selection: Selection, suite_list: SuiteList, steps: dict[str, str], full: bool = False,
-                tools: dict[str, str] | None = None) -> str:
-    """The Linux shard matrix as a JSON list on one line; one shard without suites when only a language step runs. The
-    full recording uses the same entry-time scale and bounds each shard by ``FULL_SHARD_BOUND``."""
-    assigned, _ = plan_linux_shards(selection, suite_list, steps, full)
-    return json.dumps(_shards_document(assigned, suite_list, steps, full, tools), separators=(",", ":"))
-
-
-def windows_json(selection: Selection, suite_list: SuiteList, full: bool = False, tools: dict[str, str] | None = None) -> str:
-    """The selected Windows entry files as one job's JSON object on one line, or empty when none is selected. The job
-    runs its entry files one after another, so its estimate is the sum of their measured estimates."""
-    units = selected_units(selection, suite_list, "windows")
-    return json.dumps(shard_document(units, sum(estimate for _, _, estimate in units if estimate is not None), suite_list, tools, full=full),
-                      separators=(",", ":")) if units else ""
+def shards_text(documents: dict[str, list[dict]]) -> str:
+    """The number of shards per platform, such as ``2 Linux shards and 1 Windows shard``; empty without a shard."""
+    return " and ".join(f"{len(shards)} {system.capitalize()} shard{'' if len(shards) == 1 else 's'}"
+                        for system, shards in documents.items() if shards)
 
 
 # --- the push lookup and the reuse of passed results ------------------------------------------------------
@@ -1388,21 +1389,14 @@ def run_select(options: argparse.Namespace) -> int:
                                    previous=previous, re_run=options.run_attempt > 1)
             selection, running = apply_reuse(selection, units, reused.taken_over)
             reused_units = {unit.key: _unit_payload(unit) for unit in units if unit.key in reused.taken_over}
-    planned_shards: list[dict] | None = None
-    planned_windows: str | None = None
-    planned_departures: list[tuple[int, str]] | None = None
+    planned = None
     if options.json_output is not None or options.summary is not None or options.unit_decisions is not None:
-        assigned, planned_departures = plan_linux_shards(selection, suite_list, steps, False)
-        if options.json_output is not None or options.unit_decisions is not None:
-            tools = tool_versions(suite_list, root)
-            planned_shards = _shards_document(assigned, suite_list, steps, False, tools)
-            planned_windows = windows_json(selection, suite_list, False, tools)
-    write_selection(options, suite_list, selection, changed, steps=steps,
-                    planned=(planned_shards, planned_windows, planned_departures))
+        planned = plan_shards(selection, suite_list, steps, tool_versions(suite_list, root))
+    write_selection(options, suite_list, selection, changed, steps=steps, planned=planned)
     if options.unit_decisions is not None:
-        assert planned_shards is not None and planned_windows is not None
+        assert planned is not None
         options.unit_decisions.parent.mkdir(parents=True, exist_ok=True)
-        doc = unit_decisions_document(suite_list, selection, len(reused.taken_over), planned_shards, planned_windows)
+        doc = unit_decisions_document(suite_list, selection, len(reused.taken_over), planned.documents)
         doc["fallbacks"] = dict(sorted(fallbacks.items()))
         options.unit_decisions.write_text(json.dumps(doc, separators=(",", ":")) + "\n", encoding="utf-8")
     if options.json_output is not None and running is not None:
@@ -1594,7 +1588,7 @@ def tested_parts(options: argparse.Namespace, root: Path, tracked: frozenset[str
 
 
 def unit_decisions_document(suite_list: SuiteList, selection: Selection, taken_over: int,
-                            shards: list, windows: str) -> dict:
+                            shards: dict[str, list[dict]]) -> dict:
     """Per-unit run/reused/reason decisions and part summary for ``plan.py plan --unit-decisions``."""
     suites_by_name = {suite.name: suite for suite in suite_list.suites}
     unit_map: dict[str, dict] = {}
@@ -1608,19 +1602,13 @@ def unit_decisions_document(suite_list: SuiteList, selection: Selection, taken_o
             if not decision.run and "reuses the passed result" in decision.reason:
                 row["reused"] = True
             unit_map[decision.suite] = row
-    jobs_planned = bool(shards) or bool(windows)
-    if jobs_planned:
-        parts = []
-        if shards:
-            parts.append(f"{len(shards)} Linux shard{'' if len(shards) == 1 else 's'}")
-        if windows:
-            parts.append("Windows")
-        reason = " and ".join(parts)
+    reason = shards_text(shards)
+    if reason:
         if taken_over:
             reason += f"; {taken_over} passed unit{'' if taken_over == 1 else 's'} taken over"
         document: dict = {"run": True, "reused": False, "reason": reason, "units": unit_map}
-        if shards:
-            document["shards"] = [{"shard": int(item["shard"]), "estimate": float(item["estimate"])} for item in shards]
+        if shards["linux"]:
+            document["shards"] = [{"shard": int(item["shard"]), "estimate": float(item["estimate"])} for item in shards["linux"]]
         return document
     if taken_over:
         return {"run": False, "reused": True, "reason": f"{taken_over} passed unit{'' if taken_over == 1 else 's'} taken over", "units": unit_map}
@@ -1629,35 +1617,27 @@ def unit_decisions_document(suite_list: SuiteList, selection: Selection, taken_o
 
 def write_selection(options: argparse.Namespace, suite_list: SuiteList, selection: Selection, changed: list[str] | None,
                     full: bool = False, steps: dict[str, str] | None = None,
-                    planned: tuple[list[dict] | None, str | None, list[tuple[int, str]] | None] | None = None) -> int:
+                    planned: PlannedShards | None = None) -> int:
     sys.stdout.write(text_report(selection, changed))
     if options.github_output is not None:
         with options.github_output.open("a", encoding="utf-8") as handle:
             handle.write(github_outputs(selection, suite_list))
-    departures: list[tuple[int, str]] = []
+    departures: list[tuple[str, str]] = []
     if options.json_output is not None or options.summary is not None:
         effective_steps = steps if steps is not None else language_steps(options.language_step, selection, changed)
-        if planned is not None:
-            shards_doc, windows_doc, planned_departures = planned
-            departures = planned_departures or []
-        else:
-            assigned, departures = plan_linux_shards(selection, suite_list, effective_steps, full)
-            shards_doc = windows_doc = None
-            if options.json_output is not None:
-                tools = tool_versions(suite_list, options.root.resolve())
-                shards_doc = _shards_document(assigned, suite_list, effective_steps, full, tools)
-                windows_doc = windows_json(selection, suite_list, full, tools)
+        if planned is None:
+            planned = plan_shards(selection, suite_list, effective_steps, tool_versions(suite_list, options.root.resolve()), full)
+        departures = planned.departures
         report_shard_departures(departures)
         if options.json_output is not None:
-            assert shards_doc is not None and windows_doc is not None
             with options.json_output.open("a", encoding="utf-8") as handle:
                 handle.write(f"suites={suites_json(selection)}\n")
                 if any(suite.entry_selection for suite in suite_list.suites):
                     handle.write(f"entries={entries_json(selection, suite_list)}\n")
                 if options.language_step:
                     handle.write(f"language-steps={json.dumps(effective_steps, separators=(',', ':'))}\n")
-                handle.write(f"shards={json.dumps(shards_doc, separators=(',', ':'))}\n")
-                handle.write(f"windows={windows_doc}\n")
+                handle.write(f"shards={json.dumps(planned.documents['linux'], separators=(',', ':'))}\n")
+                handle.write(f"windows={json.dumps(planned.documents['windows'], separators=(',', ':'))}\n")
                 handle.write(f"jobs={json.dumps({name: suite_list.job(name) for name in OPERATING_SYSTEMS}, separators=(',', ':'))}\n")
     if options.summary is not None:
         with options.summary.open("a", encoding="utf-8") as handle:

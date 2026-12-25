@@ -28,7 +28,7 @@ TOOLS = {"python": ("actions/setup-python", "python-version"), "node": ("actions
 JOBS = {
     "linux": {"tool": "matrix.shard.tools.{tool}", "command": 'python3 "$RECORDING/recording.py"', "suites": '--suites "$SUITES"',
               "dotnet": "${{ runner.temp }}/tools/dotnet"},
-    "windows": {"tool": "fromJSON(env.TOOLS).{tool}", "command": 'python "$env:RECORDING\\recording.py"', "suites": "--suites $env:SUITES",
+    "windows": {"tool": "matrix.shard.tools.{tool}", "command": 'python "$env:RECORDING\\recording.py"', "suites": "--suites $env:SUITES",
                 "dotnet": "${{ runner.temp }}\\tools\\dotnet"},
 }
 SELECT_STEP = "Select the suites the changed files touch"
@@ -61,18 +61,17 @@ class SuiteJobsWorkflowTests(unittest.TestCase):
         self.assertNotIn("secrets", self.text)
         self.assertNotIn("pull_request_target", self.text)
 
-    def test_the_jobs_are_the_linux_shards_and_the_one_windows_job(self) -> None:
+    def test_each_platform_has_one_job_per_shard_that_finishes_beside_a_failed_one_and_none_without_shards(self) -> None:
         self.assertEqual(["linux", "windows"], list(self.jobs))
-        linux, windows = self.jobs["linux"], self.jobs["windows"]
-        self.assertEqual("inputs.shards != '' && inputs.shards != '[]'", linux["if"])
-        self.assertEqual({"fail-fast": "false", "matrix": {"shard": "${{ fromJSON(inputs.shards) }}"}}, linux["strategy"])
-        self.assertEqual("shard ${{ matrix.shard.shard }}", linux["name"])
-        self.assertEqual("inputs.windows != ''", windows["if"])
-        self.assertNotIn("strategy", windows, "the Windows job has no shards")
-        self.assertNotIn("needs", linux)
-        self.assertNotIn("needs", windows)
-        self.assertEqual("${{ inputs.linux-timeout-minutes }}", linux.get("timeout-minutes"))
-        self.assertEqual("${{ inputs.windows-timeout-minutes }}", windows.get("timeout-minutes"))
+        for system, shards in (("linux", "shards"), ("windows", "windows")):
+            with self.subTest(system=system):
+                job = self.jobs[system]
+                self.assertEqual({"fail-fast": "false", "matrix": {"shard": f"${{{{ fromJSON(inputs.{shards}) }}}}"}}, job["strategy"])
+                self.assertEqual(f"{system} shard ${{{{ matrix.shard.shard }}}}", job["name"])
+                self.assertNotIn("needs", job)
+                self.assertEqual(f"${{{{ inputs.{system}-timeout-minutes }}}}", job.get("timeout-minutes"))
+                for value, runs in (("", False), ("[]", False), ('[{"shard":1}]', True)):
+                    self.assertEqual(runs, bool(expression_value(f"${{{{ {job['if']} }}}}", {"inputs": {shards: value}})), value)
 
     def test_the_runner_label_and_the_fetch_depth_of_each_job_come_from_the_suite_list(self) -> None:
         for name, job in self.jobs.items():
@@ -204,10 +203,10 @@ class RecordedJobTests(unittest.TestCase):
                     self.assertRegex(before["run"], rf"--tool['\"]?,? ['\"]?{tool}=")
                 self.assertNotIn("--tool", recorded["run"], "the second phase reads the options that the first wrote")
         self.assertEqual("${{ join(matrix.shard.setups, ' ') }}", self.jobs["linux"]["steps"][self.order("linux")["before"]]["env"]["SETUPS"])
-        self.assertIn("foreach ($setup in @($job.setups))", self.jobs["windows"]["steps"][self.order("windows")["before"]]["run"])
+        self.assertIn("foreach ($setup in @($shard.setups))", self.jobs["windows"]["steps"][self.order("windows")["before"]]["run"])
 
     def test_a_pinned_tool_is_installed_only_for_a_job_whose_setups_name_it_from_the_pins_of_this_revision_outside_the_recording(self) -> None:
-        named = {"linux": "contains(matrix.shard.pinned, 'gitleaks')", "windows": "contains(fromJSON(env.WINDOWS).pinned, 'gitleaks')"}
+        named = "contains(matrix.shard.pinned, 'gitleaks')"
         installer = {"linux": 'python3 "$HYGIENE/install_tools.py" --pins "$HYGIENE/pins.json" --destination "$RUNNER_TEMP/setups/gitleaks" --tool gitleaks',
                      "windows": 'python "$env:HYGIENE\\install_tools.py" --pins "$env:HYGIENE\\pins.json" '
                                 '--destination "$env:RUNNER_TEMP\\setups\\gitleaks" --tool gitleaks'}
@@ -217,10 +216,10 @@ class RecordedJobTests(unittest.TestCase):
                 order = self.order(job)
                 load = self.index(job, lambda step: step.get("uses") == "$/actions/repository-hygiene")
                 install = self.index(job, lambda step: "install_tools.py" in str(step.get("run", "")))
-                self.assertEqual({"id": "hygiene", "if": named[job], "uses": "$/actions/repository-hygiene", "with": {"include-node-version": "false"}},
+                self.assertEqual({"id": "hygiene", "if": named, "uses": "$/actions/repository-hygiene", "with": {"include-node-version": "false"}},
                                  steps[load])
                 self.assertEqual(load + 1, install)
-                self.assertEqual(named[job], steps[install]["if"], "a job installs the pinned tool only when one of its entry files states it")
+                self.assertEqual(named, steps[install]["if"], "a job installs the pinned tool only when one of its entry files states it")
                 self.assertEqual("${{ steps.hygiene.outputs.path }}", steps[install]["env"]["HYGIENE"])
                 self.assertIn(installer[job], steps[install]["run"], "the installer takes the asset of the job's own system and checks its sha256")
                 self.assertLess(order["dotnet"], load)
@@ -232,7 +231,7 @@ class RecordedJobTests(unittest.TestCase):
         self.assertEqual("${{ matrix.shard.pinned && join(matrix.shard.pinned, ' ') || '' }}", linux["env"]["PINNED"])
         self.assertIn('if [ "$pinned" = node ]; then directory="$(dirname "$(command -v node)")"; else directory="$RUNNER_TEMP/setups/$pinned"; fi',
                       linux["run"], "the pinned Node.js is the tool that the job's action installed")
-        self.assertIn("foreach ($pinned in @($job.pinned | Where-Object { $_ }))", windows["run"])
+        self.assertIn("foreach ($pinned in @($shard.pinned | Where-Object { $_ }))", windows["run"])
         self.assertIn("if ($pinned -eq 'node') { Split-Path -Parent (Get-Command node).Source }", windows["run"])
 
     def test_no_step_changes_the_job_s_environment_or_installs_into_the_system(self) -> None:
@@ -245,22 +244,20 @@ class RecordedJobTests(unittest.TestCase):
         for step in (linux, windows):
             self.assertEqual("start", step["id"])
             self.assertEqual("${{ inputs.full }}", step["env"]["FULL"])
-        self.assertEqual("shard-${{ matrix.shard.shard }}", linux["env"]["JOB"])
         self.assertIn('if [ "$FULL" = true ]; then set -- --full --job "$JOB"; else set --; fi', linux["run"])
         self.assertIn('python3 "$RECORDING/recording.py" start "$@"', linux["run"])
-        self.assertIn("if ($env:FULL -eq 'true') { $mode = @('--full', '--job', 'windows') }", windows["run"])
+        self.assertIn("if ($env:FULL -eq 'true') { $mode = @('--full', '--job', $env:JOB) }", windows["run"])
         self.assertIn('python "$env:RECORDING\\recording.py" start @mode', windows["run"])
 
-    def test_a_shard_runs_its_entry_files_two_at_a_time_each_traced_and_the_windows_job_one_after_another(self) -> None:
+    def test_a_linux_shard_runs_two_entry_files_at_a_time_and_a_windows_shard_one_each_traced(self) -> None:
         linux = self.jobs["linux"]["steps"][self.order("linux")["entries"]]["run"]
         self.assertIn("jq -c '.entries | to_entries[] | .value + {index: .key}' <<<\"$SHARD\" | xargs -d '\\n' -r -n 1 -P 2 bash -c 'run_entry \"$1\"' _", linux)
         self.assertIn('exec --entry "$entry" --suites "$SUITES" --suite "$suite" "${timeout_args[@]}" -- "${command[@]}" "$entry"', linux)
         windows = self.jobs["windows"]["steps"][self.order("windows")["entries"]]["run"]
-        self.assertIn("foreach ($item in $job.entries)", windows)
+        self.assertIn("foreach ($item in $shard.entries)", windows)
         self.assertIn("exec --entry $item.entry --suites $env:SUITES --suite $item.suite @timeoutArgs -- @command $item.entry", windows)
-        self.assertEqual({"SHARD": "${{ toJSON(matrix.shard) }}", "SUITES": "${{ inputs.suites }}"}, self.jobs["linux"]["env"])
-        self.assertEqual({"WINDOWS": "${{ inputs.windows }}", "SUITES": "${{ inputs.suites }}",
-                          "TOOLS": "${{ inputs.windows != '' && toJSON(fromJSON(inputs.windows).tools) || '{}' }}"}, self.jobs["windows"]["env"])
+        for job in JOBS:
+            self.assertEqual({"SHARD": "${{ toJSON(matrix.shard) }}", "SUITES": "${{ inputs.suites }}"}, self.jobs[job]["env"])
 
     def test_an_empty_shard_records_nothing_and_every_python_command_uses_the_cache_prefix(self) -> None:
         linux_steps = self.jobs["linux"]["steps"]
@@ -277,13 +274,35 @@ class RecordedJobTests(unittest.TestCase):
                         f"{job} step {step.get('name')!r} must set PYTHONPYCACHEPREFIX",
                     )
 
-    def test_the_windows_job_ensures_the_passed_list_exists_after_a_setup_failure(self) -> None:
+    def test_a_windows_shard_ensures_the_passed_list_exists_after_a_setup_failure(self) -> None:
         steps = self.jobs["windows"]["steps"]
         after = [step for step in steps[self.order("windows")["check"] + 1:] if "steps.check." in str(step.get("if", ""))]
         self.assertEqual(["List the entry files that passed", "keep", "Upload the entry files that passed"],
                          [step.get("id") or step["name"] for step in after])
         self.assertIn("passed.json", after[0]["run"])
         self.assertIn("Test-Path", after[0]["run"])
+
+    def test_no_two_shards_of_a_run_share_a_result_a_recording_or_additions(self) -> None:
+        artifacts, recordings = [], []
+        for full in (False, True):
+            for system in JOBS:
+                steps = self.jobs[system]["steps"]
+                for number in (1, 2):
+                    context = {"inputs": {"full": full}, "matrix": {"shard": {"shard": number}}}
+
+                    def named(text: str) -> str:
+                        return re.sub(r"\$\{\{.*?\}\}", lambda match: str(expression_value(match.group(0), context)), text)
+
+                    artifacts.append(named(steps[self.order(system)["check"]]["with"]["artifact-name"]))
+                    if full:
+                        recordings.append(named(steps[self.order(system)["start"]]["env"]["JOB"]))
+                    else:
+                        artifacts.append(named(steps[-1]["with"]["name"]))
+        self.assertEqual(sorted(set(artifacts)), sorted(artifacts))
+        self.assertEqual([f"{mode}-{system}-shard-{number}" for mode in ("full-recording", "recording-additions", "suite-results")
+                          for system in ("linux", "windows") for number in (1, 2)], sorted(artifacts))
+        self.assertEqual(["linux-shard-1", "linux-shard-2", "windows-shard-1", "windows-shard-2"], recordings,
+                         "the full recording's close expects these names")
 
     def test_the_step_that_runs_the_entry_files_sets_no_variable_for_them(self) -> None:
         # The entry files get the job's environment before its setups; a variable of this step reaches only exec.
@@ -297,17 +316,11 @@ class RecordedJobTests(unittest.TestCase):
                 if "recording.py" in text:
                     self.assertEqual(text.count("recording.py"), text.count(forms["command"]), f"{job}: {step.get('name')}")
 
-    def test_check_runs_after_the_entry_files_with_a_unique_artifact_of_the_mode_unless_the_run_was_cancelled(self) -> None:
-        names = []
+    def test_check_runs_after_the_entry_files_unless_the_run_was_cancelled(self) -> None:
         for job in JOBS:
             step = self.jobs[job]["steps"][self.order(job)["check"]]
             self.assertEqual("${{ !cancelled() && steps.start.outcome == 'success' }}", step["if"])
             self.assertEqual("${{ inputs.suites }}", step["with"]["suites"])
-            names.append(step["with"]["artifact-name"])
-        mode = "${{ inputs.full && 'full-recording' || 'recording-additions' }}"
-        self.assertEqual([f"{mode}-shard-${{{{ matrix.shard.shard }}}}", f"{mode}-windows"], names)
-        for full, name in ((True, "full-recording"), (False, "recording-additions")):
-            self.assertEqual(name, expression_value(mode, {"inputs": {"full": full}}))
 
     def test_the_first_shard_runs_the_python_language_step_after_check_outside_the_recording_and_never_in_the_full_recording(self) -> None:
         steps = self.jobs["linux"]["steps"]
@@ -320,8 +333,9 @@ class RecordedJobTests(unittest.TestCase):
         self.assertNotIn("python-language-step", str(self.jobs["windows"]["steps"]))
 
     def test_a_pull_request_run_uploads_the_entry_files_that_passed_and_the_full_recording_none(self) -> None:
-        for job, artifact in (("linux", "suite-results-shard-${{ matrix.shard.shard }}"), ("windows", "suite-results-windows")):
+        for job in JOBS:
             with self.subTest(job=job):
+                artifact = f"suite-results-{job}-shard-${{{{ matrix.shard.shard }}}}"
                 steps = self.jobs[job]["steps"]
                 after = [step for step in steps[self.order(job)["check"] + 1:] if "steps.check." in str(step.get("if", ""))]
                 self.assertEqual(["keep", "Upload the entry files that passed"], [step.get("id") or step["name"] for step in after][-2:])
@@ -365,7 +379,7 @@ class UnrecordedInputRolesTests(unittest.TestCase):
         self.assertEqual(["linux", "windows"], [name for name, job in jobs.items() if self.unrecorded.is_suite_job(job)])
         for name in ("linux", "windows"):
             with self.subTest(job=name):
-                self.assertEqual(self.units, self.unrecorded.job_units(jobs[name], self.units), "the jobs read the shards and the Windows job as inputs")
+                self.assertEqual(self.units, self.unrecorded.job_units(jobs[name], self.units), "the jobs read their shards as inputs")
 
     def test_each_step_belongs_to_the_job_to_a_tool_to_the_language_step_or_to_the_results(self) -> None:
         for name in ("linux", "windows"):
@@ -458,7 +472,7 @@ class PipelinePartTests(unittest.TestCase):
         self.assertTrue(job["if"].startswith("${{ !cancelled() && "), job["if"])
         condition = job["if"].replace("!cancelled() && ", "", 1)
         for plan in ("written", ""):
-            for shards, windows, runs in (("", "", False), ("[]", "", False), ('[{"shard":1}]', "", True), ("", '{"entries":[]}', True), ("[]", "x", True)):
+            for shards, windows, runs in (("", "", False), ("[]", "", False), ('[{"shard":1}]', "", True), ("[]", "[]", False), ("[]", '[{"shard":1}]', True)):
                 with self.subTest(plan=plan, shards=shards, windows=windows):
                     context = {"needs": {"plan": {"result": "failure", "outputs": {"plan": plan, "shards": shards, "windows": windows}}}}
                     self.assertEqual(runs and bool(plan), bool(expression_value(condition, context)))

@@ -227,9 +227,7 @@ class UnrecordedFixture(unittest.TestCase):
                                          "--json-output", str(output)])
         self.assertEqual(code, 0, printed.getvalue())
         values = dict(line.split("=", 1) for line in output.read_text(encoding="utf-8").splitlines())
-        entries = {item["entry"] for shard in json.loads(values["shards"]) for item in shard["entries"]}
-        if values["windows"]:
-            entries |= {item["entry"] for item in json.loads(values["windows"])["entries"]}
+        entries = {item["entry"] for name in ("shards", "windows") for shard in json.loads(values[name]) for item in shard["entries"]}
         return entries, json.loads(values["language-steps"]), printed.getvalue()
 
     def assertRuns(self, head: str, expected: set[str], language: str | None = None, base: str | None = None) -> str:

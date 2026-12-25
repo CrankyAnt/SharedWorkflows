@@ -1743,8 +1743,8 @@ def suite_selection_followups(needs: dict, selection_job: str = SUITE_SELECTION_
     shards, shards_ok = decode_json_output(outputs, "shards", list)
     units, units_ok = decode_json_output(outputs, "units", dict)
     reused, reused_ok = decode_json_output(outputs, "reused", dict)
-    windows = outputs.get("windows", "")
-    if not (shards_ok and units_ok and reused_ok and isinstance(windows, str)):
+    windows, windows_ok = decode_json_output(outputs, "windows", list)
+    if not (shards_ok and windows_ok and units_ok and reused_ok):
         return [], [f"`{selection_job}` gave invalid selection output"]
     jobs_planned = bool(shards) or bool(windows) or bool(units)
     if not jobs_planned and "shards" not in outputs and "windows" not in outputs:
@@ -1753,12 +1753,9 @@ def suite_selection_followups(needs: dict, selection_job: str = SUITE_SELECTION_
         return [], []
     reasons: list[str] = []
     if jobs_planned:
-        parts = []
-        if shards:
-            parts.append(f"{len(shards)} Linux shard{'' if len(shards) == 1 else 's'}")  # type: ignore[arg-type]
-        if windows:
-            parts.append("Windows")
-        reason = " and ".join(parts) if parts else "selected units"
+        parts = [f"{len(planned)} {system} shard{'' if len(planned) == 1 else 's'}"  # type: ignore[arg-type]
+                 for system, planned in (("Linux", shards), ("Windows", windows)) if planned]
+        reason = " and ".join(parts) or "selected units"
         if reused:
             count = len(reused)  # type: ignore[arg-type]
             reason += f"; {count} passed unit{'' if count == 1 else 's'} taken over"

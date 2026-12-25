@@ -747,7 +747,7 @@ jobs:
   # same jobs, so their steps stand once.
   suite-selection-jobs:
     needs: plan
-    if: ${{ !cancelled() && needs.plan.outputs.plan != '' && ((needs.plan.outputs.shards != '' && needs.plan.outputs.shards != '[]') || needs.plan.outputs.windows != '') }}
+    if: ${{ !cancelled() && needs.plan.outputs.plan != '' && ((needs.plan.outputs.shards != '' && needs.plan.outputs.shards != '[]') || (needs.plan.outputs.windows != '' && needs.plan.outputs.windows != '[]')) }}
     permissions:
       contents: read
     uses: $/.github/workflows/suite-jobs.yml

@@ -40,13 +40,13 @@ Without `root`, the step checks the repository root.
 
 ## How the pipeline runs it
 
-A repository that runs the suite selection as the part `suite-selection` of the pipeline installs no step: it names `python` under `language-steps` of that part in `.github/ci-config.yml`. The suite selection selects the step when a changed file is a Python file or Python configuration, and gives one shard without entry files when only the step is selected. Shard 1 of the shared suite jobs runs it after the step that checks the recording and outside the suite recording, so its reads join no suite's path list. The parts `python-verify` and `python-test` of the pipeline run the step on each project they check.
+A repository that runs the suite selection as the part `suite-selection` of the pipeline installs no step: it names `python` under `language-steps` of that part in `.github/ci-config.yml`. The suite selection selects the step when a changed file is a Python file or Python configuration, and gives one shard without entry files when only the step is selected. Linux shard 1 of the shared suite jobs runs it after the step that checks the recording and outside the suite recording, so its reads join no suite's path list. The parts `python-verify` and `python-test` of the pipeline run the step on each project they check.
 
 Outside the pipeline, a job that already installs Python calls the step of [python-language-step.yml](python-language-step.yml).
 
 ## Where it runs
 
-The step runs on the job's runner, Linux or Windows, in a job that has Python installed. In the pipeline, that is shard 1 of the suite jobs or the job of `python-verify` or `python-test`, and `ci / verdict` reports its result. The step adds no check to the default-branch ruleset: its result is part of that job.
+The step runs on the job's runner, Linux or Windows, in a job that has Python installed. In the pipeline, that is Linux shard 1 of the suite jobs or the job of `python-verify` or `python-test`, and `ci / verdict` reports its result. The step adds no check to the default-branch ruleset: its result is part of that job.
 
 ## When a repository adopted it earlier
 

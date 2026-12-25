@@ -40,7 +40,7 @@ DIGESTS = {"platform:linux": "b" * 64}
 
 
 def clean(suite: str, entry: str, paths: list[str]) -> dict:
-    return {"suite": suite, "entry": entry, "job": "shard-1", "exit_code": 0, "skipped": 0, "seconds": 1.0, "additions": False,
+    return {"suite": suite, "entry": entry, "job": "linux-shard-1", "exit_code": 0, "skipped": 0, "seconds": 1.0, "additions": False,
             "reads": {"paths": paths, "existence_reads": [], "directory_memberships": []}}
 
 
@@ -81,7 +81,7 @@ class ClosingRunTests(unittest.TestCase):
         self.b = self.git(seed, "rev-parse", "HEAD")
         self.git(seed, "push", "-q", "origin", "main")
         self.runner_temp = self.base / "temp"
-        self.downloaded({"full-recording-shard-1": RESULTS})
+        self.downloaded({"full-recording-linux-shard-1": RESULTS})
         self.summary = self.base / "summary.md"
 
     def downloaded(self, documents: dict[str, dict]) -> None:
@@ -217,9 +217,9 @@ class ClosingRunTests(unittest.TestCase):
 
     def test_the_results_of_several_artifacts_are_each_applied(self) -> None:
         # Two results, each in the folder of its artifact: the shard's holds the suite per-entry, the other's whole.
-        shard2_entry = {**RESULTS["entries"][2], "job": "shard-2"}
-        self.downloaded({"full-recording-shard-1": {**RESULTS, "entries": RESULTS["entries"][:2]},
-                         "full-recording-shard-2": {**RESULTS, "entries": [shard2_entry]}})
+        shard2_entry = {**RESULTS["entries"][2], "job": "linux-shard-2"}
+        self.downloaded({"full-recording-linux-shard-1": {**RESULTS, "entries": RESULTS["entries"][:2]},
+                         "full-recording-linux-shard-2": {**RESULTS, "entries": [shard2_entry]}})
         work = self.checkout(self.a)
         shards = json.dumps([{"shard": 1, "entries": [{"suite": "per-entry", "entry": "tests/one.py"}]},
                              {"shard": 2, "entries": [{"suite": "whole", "entry": "tests/w.py"}]}])
@@ -234,8 +234,8 @@ class ClosingRunTests(unittest.TestCase):
         ran = self.start_step(APPLY_STEP, work, shards=shards)
         self.assertNotEqual(0, ran.returncode)
         self.assertIn("::error::", ran.stdout)
-        self.assertIn("shard-2", ran.stdout + ran.stderr)
-        self.assertIn("shard-2", self.summary.read_text(encoding="utf-8"))
+        self.assertIn("linux-shard-2", ran.stdout + ran.stderr)
+        self.assertIn("linux-shard-2", self.summary.read_text(encoding="utf-8"))
         self.assertEqual("", self.git(work, "status", "--porcelain"))
 
     def test_a_download_folder_without_a_result_fails_visibly_and_changes_nothing(self) -> None:

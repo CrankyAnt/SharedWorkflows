@@ -103,7 +103,9 @@ VERDICT_CONCLUSIONS = frozenset({"success", "failure"})
 MANUAL_EVENTS = frozenset({"workflow_dispatch"})
 ENTRY_FILE_STEP = "Run the shard's entry files under the recording, two at a time"
 PYTHON_LANGUAGE_STEP = "Run the Python language step outside the recording"
-SHARD_JOB_PATTERN = re.compile(r"^shard (\d+)$")
+# Older runs named a Linux shard job ``shard <n>`` and had one Windows job, ``windows``.
+LINUX_SHARD_JOB_PATTERN = re.compile(r"(?:linux )?shard (\d+)")
+WINDOWS_SHARD_JOB_PATTERN = re.compile(r"windows(?: shard \d+)?")
 PR_PLAN_JOB_PATTERN = re.compile(r"plan \(PR #[0-9]+\)")
 EDIT_PLAN_JOB = "plan (edited pull request)"
 TESTED_REF_STEP = "Record the checked-out commit and tree"
@@ -440,7 +442,7 @@ def fixed_cost_of_run(
         if short == "suite-selection-results":
             results_job = job
             continue
-        match = SHARD_JOB_PATTERN.fullmatch(short)
+        match = LINUX_SHARD_JOB_PATTERN.fullmatch(short)
         if match:
             shard_jobs.append((int(match.group(1)), moment(completed_raw), job))
         else:
@@ -464,7 +466,7 @@ def fixed_cost_of_run(
             results_end = candidate
 
     for short, other_end in competing:
-        if short == "windows":
+        if WINDOWS_SHARD_JOB_PATTERN.fullmatch(short):
             if other_end > shard_end:
                 return FixedCostOutcome.NON_SHARD, None
         elif other_end > (results_end or shard_end):

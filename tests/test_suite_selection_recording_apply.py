@@ -632,7 +632,7 @@ class KeptListTests(unittest.TestCase):
 
     def selection(self, fixture: RecordingFixture, suites: dict, entries: dict):
         """The output of select --json-output for the change since the recorded commit."""
-        return self.write(fixture, "selection.txt", f"suites={json.dumps(suites)}\nentries={json.dumps(entries)}\nshards=[]\nwindows=\n")
+        return self.write(fixture, "selection.txt", f"suites={json.dumps(suites)}\nentries={json.dumps(entries)}\nshards=[]\nwindows=[]\n")
 
     def test_a_selected_entry_file_that_ran_clean_keeps_its_stored_reads_beside_the_recorded_ones(self) -> None:
         fixture = self.fixture()

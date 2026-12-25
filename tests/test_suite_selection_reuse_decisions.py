@@ -132,7 +132,7 @@ class ReuseTests(FixtureRepository):
         outputs = self.select_head(later)
         self.assertEqual(json.loads(outputs["suites"]), {name: "skip" for name in ("pr-only", "both", "main-only", "per-entry", "windows")})
         self.assertEqual(sorted(json.loads(outputs["reused"]).values()), [9001] * 4)
-        self.assertEqual((outputs["shards"], outputs["windows"], json.loads(outputs["units"])), ("[]", "", {}))
+        self.assertEqual((outputs["shards"], outputs["windows"], json.loads(outputs["units"])), ("[]", "[]", {}))
         _, printed, _ = self.select("--base", self.base, "--head", later, "--compare", "merge-base", "--results", str(self.record), *self.LABELS)
         self.assertIn("pr-only: skip (reuses the passed result of run 9001)", printed)
 
@@ -163,7 +163,7 @@ class ReuseTests(FixtureRepository):
         self.assertTrue(self.store(outputs, self.ALL + [("per-entry", "tests/test_two.py")], 9001))
         later = self.head({"README.md": "a change no suite reads\n"})
         same = select_pinned(later, "24.9.0")
-        self.assertEqual((same["shards"], same["windows"]), ("[]", ""), "the same pin reuses every passed result")
+        self.assertEqual((same["shards"], same["windows"]), ("[]", "[]"), "the same pin reuses every passed result")
         moved = select_pinned(later, "24.10.0")
         self.assertEqual([unit["entries"] for unit in json.loads(moved["units"]).values()], [["tests/test_two.py"]],
                          "only the entry file that states node runs again")

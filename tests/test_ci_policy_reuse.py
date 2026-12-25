@@ -301,10 +301,10 @@ class SuiteJobTests(unittest.TestCase):
 
     def test_each_job_that_runs_units_uploads_its_passed_entry_files_after_its_check_without_those_with_additions(self) -> None:
         for job, name, keep, expected_env in (
-                ("linux", "suite-results-shard-${{ matrix.shard.shard }}",
+                ("linux", "suite-results-linux-shard-${{ matrix.shard.shard }}",
                  'PYTHONPYCACHEPREFIX="$RUNNER_TEMP/repo-pycache" python3 "$RECORDING/recording.py" keep --additions "$ADDITIONS" "$RUNNER_TEMP/suite-results/passed.json"',
                  {"RECORDING": "${{ steps.recording.outputs.path }}", "ADDITIONS": "${{ steps.check.outputs.additions }}"}),
-                ("windows", "suite-results-windows",
+                ("windows", "suite-results-windows-shard-${{ matrix.shard.shard }}",
                  'python "$env:RECORDING\\recording.py" keep --additions "$env:ADDITIONS" "$env:RUNNER_TEMP\\suite-results\\passed.json"\n'
                  "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }",
                  {"RECORDING": "${{ steps.recording.outputs.path }}", "ADDITIONS": "${{ steps.check.outputs.additions }}",
