@@ -28,6 +28,7 @@ URL = "https://github.com/CrankyAnt/Fixture/pull/7"
 HEAD = "a" * 40
 MERGED = "b" * 40
 BRANCH = "dependabot/npm_and_yarn/lodash-1.0.1"
+MANUAL_DISPATCH = f"gh api --method POST repos/{REPOSITORY}/dispatches -f event_type=dependabot-merged -f client_payload[sha]={MERGED}"
 REQUIRED_CHECKS = [{"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "ci / verdict"}], "strict_required_status_checks_policy": False}}]
 SIGNED_OFF = "\n\nSigned-off-by: dependabot[bot] <support@github.com>"
 UPDATER = "crankyant-publication-checks[bot]"
@@ -335,13 +336,14 @@ def refused(status: int, text: str) -> auto_merge.GitHubError:
 class FakeGitHub:
     """One repository's API state with canned responses; every call is recorded, and a name in ``failures`` raises
     ``GitHubError`` when called. A successful merge marks the pull request merged; ``merge_errors`` are raised by the
-    merge requests in turn before any merge succeeds."""
+    merge requests in turn before any merge succeeds. ``runs`` are the dispatch runs, each with the second from which
+    GitHub lists it on the clock that ``sleep`` advances."""
 
     def __init__(self, *, pull_request: dict | None = None, commits: list[dict] | None = None, rules: list[dict] | None = None,
                  failures: tuple[str, ...] = (), merge_errors: list[auto_merge.GitHubError] | None = None, listed: list[dict] | None = None,
                  files: dict[str, list[str]] | None = None, dispatch_errors: list[auto_merge.GitHubError] | None = None,
-                 dispatch_runs_sequence: list[list[dict]] | None = None,
-                 dispatch_runs_error: auto_merge.GitHubError | None = None, changes: dict[str, list[dict]] | None = None) -> None:
+                 runs: list[tuple[float, dict]] | None = None,
+                 listing_errors: list[auto_merge.GitHubError] | None = None, changes: dict[str, list[dict]] | None = None) -> None:
         self.pull = pull() if pull_request is None else pull_request
         self.listed = [self.pull] if listed is None else listed
         self.commit_list = [commit()] if commits is None else commits
@@ -351,9 +353,10 @@ class FakeGitHub:
         self.failures = failures
         self.merge_errors = list(merge_errors or [])
         self.dispatch_errors = list(dispatch_errors or [])
-        self.dispatch_runs_sequence = list(dispatch_runs_sequence) if dispatch_runs_sequence is not None else None
-        self.dispatch_runs_error = dispatch_runs_error
-        self.dispatched_shas: list[str] = []
+        self.runs = [(0.0, {"display_title": f"dependabot-merged {MERGED}", "head_sha": MERGED})] if runs is None else runs
+        self.listing_errors = list(listing_errors or [])
+        self.clock = 0.0
+        self.dispatched_at: list[float] = []
         self.calls: list[tuple] = []
 
     def _record(self, *call: object) -> None:
@@ -398,18 +401,19 @@ class FakeGitHub:
         return {"sha": MERGED, "merged": True, "message": "Pull Request successfully merged"}
 
     def dispatch(self, repository: str, event_type: str, sha: str) -> None:
+        self.dispatched_at.append(self.clock)
         self._record("dispatch", repository, event_type, sha)
         if self.dispatch_errors:
             raise self.dispatch_errors.pop(0)
-        self.dispatched_shas.append(sha)
 
-    def dispatch_runs(self, repository: str, sha: str) -> list[dict]:
-        self._record("dispatch_runs", repository, sha)
-        if self.dispatch_runs_error is not None:
-            raise self.dispatch_runs_error
-        if self.dispatch_runs_sequence is not None:
-            return self.dispatch_runs_sequence.pop(0) if self.dispatch_runs_sequence else []
-        return [{"id": 1, "head_sha": sha}] if sha in self.dispatched_shas else []
+    def dispatch_runs(self, repository: str) -> list[dict]:
+        self._record("dispatch_runs", repository)
+        if self.listing_errors:
+            raise self.listing_errors.pop(0)
+        return [run for second, run in self.runs if second <= self.clock]
+
+    def sleep(self, seconds: float) -> None:
+        self.clock += seconds
 
 
 def mutations(github: FakeGitHub) -> list[tuple]:
@@ -464,7 +468,7 @@ class WorkflowRunTests(unittest.TestCase):
             ("branch_rules", REPOSITORY, "main"),
             ("merge", REPOSITORY, 7, HEAD, "squash"),
             ("dispatch", REPOSITORY, "dependabot-merged", MERGED),
-            ("dispatch_runs", REPOSITORY, MERGED),
+            ("dispatch_runs", REPOSITORY),
         ], github.calls)
 
     def test_a_numeric_pin_or_range_with_or_without_extras_qualifies_from_the_first_commit(self) -> None:
@@ -623,7 +627,7 @@ class WorkflowRunTests(unittest.TestCase):
         second_merge = github.calls.index(merge, first_merge + 1)
         self.assertIn(("pull_request", REPOSITORY, 7), github.calls[first_merge + 1:second_merge])
         self.assertIn(("branch_rules", REPOSITORY, "main"), github.calls[first_merge + 1:second_merge])
-        self.assertEqual(("dispatch_runs", REPOSITORY, MERGED), github.calls[-1])
+        self.assertEqual(("dispatch_runs", REPOSITORY), github.calls[-1])
 
     def test_three_base_move_refusals_fail_without_dispatch(self) -> None:
         github = FakeGitHub(merge_errors=[refused(405, BASE_MOVED)] * 3)
@@ -749,7 +753,7 @@ class WorkflowRunTests(unittest.TestCase):
                                   'the merge request failed: gh: Repository rule violations found (HTTP 405) {"message": "Repository rule violations found"'),
                                  (FakeGitHub(merge_errors=[refused(403, "Resource not accessible by integration")]),
                                   'the merge request failed: gh: Resource not accessible by integration (HTTP 403) {"message": "Resource not accessible by integration", "status": "403"}'),
-                                 (FakeGitHub(failures=("dispatch",)), f"merged `aaaaaaa` with the squash method as `{MERGED}`, but the `dependabot-merged` dispatch failed: dispatch failed: HTTP 500")):
+                                 (FakeGitHub(failures=("dispatch",), runs=[]), f"merged `aaaaaaa` with the squash method as `{MERGED}`, but the `dependabot-merged` dispatch failed: dispatch failed: HTTP 500")):
             with self.subTest(fragment=fragment):
                 with mock.patch.object(auto_merge.time, "sleep"):
                     result = merge_run(github)
@@ -816,40 +820,45 @@ class WorkflowRunTests(unittest.TestCase):
         self.assertEqual(1, result.exit_code)
         self.assertIn("the open pull requests could not be read", result.summary)
 
-    def test_a_transient_dispatch_failure_is_retried_and_confirmed(self) -> None:
-        github = FakeGitHub(dispatch_errors=[refused(502, "Bad Gateway")])
-        with mock.patch.object(auto_merge.time, "sleep"):
-            result = merge_run(github)
-        self.assertEqual(0, result.exit_code, result.summary)
-        self.assertEqual(2, sum(1 for call in mutations(github) if call[0] == "dispatch"))
-        self.assertIn(f"confirmed a `repository_dispatch` run for `{MERGED}`", result.summary)
+    def test_a_dispatch_is_confirmed_by_the_run_that_names_its_commit_and_repeated_only_after_a_minute_without_one(self) -> None:
+        def run(title: str, head: str, second: float = 0) -> tuple[float, dict]:
+            return second, {"display_title": title, "head_sha": head}
 
-    def test_a_dispatch_whose_run_did_not_start_is_dispatched_again_and_permanent_failure_states_the_manual_remedy(self) -> None:
-        github = FakeGitHub(dispatch_runs_sequence=[[], [], [], [{"id": 99, "head_sha": MERGED}]])
-        with mock.patch.object(auto_merge.time, "sleep"):
-            result = merge_run(github)
-        self.assertEqual(0, result.exit_code, result.summary)
-        self.assertEqual(2, sum(1 for call in mutations(github) if call[0] == "dispatch"))
+        named, other = f"dependabot-merged {MERGED}", f"dependabot-merged {HEAD}"
+        unavailable = refused(502, "Bad Gateway")
+        for case, github, code, dispatches in (
+            ("the run names the commit", FakeGitHub(runs=[run(named, MERGED)]), 0, 1),
+            ("the run started on a newer tip", FakeGitHub(runs=[run(named, HEAD)]), 0, 1),
+            ("GitHub lists the run late", FakeGitHub(runs=[run(named, MERGED, 45)]), 0, 1),
+            ("a run for another commit has the landed commit as its head", FakeGitHub(runs=[run(other, MERGED)]), 1, 3),
+            ("the run of another commit comes before the own run", FakeGitHub(runs=[run(other, MERGED), run(named, MERGED, 45)]), 0, 1),
+            ("only the second dispatch starts a run", FakeGitHub(runs=[run(named, MERGED, 65)]), 0, 2),
+            ("no run starts", FakeGitHub(runs=[]), 1, 3),
+            ("the previous caller names no commit", FakeGitHub(runs=[run("dependabot-merged", MERGED, 45)]), 0, 1),
+            ("the previous caller ran on another head", FakeGitHub(runs=[run("dependabot-merged", HEAD)]), 1, 3),
+            ("a dispatch that reported a failure started a run", FakeGitHub(dispatch_errors=[unavailable], runs=[run(named, MERGED, 45)]), 0, 1),
+            ("a dispatch that reported a failure started none", FakeGitHub(dispatch_errors=[unavailable], runs=[run(named, MERGED, 65)]), 0, 2),
+            ("every dispatch fails", FakeGitHub(dispatch_errors=[unavailable] * 3, runs=[]), 1, 3),
+            ("a dispatch is refused", FakeGitHub(dispatch_errors=[refused(403, "Resource not accessible")]), 1, 1),
+            ("one listing fails", FakeGitHub(listing_errors=[unavailable], runs=[run(named, MERGED)]), 0, 1),
+            ("no listing can be read", FakeGitHub(listing_errors=[unavailable] * 100), 1, 1),
+        ):
+            with self.subTest(case=case), mock.patch.object(auto_merge.time, "sleep", github.sleep):
+                result = merge_run(github)
+                self.assertEqual(code, result.exit_code, result.summary)
+                self.assertEqual(dispatches, len(github.dispatched_at))
+                for earlier, later in zip(github.dispatched_at, github.dispatched_at[1:]):
+                    self.assertTrue(55 <= later - earlier <= 70, github.dispatched_at)
+                self.assertEqual(code == 1, MANUAL_DISPATCH in result.summary, result.summary)
 
-        github = FakeGitHub(dispatch_runs_sequence=[])
-        with mock.patch.object(auto_merge.time, "sleep"):
-            result = merge_run(github)
-        self.assertEqual(1, result.exit_code, result.summary)
-        self.assertIn(f"gh api --method POST repos/{REPOSITORY}/dispatches -f event_type=dependabot-merged -f client_payload[sha]={MERGED}", result.summary)
-
-        github = FakeGitHub(dispatch_errors=[refused(403, "Resource not accessible")])
-        with mock.patch.object(auto_merge.time, "sleep"):
-            result = merge_run(github)
-        self.assertEqual(1, result.exit_code, result.summary)
-        self.assertEqual(1, sum(1 for call in mutations(github) if call[0] == "dispatch"), "permanent 403 is not retried")
-        self.assertIn(f"gh api --method POST repos/{REPOSITORY}/dispatches -f event_type=dependabot-merged -f client_payload[sha]={MERGED}", result.summary)
-
-    def test_a_refused_run_lookup_after_a_succeeded_merge_and_dispatch_reports_unconfirmed_start_without_failing(self) -> None:
-        github = FakeGitHub(dispatch_runs_error=refused(403, "Resource not accessible by integration"))
-        result = merge_run(github)
-        self.assertEqual(0, result.exit_code, result.summary)
-        self.assertIn("start was not confirmed", result.summary)
-        self.assertIn(f"gh api --method POST repos/{REPOSITORY}/dispatches -f event_type=dependabot-merged -f client_payload[sha]={MERGED}", result.summary)
+    def test_a_refused_run_lookup_reports_an_unconfirmed_start_and_fails_only_when_the_dispatch_failed_too(self) -> None:
+        for dispatch_errors, code in (([], 0), ([refused(502, "Bad Gateway")], 1)):
+            with self.subTest(code=code):
+                github = FakeGitHub(dispatch_errors=dispatch_errors, listing_errors=[refused(403, "Resource not accessible by integration")])
+                result = merge_run(github)
+                self.assertEqual(code, result.exit_code, result.summary)
+                self.assertEqual(1, len(github.dispatched_at))
+                self.assertIn(MANUAL_DISPATCH, result.summary)
 
 
 ENABLED = {"merge_method": "squash"}
@@ -954,7 +963,7 @@ class CommandLineTests(unittest.TestCase):
             f"repos/{REPOSITORY}/rules/branches/main": '[]',
             f"repos/{REPOSITORY}/rules/branches/release%2Fv1%202": "[]",
             f"repos/{REPOSITORY}/pulls/7/merge": f'{{"sha": "{MERGED}", "merged": true}}',
-            f"repos/{REPOSITORY}/actions/runs": f'{{"workflow_runs": [{{"id": 1, "head_sha": "{MERGED}"}}]}}',
+            f"repos/{REPOSITORY}/actions/workflows/ci.yml/runs": f'{{"workflow_runs": [{{"id": 1, "head_sha": "{MERGED}"}}]}}',
             f"repos/{REPOSITORY}/commits/{HEAD}": '[{"files": [{"filename": "tests/suites.json"}, {"filename": "b/new.dll", "previous_filename": "b/old.dll"}]}, '
                                                   '{"files": [{"filename": "b/x.dll"}]}]',
         }
@@ -977,7 +986,7 @@ class CommandLineTests(unittest.TestCase):
             client.disable_auto_merge("u")
             self.assertEqual(MERGED, client.merge(REPOSITORY, 7, HEAD, "squash")["sha"])
             client.dispatch(REPOSITORY, "dependabot-merged", MERGED)
-            self.assertEqual([{"id": 1, "head_sha": MERGED}], client.dispatch_runs(REPOSITORY, MERGED))
+            self.assertEqual([{"id": 1, "head_sha": MERGED}], client.dispatch_runs(REPOSITORY))
         self.assertEqual([
             ["gh-fixture", "api", f"repos/{REPOSITORY}/pulls/7"],
             ["gh-fixture", "api", "--method", "GET", f"repos/{REPOSITORY}/pulls", "-f", "state=open", "-f", f"head=CrankyAnt:{BRANCH}"],
@@ -988,7 +997,7 @@ class CommandLineTests(unittest.TestCase):
             ["gh-fixture", "pr", "merge", "--disable-auto", "u"],
             ["gh-fixture", "api", "--method", "PUT", f"repos/{REPOSITORY}/pulls/7/merge", "-f", "merge_method=squash", "-f", f"sha={HEAD}"],
             ["gh-fixture", "api", "--method", "POST", f"repos/{REPOSITORY}/dispatches", "-f", "event_type=dependabot-merged", "-f", f"client_payload[sha]={MERGED}"],
-            ["gh-fixture", "api", "--method", "GET", f"repos/{REPOSITORY}/actions/runs", "-f", "event=repository_dispatch", "-f", f"head_sha={MERGED}"],
+            ["gh-fixture", "api", "--method", "GET", f"repos/{REPOSITORY}/actions/workflows/ci.yml/runs", "-f", "event=repository_dispatch"],
         ], issued)
 
     def test_a_failed_gh_call_carries_the_http_status_and_the_response(self) -> None:

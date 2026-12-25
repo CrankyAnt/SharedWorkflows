@@ -1,5 +1,6 @@
 # Fixed caller: Shared Workflows keeps this file equal to its template; change the template, not this file.
 name: CI
+run-name: ${{ github.event_name == 'repository_dispatch' && 'dependabot-merged ' || '' }}${{ github.event.client_payload.sha }}
 
 on:
   pull_request:

@@ -163,6 +163,20 @@ class TemplateTests(unittest.TestCase):
                     self.assertNotEqual(evaluate(group_expr, run_a), evaluate(group_expr, pr12_a))
                     self.assertFalse(expression_value(cancel_expr, run_a), f"{event} is never cancelled")
 
+    def test_both_fixed_pipeline_callers_name_the_dispatched_commit_in_the_run_title_and_leave_other_titles_to_github(self) -> None:
+        commit = "b" * 40
+        for path in (REPOSITORY_ROOT / KIT / "ci.yml", REPOSITORY_ROOT / ".github" / "workflows" / "ci.yml"):
+            _, caller = read_workflow(path)
+            for event, payload, expected in (
+                ("repository_dispatch", {"client_payload": {"sha": commit}}, f"dependabot-merged {commit}"),
+                ("push", {"after": commit}, ""),
+                ("pull_request", {"pull_request": {"number": 12}}, ""),
+            ):
+                with self.subTest(caller=path, event=event):
+                    context = {"github": {"event_name": event, "event": payload}}
+                    title = re.sub(r"\$\{\{\s*(.+?)\s*\}\}", lambda match: str(expression_value(match[1], context) or ""), str(caller["run-name"]))
+                    self.assertEqual(expected, title, "GitHub gives a run with an empty run-name its own title")
+
     def test_the_write_caller_runs_on_the_automation_events_and_only_on_opened_issues(self) -> None:
         text, caller = read_workflow(REPOSITORY_ROOT / KIT / "automation.yml")
         self.assertEqual({"workflows": "[CI]", "types": "[completed]"}, caller["on"]["workflow_run"])

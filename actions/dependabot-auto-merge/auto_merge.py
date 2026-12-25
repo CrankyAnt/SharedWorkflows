@@ -27,7 +27,8 @@ requests a squash merge bound to the head commit that the decision read. A merge
 pending or failed, because the head moved, because the pull request is a draft or has conflicts, or because it is
 already merged ends the run successfully. A base-moved refusal allows up to three total attempts, with a fresh
 decision on the same head and base branch before each retry. After a merge it made itself, it sends one ``repository_dispatch`` event of
-type ``dependabot-merged`` with the merged commit and confirms that a run for that commit started. With
+type ``dependabot-merged`` with the merged commit and confirms that a run whose title names that commit started; it
+sends the event again only after about 60 seconds without one. With
 ``--disable-auto-merge``, it also disables any auto-merge that a pull request still has before attempting the merge.
 """
 
@@ -57,8 +58,8 @@ BASE_MOVED_MESSAGE = "Base branch was modified. Review and try the merge again."
 MERGE_ATTEMPTS = 3
 MERGE_DELAY_SECONDS = 2.0
 DISPATCH_ATTEMPTS = 3
-DISPATCH_POLLS = 3
-DISPATCH_DELAY_SECONDS = 2.0
+DISPATCH_POLLS = 13  # with the pause between them, 60 seconds per dispatch, because GitHub lists a new run late
+DISPATCH_POLL_SECONDS = 5.0
 
 
 class Outcome(StrEnum):
@@ -589,9 +590,9 @@ class GitHub:
     def dispatch(self, repository: str, event_type: str, sha: str) -> None:
         self._run("api", "--method", "POST", f"repos/{repository}/dispatches", "-f", f"event_type={event_type}", "-f", f"client_payload[sha]={sha}")
 
-    def dispatch_runs(self, repository: str, sha: str) -> list[dict]:
-        """The ``repository_dispatch`` workflow runs whose head commit is ``sha``."""
-        payload = self._api("--method", "GET", f"repos/{repository}/actions/runs", "-f", "event=repository_dispatch", "-f", f"head_sha={sha}")
+    def dispatch_runs(self, repository: str) -> list[dict]:
+        """The newest ``repository_dispatch`` runs of the fixed caller ``ci.yml``."""
+        payload = self._api("--method", "GET", f"repos/{repository}/actions/workflows/ci.yml/runs", "-f", "event=repository_dispatch")
         return list(payload.get("workflow_runs") or [])
 
 
@@ -715,31 +716,39 @@ def _manual_dispatch_remedy(repository: str, sha: str) -> str:
     return f"run `gh api --method POST repos/{repository}/dispatches -f event_type={DISPATCH_EVENT} -f client_payload[sha]={sha}`"
 
 
+def _started_for(run: dict, sha: str) -> bool:
+    """Whether a ``dependabot-merged`` run was dispatched for ``sha``: its title names that commit. A run of the
+    previous version of the fixed caller names none, so its head commit decides."""
+    title = run.get("display_title")
+    return title == f"{DISPATCH_EVENT} {sha}" or (title == DISPATCH_EVENT and run.get("head_sha") == sha)
+
+
 def _dispatch_and_confirm(github: GitHub, repository: str, sha: str) -> str:
-    """Dispatch ``dependabot-merged`` for ``sha``, confirm a run started, and retry transient failures."""
+    """Dispatch ``dependabot-merged`` for ``sha`` and confirm that its run started; without a run, dispatch again only
+    after the whole wait, also when the request failed in transit, because GitHub may have accepted it."""
     remedy = _manual_dispatch_remedy(repository, sha)
-    for attempt in range(1, DISPATCH_ATTEMPTS + 1):
+    for _ in range(DISPATCH_ATTEMPTS):
+        failure: GitHubError | None = None
         try:
             github.dispatch(repository, DISPATCH_EVENT, sha)
         except GitHubError as error:
-            if _is_transient(error) and attempt < DISPATCH_ATTEMPTS:
-                time.sleep(DISPATCH_DELAY_SECONDS)
-                continue
-            raise GitHubError(f"{error}; {remedy}", error.status, error.response) from error
-        for poll in range(1, DISPATCH_POLLS + 1):
+            if not _is_transient(error):
+                raise GitHubError(f"{error}; {remedy}", error.status, error.response) from error
+            failure = error
+        listed = False
+        for poll in range(DISPATCH_POLLS):
+            if poll:
+                time.sleep(DISPATCH_POLL_SECONDS)
             try:
-                if github.dispatch_runs(repository, sha):
+                if any(_started_for(run, sha) for run in github.dispatch_runs(repository)):
                     return f"and confirmed a `repository_dispatch` run for `{sha}`"
+                listed = True
             except GitHubError as error:
-                if error.status == 403:
+                if error.status == 403 and failure is None:
                     return f"but start was not confirmed ({error}); {remedy}"
-                if not _is_transient(error) or (attempt == DISPATCH_ATTEMPTS and poll == DISPATCH_POLLS):
-                    raise GitHubError(f"{error}; {remedy}", error.status, error.response) from error
-            if poll < DISPATCH_POLLS:
-                time.sleep(DISPATCH_DELAY_SECONDS)
-        if attempt < DISPATCH_ATTEMPTS:
-            time.sleep(DISPATCH_DELAY_SECONDS)
-    raise GitHubError(f"no `repository_dispatch` run started for `{sha}`; {remedy}")
+                if not _is_transient(error) or (not listed and poll == DISPATCH_POLLS - 1):
+                    raise GitHubError(f"{failure or error}; {remedy}", error.status, error.response) from error
+    raise GitHubError(f"{failure or f'no `repository_dispatch` run started for `{sha}`'}; {remedy}")
 
 
 def _merge(github: GitHub, repository: str, pull_request: dict, suite_list: str | None, disable: bool = False,

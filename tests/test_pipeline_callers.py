@@ -8,8 +8,10 @@ import calendar
 import json
 import unittest
 from datetime import date, timedelta
+from unittest import mock
 
-from tests.consumer_checks_fixtures import CONSUMER, SHARED, SYNC_BRANCH, WORKFLOWS, ConsumerFixture, template
+from tests.consumer_checks_fixtures import CALLERS, CONSUMER, SHARED, SYNC_BRANCH, WORKFLOWS, ConsumerFixture, template
+from tests.dependabot_auto_merge_source import auto_merge
 from tests.pipeline_fixtures import CONFIGURATION, PART_FOLDER, write
 
 RULE = f"https://github.com/{SHARED}/blob/v1/catalogue.json"
@@ -404,6 +406,44 @@ class RealKitTests(ConsumerFixture):
         checked = self.check("callers")
         self.assertEqual(1, checked.status)
         self.assertIn(f"`{CI_GUIDE}` does not exist", checked.summary)
+
+
+class FormerDispatchLookupTests(ConsumerFixture):
+    """Auto-merge recognises a dispatch run without a commit in its title by its head commit only while the real kit
+    accepts a caller that gives no such title. When this fails, remove that lookup from ``auto_merge.py`` and this class."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.kit = REAL_KIT
+        self.consumer({f"{WORKFLOWS}/{name}": (REAL_KIT / name).read_text(encoding="utf-8") for name in CALLERS}
+                      | {CI_GUIDE: (REAL_KIT / CI_GUIDE).read_text(encoding="utf-8")})
+
+    def outlives_the_previous_caller(self, *today: str) -> bool:
+        commit = "b" * 40
+
+        class Untitled:
+            def dispatch(self, repository: str, event_type: str, sha: str) -> None:
+                pass
+
+            def dispatch_runs(self, repository: str) -> list[dict]:
+                return [{"display_title": "dependabot-merged", "head_sha": commit}]
+
+        with mock.patch.object(auto_merge.time, "sleep"):
+            try:
+                auto_merge._dispatch_and_confirm(Untitled(), CONSUMER, commit)
+            except auto_merge.GitHubError:
+                return False
+        previous = REAL_KIT / "previous" / "ci.yml"
+        if not previous.is_file() or "\nrun-name:" in previous.read_text(encoding="utf-8"):
+            return True
+        self.consumer({f"{WORKFLOWS}/ci.yml": previous.read_text(encoding="utf-8")})
+        return self.check("callers", *today).status != 0
+
+    def test_the_former_lookup_goes_when_the_kit_stops_accepting_the_previous_caller(self) -> None:
+        self.assertFalse(self.outlives_the_previous_caller())
+        promoted = json.loads((REAL_KIT / "fixed-callers.json").read_text(encoding="utf-8"))["previous"]["ci.yml"]
+        self.assertFalse(self.outlives_the_previous_caller("--today", promoted))
+        self.assertTrue(self.outlives_the_previous_caller("--today", (date.fromisoformat(promoted) + timedelta(days=32)).isoformat()))
 
 
 class SharedRepositoryTests(ConsumerFixture):
