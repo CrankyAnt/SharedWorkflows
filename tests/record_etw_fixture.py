@@ -34,13 +34,11 @@ def attributed_events(output: Path) -> str:
     parsed = []
     with events_path.open("r", encoding="utf-8", errors="replace") as handle:
         for raw in handle:
-            parts = raw.rstrip("\r\n").split("\t", 4)
-            if len(parts) in (4, 5) and parts[0].isdigit():
-                if len(parts) == 5:
-                    parts[4] = recording.unescape_field(parts[4])
+            line = etw.parse_line(raw)
+            if line is not None:
                 raw_lines.append(raw.rstrip("\r\n") + "\n")
-                parsed.append(etw.EtwLine(*parts))
-    grouped = etw.attribute(parsed, recording.load_units(output))
+                parsed.append(line)
+    grouped, _ = etw.attribute(parsed, recording.load_units(output))
     kept_indices = {index for items in grouped.values() for index, _ in items}
     pids = {line.pid for items in grouped.values() for _, line in items}
     for index, line in enumerate(parsed):

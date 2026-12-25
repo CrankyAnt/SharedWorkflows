@@ -399,10 +399,12 @@ class WrittenRecording:
         for path in (output / "units").glob("*.json"):
             path.unlink()
 
-    def unit(self, unit: str, entry: str, pid: int, launcher: int, command: list[str], cwd: str | None = None, kind: str = "entry") -> None:
-        """A unit record of an entry file, or with ``kind`` ``setup`` of the setup that ``entry`` names."""
+    def unit(self, unit: str, entry: str, pid: int, launcher: int, command: list[str], cwd: str | None = None, kind: str = "entry",
+             **fields: object) -> None:
+        """A unit record of an entry file, or with ``kind`` ``setup`` of the setup that ``entry`` names, with ``fields``
+        added."""
         (self.fixture.output / "units" / f"{unit}.json").write_text(json.dumps(dict(
-            self.record, unit=unit, kind=kind, name=entry, pid=pid, launcher=launcher, command=command, cwd=cwd or self.root)), encoding="utf-8")
+            self.record, unit=unit, kind=kind, name=entry, pid=pid, launcher=launcher, command=command, cwd=cwd or self.root, **fields)), encoding="utf-8")
 
     def events(self, lines: list[tuple[str, ...]]) -> None:
         (self.fixture.output / "events.tsv").write_text("".join("\t".join(line) + "\n" for line in lines), encoding="utf-8", newline="\n")
@@ -781,9 +783,9 @@ class StatOnlyTests(unittest.TestCase):
         recording.events([*collect("100", "10", python, "test_a.py", ("test_b.py", "test_c.py"), True),
                           *collect("200", "20", DOTNET, "test_b.py", ("test_c.py",), True),
                           *collect("300", "30", python, "test_d.py", ("test_c.py",), False),
-                          # A dotnet process that reuses the id of the finished Python process of tests/test_e.py.
-                          ("400", "40", "start", python), ("400", "40", "open", tests("test_e.py")), ("400", "40", "start", DOTNET),
-                          ("400", "40", "enum", tests("test_c.py"))])
+                          # A dotnet process that reuses the id of the finished Python process of tests/test_e.py, which a child of it starts.
+                          ("400", "40", "start", python), ("400", "40", "open", tests("test_e.py")), ("410", "400", "start", python),
+                          ("400", "410", "start", DOTNET), ("400", "410", "enum", tests("test_c.py"))])
         checked = recording.fixture.check()
         self.assertEqual(0, checked.returncode, checked.stdout + checked.stderr)
         reads = {item["entry"]: item["reads"] for item in recording.fixture.full_result()["entries"]}
@@ -853,9 +855,9 @@ class AttributeOnlyOpenTests(unittest.TestCase):
 
     def test_an_attribute_only_open_under_a_reused_process_id_is_a_content_read(self) -> None:
         def lines(tests):
-            # A dotnet process that reuses the id of the finished Python process of tests/test_e.py.
-            return [("400", "40", "start", PYTHON), ("400", "40", "open", tests("test_e.py")), ("400", "40", "start", DOTNET),
-                    ("400", "40", "openattr", tests("test_c.py"))]
+            # A dotnet process that reuses the id of the finished Python process of tests/test_e.py, which a child of it starts.
+            return [("400", "40", "start", PYTHON), ("400", "40", "open", tests("test_e.py")), ("410", "400", "start", PYTHON),
+                    ("400", "410", "start", DOTNET), ("400", "410", "openattr", tests("test_c.py"))]
 
         self.assertEqual(["tests/test_c.py", "tests/test_e.py"], self.reads_of(lines)["tests/test_e.py"]["paths"])
 
@@ -1011,6 +1013,105 @@ class WindowsWriteDepartureTests(unittest.TestCase):
         self.assertIn("140 more paths", summary)
         self.assertIn("150 total", summary)
         self.assertNotIn("`out/file_149.txt`", summary)
+
+
+def started(pid: str, parent: str, time: int) -> tuple[str, ...]:
+    """The start line of a process with its start time and without its command line."""
+    return (pid, parent, "start", PYTHON, "", str(time))
+
+
+class ReturningProcessIdTests(unittest.TestCase):
+    """Attribution where Windows gave the ids of a root process and its launcher to other processes too. tests/a.py and
+    tests/b.py each read the file under lib/ of their letter; the root process of tests/b.py is process 200, which process
+    20 started at time 2000."""
+
+    ENTRIES = ("tests/a.py", "tests/b.py")
+    A, B = "tests/a.py", "tests/b.py"
+
+    def checked(self, a: tuple[int, int, int | None], lines, *, b_started: int | None = 2000,
+                processes: tuple[int, ...] = (1, 10)) -> tuple[dict[str, list[str]], dict[str, str]]:
+        """The paths of each entry file and the reasons of the incomplete ones, for the root process ``a`` of tests/a.py,
+        as its id, its launcher's id and its start time, and the event lines that ``lines`` makes of ``read(process id,
+        letter)``, in a recording that began while ``processes`` ran."""
+        files = {**dict.fromkeys(self.ENTRIES, ""), "lib/a.txt": "", "lib/b.txt": ""}
+        recording = WrittenRecording(self.addCleanup, files, [suite("s", list(self.ENTRIES), entry_selection=True, paths=[],
+                                                                   entry_paths={entry: [] for entry in self.ENTRIES})])
+        for unit, entry, (pid, launcher, start) in (("1-a", self.A, a), ("2-b", self.B, (200, 20, b_started))):
+            recording.unit(unit, entry, pid, launcher, ["python.exe", entry], **({} if start is None else {"started": start}))
+        path = recording.fixture.output / "recording.json"
+        path.write_text(json.dumps(json.loads(path.read_text(encoding="utf-8")) | {"processes": processes}), encoding="utf-8")
+        recording.events(lines(lambda pid, letter: (pid, "", "open", f"{recording.prefix}\\lib\\{letter}.txt")))
+        checked = recording.fixture.check()
+        self.assertEqual(0, checked.returncode, checked.stdout + checked.stderr)
+        entries = recording.fixture.full_result()["entries"]
+        return ({item["entry"]: item["reads"]["paths"] for item in entries},
+                {item["entry"]: item["incomplete_recording"] for item in entries if item["incomplete_recording"] is not None})
+
+    def test_each_read_goes_to_the_entry_file_whose_process_made_it(self) -> None:
+        stop = lambda pid: (pid, "", "stop", "")  # noqa: E731
+        b = lambda read: [started("20", "1", 1900), started("200", "20", 2000), read("200", "b"), stop("200"), stop("20")]  # noqa: E731
+        # The root process of tests/a.py starts process 20, which starts process 200.
+        a = lambda read, time: [started("100", "10", time), read("100", "a"), started("20", "100", time + 1),  # noqa: E731
+                                started("200", "20", time + 2), read("200", "a"), stop("200"), stop("20"), stop("100")]
+        chain = lambda read: [started("100", "10", 1000), started("20", "100", 1001), started("200", "20", 1002),  # noqa: E731
+                              read("200", "a"), stop("200"), stop("20"), stop("100")]
+        cases = {
+            "an earlier child has the ids": ((100, 10, 1000), lambda read: [*a(read, 1000), *b(read)]),
+            "a later child has the ids": ((100, 10, 3000), lambda read: [*b(read), *a(read, 3000)]),
+            "only the child reads": ((100, 10, 1000), lambda read: [*chain(read), *b(read)]),
+            "the start of the launcher is missing": ((100, 10, 1000), lambda read: [*a(read, 1000), *b(read)[1:]]),
+            "both root processes have the ids": ((200, 20, 1000), lambda read: [
+                started("20", "1", 900), started("200", "20", 1000), read("200", "a"), stop("200"), stop("20"), *b(read)]),
+            "one launcher starts both root processes": ((200, 20, 1000), lambda read: [
+                started("20", "1", 900), started("200", "20", 1000), read("200", "a"), stop("200"), started("200", "20", 2000), read("200", "b")]),
+            "a process that ran before the recording reads too": ((100, 10, 1000), lambda read: [
+                *a(read, 1000), read("1", "b"), *b(read), read("1", "a")]),
+            "the launcher started another process with the id": ((100, 10, 1000), lambda read: [
+                started("100", "10", 1000), read("100", "a"), stop("100"), started("20", "1", 1900), started("200", "20", 1950),
+                read("200", "a"), stop("200"), started("200", "20", 2000), read("200", "b")]),
+            "both run at the same time": ((100, 10, 1000), lambda read: [
+                started("20", "1", 900), started("100", "10", 1000), started("200", "20", 2000), started("300", "100", 2001),
+                started("400", "200", 2002), read("400", "b"), read("300", "a"), stop("300"), started("300", "200", 2003), read("300", "b")]),
+        }
+        for case, (root, lines) in cases.items():
+            with self.subTest(case):
+                paths, incomplete = self.checked(root, lines)
+                self.assertEqual({self.A: ["lib/a.txt"], self.B: ["lib/b.txt"]}, paths)
+                self.assertEqual({}, incomplete)
+
+    def test_each_entry_file_that_may_have_made_a_read_is_incomplete_where_the_recording_cannot_tell(self) -> None:
+        stop = lambda pid: (pid, "", "stop", "")  # noqa: E731
+        a = [started("100", "10", 1000), started("300", "100", 1001)]
+        b = [started("20", "1", 1900), started("200", "20", 2000)]
+        twice = [started("20", "1", 1900), started("200", "20", 1950), stop("200"), started("200", "20", 2000)]
+        cases = {
+            "under the id of an ended child, alone": ((100, 10, 1000), 2000, {self.A}, lambda read: [
+                *a, read("100", "a"), stop("300"), read("300", "a"), stop("100"), *b, read("200", "b")]),
+            "under the id of an ended child, while the other runs": ((100, 10, 1000), 2000, {self.A, self.B}, lambda read: [
+                *a, read("100", "a"), stop("300"), stop("100"), *b, read("200", "b"), read("300", "b")]),
+            "by a child of the id of an ended child, while the other runs": ((100, 10, 1000), 2000, {self.A, self.B}, lambda read: [
+                *a, read("100", "a"), stop("300"), stop("100"), *b, read("200", "b"), started("500", "300", 2001), started("600", "500", 2002),
+                read("600", "b")]),
+            "under the id of an ended process of no entry file": ((100, 10, 1000), 2000, {self.B}, lambda read: [
+                *a, read("100", "a"), stop("300"), stop("100"), started("900", "1", 1500), stop("900"), *b, read("200", "b"), read("900", "b")]),
+            "under the id of an ended process of no entry file, after which both ran": ((100, 10, 1000), 2000, {self.A, self.B}, lambda read: [
+                started("900", "1", 500), stop("900"), *a, read("100", "a"), stop("300"), stop("100"), *b, read("200", "b"), read("900", "b")]),
+            "by a process whose start is missing": ((100, 10, 1000), 2000, {self.A}, lambda read: [
+                *a, read("100", "a"), read("700", "a"), stop("300"), stop("100"), *b, read("200", "b")]),
+            "by a child of a process whose start is missing": ((100, 10, 1000), 2000, {self.A}, lambda read: [
+                *a, read("100", "a"), started("710", "700", 1002), read("710", "a"), stop("300"), stop("100"), *b, read("200", "b")]),
+            "under the id of a child that a root process without a start has too": ((100, 10, 1000), 2000, {self.A, self.B}, lambda read: [
+                started("100", "10", 1000), started("200", "100", 1001), read("200", "a"), stop("100"), read("200", "b")]),
+            "two root processes with one id and no start": ((200, 10, 1000), 2000, {self.A, self.B}, lambda read: [
+                read("200", "a"), read("200", "b")]),
+            "a record without a start time and two starts with its ids": ((100, 10, 1000), None, {self.B}, lambda read: [
+                *a, read("100", "a"), stop("300"), stop("100"), *twice, read("200", "b")]),
+            "two records without a start time and with the same ids": ((200, 20, None), None, {self.A, self.B}, lambda read: [
+                *twice, read("200", "b")]),
+        }
+        for case, (root, b_started, concerned, lines) in cases.items():
+            with self.subTest(case):
+                self.assertEqual(concerned, set(self.checked(root, lines, b_started=b_started)[1]))
 
 
 class WindowsGitAttributionTests(unittest.TestCase):

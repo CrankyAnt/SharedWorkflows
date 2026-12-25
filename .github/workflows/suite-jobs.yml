@@ -393,3 +393,13 @@ jobs:
           path: ${{ runner.temp }}/suite-results/passed.json
           retention-days: 1
           if-no-files-found: error
+      # The tests of the Windows recording leave a raw recording here when they find it incomplete; it holds the command
+      # lines of the runner's processes, so only the repository of those tests uploads it.
+      - name: Upload the incomplete recordings of the recording step's own tests
+        if: ${{ failure() && github.repository == 'CrankyAnt/SharedWorkflows' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: incomplete-recordings-windows-shard-${{ matrix.shard.shard }}
+          path: ${{ runner.temp }}/incomplete-recordings
+          retention-days: 30
+          if-no-files-found: ignore

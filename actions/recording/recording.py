@@ -531,7 +531,7 @@ def run_exec(options: argparse.Namespace) -> int:
     platform = platform_recording(etw)
     user_cache = platform.prepare_user_cache(output, work, base) if not etw and options.entry is not None else None
     if etw:
-        # The live session records every process; check attributes the reads to this unit by its process id.
+        # The live session records every process; check attributes the reads to this unit by its process id and start time.
         recorder: list[str] = []
         environment = dict(base, TMPDIR=str(temporary), TEMP=str(temporary), TMP=str(temporary))
         command[0] = shutil.which(command[0], path=environment["PATH"]) or command[0]
@@ -592,7 +592,9 @@ def run_exec(options: argparse.Namespace) -> int:
     if "job" in settings:
         record["job"] = settings["job"]
     if etw:
-        record.update(trace=settings["events"], pid=process.pid, launcher=os.getpid(), recorder=["etw"])
+        # The Popen object holds the process's handle, so its id names no other process yet.
+        record.update(trace=settings["events"], pid=process.pid, started=platform.process_started(process.pid, ended=True),
+                      launcher=os.getpid(), recorder=["etw"])
     else:
         record["recorder"] = platform.recorder_record(recorder)
     (output / "units" / f"{unit}.json").write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
@@ -2325,8 +2327,7 @@ def classify_etw_units(output: Path, project: Checkout, records: list[dict], set
     project = replace(project, git_directories=(root + "/.git", *(dos_form(path) for path in settings.get("git_directories", ()))))
     paths = platform.WindowsPaths.of(settings, root, project.tracked | project.directories)
     event_lines = platform.read_events(output / settings["events"])
-    grouped = platform.attribute(event_lines, records)
-    incomplete = platform.incomplete_roots(event_lines, records)
+    grouped, incomplete = platform.attribute(event_lines, records, settings.get("processes"))
     units = []
     for record in records:
         unit_events = platform.windows_events(grouped[record["unit"]], record, paths)
