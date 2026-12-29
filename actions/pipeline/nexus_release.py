@@ -13,8 +13,12 @@ Before uploading, checks existing file versions and mod changelogs on Nexus Mods
   verification section that ``release.py`` appends, only when non-empty and absent for that version.
 - When both already exist, exits 0 without writing.
 
-Assets up to 100 MiB use single-part upload (``POST /uploads`` with 32-char hex ``md5``, base64 ``Content-MD5`` and
-``Content-Disposition``). Larger assets use multipart upload (``POST /uploads/multipart``). Non-idempotent writes
+Assets up to 100 MiB use single-part upload (``POST /uploads`` with 32-char hex ``md5``, then ``PUT`` with
+``Content-Type: application/octet-stream``, ``Content-Length``, base64 ``Content-MD5`` and ``Content-Disposition``).
+Larger assets use multipart upload (``POST /uploads/multipart``, part ``PUT`` requests with
+``Content-Type: application/octet-stream`` and ``Content-Length``, and completion ``POST`` with
+``Content-Type: application/xml``). The Nexus Mods v3 OpenAPI specification omits ``Content-Type`` on storage ``PUT``
+requests, while Nexus Mods storage signs ``content-type`` as ``application/octet-stream``. Non-idempotent writes
 (version creation and changelog submission) are never retried blindly within one run.
 
 Exit codes: 0 on success, 1 on operational failure, 2 on unreadable or invalid plan input.
@@ -367,6 +371,7 @@ class NexusClient:
             raise NexusReleaseError(f"{what} failed: response did not include upload ID and presigned URL.")
         md5_b64 = base64.b64encode(md5_digest).decode("ascii")
         headers = {
+            "Content-Type": "application/octet-stream",
             "Content-Length": str(size_bytes),
             "Content-MD5": md5_b64,
             "Content-Disposition": f'attachment; filename="{filename}"',
@@ -413,7 +418,7 @@ class NexusClient:
                     part_url,
                     what=f"uploading part {index} of {expected_parts} for `{filename}`",
                     data=chunk,
-                    headers={"Content-Length": str(len(chunk))},
+                    headers={"Content-Type": "application/octet-stream", "Content-Length": str(len(chunk))},
                 )
                 etag = response_headers.get("etag", "").strip().strip('"')
                 if not etag:

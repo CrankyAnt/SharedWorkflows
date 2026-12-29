@@ -279,8 +279,8 @@ class NexusStandIn:
                     if "apikey" in headers:
                         return self.answer(400, {"detail": "apikey must not be sent to S3 presigned URLs"})
                     if self.command == "PUT" and address.path.startswith("/s3/single/"):
-                        if "content-type" in headers:
-                            return self.answer(400, {"detail": f"unexpected Content-Type: {headers['content-type']}"})
+                        if headers.get("content-type") != "application/octet-stream":
+                            return self.answer(400, {"detail": f"expected Content-Type application/octet-stream, got {headers.get('content-type')!r}"})
                         upload_id = address.path.removeprefix("/s3/single/")
                         record = stand_in.uploads.get(upload_id)
                         if record is None:
@@ -294,14 +294,16 @@ class NexusStandIn:
                         stand_in.s3_objects[upload_id] = body
                         return self.answer(200, None)
                     if self.command == "PUT" and address.path.startswith("/s3/part/"):
-                        if "content-type" in headers:
-                            return self.answer(400, {"detail": f"unexpected Content-Type: {headers['content-type']}"})
+                        if headers.get("content-type") != "application/octet-stream":
+                            return self.answer(400, {"detail": f"expected Content-Type application/octet-stream, got {headers.get('content-type')!r}"})
                         _, _, _, upload_id, part_text = address.path.split("/", 4)
                         part_num = int(part_text)
                         etag = hashlib.md5(body).hexdigest()  # noqa: S324 - S3 ETag simulation
                         stand_in.s3_parts.setdefault(upload_id, {})[part_num] = (body, etag)
                         return self.answer(200, None, {"ETag": f'"{etag}"'})
                     if self.command == "POST" and address.path.startswith("/s3/complete/"):
+                        if headers.get("content-type") != "application/xml":
+                            return self.answer(400, {"detail": f"expected Content-Type application/xml, got {headers.get('content-type')!r}"})
                         upload_id = address.path.removeprefix("/s3/complete/")
                         root = ET.fromstring(body.decode("utf-8"))
                         assembled = bytearray()
@@ -588,6 +590,16 @@ class NexusReleaseUploadTests(ReleaseFixture):
         )
         self.assertFalse(any(r.path == "/v3/uploads/multipart" for r in self.nexus.requests))
         self.assertEqual(1, len(self.nexus.s3_requests))
+        s3_put = self.nexus.s3_requests[0]
+        self.assertEqual("PUT", s3_put.method)
+        self.assertEqual("application/octet-stream", s3_put.headers.get("content-type"))
+        self.assertEqual(str(len(asset_bytes)), s3_put.headers.get("content-length"))
+        self.assertEqual(base64.b64encode(hashlib.md5(asset_bytes).digest()).decode("ascii"), s3_put.headers.get("content-md5"))  # noqa: S324
+        self.assertEqual('attachment; filename="ExampleMod.zip"', s3_put.headers.get("content-disposition"))
+        self.assertNotIn("apikey", s3_put.headers)
+        finalise_req = next(r for r in self.nexus.requests if r.method == "POST" and r.path == "/v3/uploads/upload-1/finalise")
+        self.assertEqual("0", finalise_req.headers.get("content-length"))
+        self.assertNotIn("content-type", finalise_req.headers)
         self.assertEqual(asset_bytes, self.nexus.s3_objects["upload-1"])
 
         # Verify version creation payload and changelog without workflow marker.
@@ -694,6 +706,20 @@ class NexusReleaseUploadTests(ReleaseFixture):
         mp_req = next(r for r in self.nexus.requests if r.method == "POST" and r.path == "/v3/uploads/multipart")
         self.assertEqual({"size_bytes": 40, "filename": "ExampleMod.zip"}, mp_req.document)
         self.assertEqual(4, len(self.nexus.s3_requests))  # 3 part PUTs + 1 complete POST
+        part_puts = self.nexus.s3_requests[:3]
+        for expected_length, part_req in zip((16, 16, 8), part_puts, strict=True):
+            self.assertEqual("PUT", part_req.method)
+            self.assertEqual("application/octet-stream", part_req.headers.get("content-type"))
+            self.assertEqual(str(expected_length), part_req.headers.get("content-length"))
+            self.assertNotIn("apikey", part_req.headers)
+        complete_req = self.nexus.s3_requests[3]
+        self.assertEqual("POST", complete_req.method)
+        self.assertEqual("application/xml", complete_req.headers.get("content-type"))
+        self.assertEqual(str(len(complete_req.body)), complete_req.headers.get("content-length"))
+        self.assertNotIn("apikey", complete_req.headers)
+        finalise_req = next(r for r in self.nexus.requests if r.method == "POST" and r.path == "/v3/uploads/upload-1/finalise")
+        self.assertEqual("0", finalise_req.headers.get("content-length"))
+        self.assertNotIn("content-type", finalise_req.headers)
         self.assertEqual(asset_bytes, self.nexus.s3_objects["upload-1"])
         self.assertEqual("3.0.0", self.nexus.versions["9001"][0]["version"])
 
