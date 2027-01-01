@@ -40,20 +40,20 @@
     },
     "luau-compile": {
       "repository": "luau-lang/luau",
-      "version": "0.750",
+      "version": "0.751",
       "tag-prefix": "",
       "checksums": null,
       "platforms": {
         "linux-x64": {
           "asset": "luau-ubuntu.zip",
           "binary": "luau-compile",
-          "sha256": "4590dfc8af7dfcec163ab8a0947a5f90dbdca7bb5e12e2cb169dbe8f6e878cab"
+          "sha256": "5078ded062b0fbc9a9250974b4bcaa6cd10886c24ca4cefa75ef6ab6bd4af1e9"
         },
         "windows-x64": {
           "asset": "luau-windows.zip",
           "binary": "luau-compile.exe",
-          "sha256": "9b89613725cf6c665020f0bdb3feee5c9dbc7884aec78db92a38b7bc3419dba4",
-          "binary-sha256": "411c317e00eafbe598f5442470523596e0e064acd1e6e57d8fc6a56620a002f6"
+          "sha256": "07381c4c45006cbf4e26082729163ad89a7dea41430430c5dbb1322ab99e1752",
+          "binary-sha256": "3cee501c9ce6f2f08253194de624521d42e14545a2dee9aac51eac05527a7da7"
         }
       }
     },
